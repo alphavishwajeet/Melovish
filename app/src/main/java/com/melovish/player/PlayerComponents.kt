@@ -1945,6 +1945,8 @@ fun QueueSheet(
 fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
     val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
     val eqListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
@@ -1965,7 +1967,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                 .fillMaxHeight(0.88f)
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
@@ -2019,7 +2021,12 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isSel) accent else if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9))
+                                        .background(if (isSel) accent else cardBg)
+                                        .border(
+                                            width = 1.2.dp,
+                                            brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
                                         .clickable {
                                             manager.triggerHapticFeedback(false)
                                             manager.applyEqPreset(preset)
@@ -2046,7 +2053,8 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                 .fillMaxWidth()
                                 .height(210.dp)
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(if (isDark) Color(0x14FFFFFF) else Color(0xFFF8FAFC))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
                             Row(
@@ -2083,7 +2091,8 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(if (isDark) Color(0x14FFFFFF) else Color(0xFFF8FAFC))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
                                 .padding(16.dp)
                         ) {
                             Text("Bass Boost: ${if (manager.isEqEnabled) manager.bassBoostPercent else 0}%", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -2125,7 +2134,8 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(if (isDark) Color(0x14FFFFFF) else Color(0xFFF8FAFC))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
@@ -2172,7 +2182,8 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
