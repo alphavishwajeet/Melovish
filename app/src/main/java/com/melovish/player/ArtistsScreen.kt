@@ -1568,7 +1568,10 @@ fun ArtistDetailScreen(
                             .border(1.2.dp, glassBorderBrush, CircleShape)
                             .clickable {
                                 val shuffled = sortedSongs.shuffled()
-                                if (shuffled.isNotEmpty()) manager.playSong(shuffled.first(), shuffled, artistItem.name)
+                                if (shuffled.isNotEmpty()) {
+                                    manager.setShuffleEnabled(true)
+                                    manager.playSong(shuffled.first(), shuffled, artistItem.name)
+                                }
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -2006,4 +2009,3 @@ fun addArtistToFavouritePlaylists(context: Context, manager: MusicManager, artis
         Toast.makeText(context, "Added '${artist.name}' to Favourite Playlists!", Toast.LENGTH_SHORT).show()
     }
 }
-

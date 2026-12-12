@@ -2119,6 +2119,11 @@ class MusicManager(val context: Context) {
         player.shuffleModeEnabled = isShuffleOn
     }
 
+    fun setShuffleEnabled(enabled: Boolean) {
+        isShuffleOn = enabled
+        player.shuffleModeEnabled = enabled
+    }
+
     fun toggleFavorite(song: Song) {
         val updatedFav = !song.isFavorite
         val updatedSong = song.copy(isFavorite = updatedFav)
@@ -2293,6 +2298,7 @@ class MusicManager(val context: Context) {
         val songIdSet = playlist.songIds.toHashSet()
         val songs = allSongs.filter { it.id in songIdSet }.shuffled()
         if (songs.isNotEmpty()) {
+            setShuffleEnabled(true)
             playSong(songs.first(), songs, playlist.name)
         }
     }
