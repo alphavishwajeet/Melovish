@@ -477,8 +477,10 @@ fun SettingsScreen(
                                 Text("Duration", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 Text("${manager.crossfadeDuration.toInt()}s", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
-                            Slider(
+                            Spacer(modifier = Modifier.height(6.dp))
+                            MelovishPillSlider(
                                 value = manager.crossfadeDuration,
+                                valueRange = 1f..12f,
                                 onValueChange = { newValue ->
                                     val targetInt = newValue.roundToInt().coerceIn(1, 12)
                                     val targetFloat = targetInt.toFloat()
@@ -490,10 +492,9 @@ fun SettingsScreen(
                                         }
                                     }
                                 },
-                                valueRange = 1f..12f,
-                                steps = 10,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                                accent = accent,
+                                isDark = isDark,
+                                dotCount = 11
                             )
                         }
                     }
@@ -679,22 +680,24 @@ fun SettingsScreen(
                     ) {
                         Column {
                             Spacer(modifier = Modifier.height(8.dp))
-                            Slider(
+                            MelovishPillSlider(
                                 value = manager.volumeBoostLevel,
+                                valueRange = 100f..200f,
                                 onValueChange = { liveLevel ->
-                                    val rounded = liveLevel.toInt()
+                                    val rounded = liveLevel.roundToInt().coerceIn(100, 200)
                                     if (rounded != manager.volumeBoostLevel.toInt()) {
                                         if (rounded % 10 == 0) manager.triggerHapticFeedback(false)
-                                        rememberedVolumeBoostLevel = liveLevel
+                                        val roundedFloat = rounded.toFloat()
+                                        rememberedVolumeBoostLevel = roundedFloat
                                         manager.managerScope.launch(Dispatchers.IO) {
-                                            manager.prefs.edit().putFloat("saved_vol_boost_level", liveLevel).apply()
+                                            manager.prefs.edit().putFloat("saved_vol_boost_level", roundedFloat).apply()
                                         }
-                                        manager.setVolumeBoost(liveLevel)
+                                        manager.setVolumeBoost(roundedFloat)
                                     }
                                 },
-                                valueRange = 100f..200f,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                                accent = accent,
+                                isDark = isDark,
+                                dotCount = 10
                             )
                         }
                     }
@@ -836,7 +839,7 @@ fun SettingsScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(38.dp)
+                                    .height(34.dp)
                                     .pointerInput(Unit) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -877,15 +880,15 @@ fun SettingsScreen(
                                     val centerY = size.height / 2f
                                     val trackPadding = 8.dp.toPx()
                                     val trackWidth = size.width - (trackPadding * 2)
-                                    val trackHeight = 12.dp.toPx()
+                                    val trackHeight = 10.dp.toPx()
                                     val trackRadius = trackHeight / 2f
 
                                     val currentFraction = manager.frostedGlassOpacity.coerceIn(0f, 1f)
                                     val thumbCenterX = trackPadding + (currentFraction * trackWidth)
 
-                                    val thumbIndicatorWidth = 4.dp.toPx()
-                                    val thumbHeight = 22.dp.toPx()
-                                    val clearanceGap = 4.5.dp.toPx()
+                                    val thumbIndicatorWidth = 3.5.dp.toPx()
+                                    val thumbHeight = 15.dp.toPx()
+                                    val clearanceGap = 4.dp.toPx()
 
                                     // 1. ACTIVE SEGMENT
                                     val activeEndX = (thumbCenterX - (thumbIndicatorWidth / 2f) - clearanceGap).coerceAtLeast(trackPadding)
@@ -918,7 +921,7 @@ fun SettingsScreen(
 
                                             if (dotX >= inactiveStartX + 2.dp.toPx()) {
                                                 val isProminent = (i % 5 == 0)
-                                                val dotRadius = if (isProminent) 2.6.dp.toPx() else 1.5.dp.toPx()
+                                                val dotRadius = if (isProminent) 2.4.dp.toPx() else 1.4.dp.toPx()
                                                 val dotColor = if (isProminent) accent else accent.copy(alpha = 0.55f)
 
                                                 drawCircle(
@@ -930,12 +933,12 @@ fun SettingsScreen(
                                         }
                                     }
 
-                                    // 4. VERTICAL INDICATOR THUMB LINE
+                                    // 4. COMPACT VERTICAL INDICATOR THUMB LINE
                                     drawRoundRect(
                                         color = accent,
                                         topLeft = Offset(thumbCenterX - (thumbIndicatorWidth / 2f), centerY - (thumbHeight / 2f)),
                                         size = Size(thumbIndicatorWidth, thumbHeight),
-                                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                                        cornerRadius = CornerRadius(thumbIndicatorWidth / 2f, thumbIndicatorWidth / 2f)
                                     )
                                 }
                             }

@@ -84,6 +84,9 @@ fun ProfileScreen(
 
     // Persistent scroll state for expanded sub-views (Most Played / Least Played / History)
     val expandedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val mostPlayedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val lessPlayedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val historySubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
     BackHandler(enabled = viewingAllType != null || showBigPicturePreview) {
         if (showBigPicturePreview) {
@@ -142,6 +145,12 @@ fun ProfileScreen(
             else -> "History"
         }
 
+        val activeSubListState = when {
+            isMostPlayedView -> mostPlayedSubListState
+            isLessPlayedView -> lessPlayedSubListState
+            else -> historySubListState
+        }
+
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
@@ -191,7 +200,7 @@ fun ProfileScreen(
                 }
             } else {
                 LazyColumn(
-                    state = expandedSubListState,
+                    state = activeSubListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 80.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)

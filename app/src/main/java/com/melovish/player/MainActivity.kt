@@ -1690,10 +1690,9 @@ fun HomeScreen(
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, CircleShape)
                                 .clickable {
-                                    val shuffled = sortedSongs.shuffled()
-                                    if (shuffled.isNotEmpty()) {
+                                    if (sortedSongs.isNotEmpty()) {
                                         manager.triggerHapticFeedback(true)
-                                        onSongClick(shuffled.first(), shuffled)
+                                        manager.playShuffled(sortedSongs, "All Songs")
                                     }
                                 },
                             contentAlignment = Alignment.Center
@@ -2592,8 +2591,9 @@ fun FolderSongsScreen(
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape)
                             .clickable {
-                                val shuffled = sortedSongs.shuffled()
-                                if (shuffled.isNotEmpty()) onSongClick(shuffled.first(), shuffled)
+                                if (sortedSongs.isNotEmpty()) {
+                                    manager.playShuffled(sortedSongs, folderName)
+                                }
                             },
                         contentAlignment = Alignment.Center
                     ) {
