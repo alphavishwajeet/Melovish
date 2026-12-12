@@ -1567,10 +1567,8 @@ fun ArtistDetailScreen(
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape)
                             .clickable {
-                                val shuffled = sortedSongs.shuffled()
-                                if (shuffled.isNotEmpty()) {
-                                    manager.setShuffleEnabled(true)
-                                    manager.playSong(shuffled.first(), shuffled, artistItem.name)
+                                if (sortedSongs.isNotEmpty()) {
+                                    manager.playShuffled(sortedSongs, artistItem.name)
                                 }
                             },
                         contentAlignment = Alignment.Center

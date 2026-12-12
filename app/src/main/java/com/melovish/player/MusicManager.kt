@@ -279,8 +279,9 @@ class MusicManager(val context: Context) {
     var currentPosition by mutableLongStateOf(0L)
     var duration by mutableLongStateOf(0L)
     var playbackSpeed by mutableFloatStateOf(1.0f)
-    var repeatModeState by mutableIntStateOf(Player.REPEAT_MODE_ALL)
-    var isShuffleOn by mutableStateOf(false)
+    var repeatModeState by mutableIntStateOf(prefs.getInt("saved_repeat_mode", Player.REPEAT_MODE_ALL))
+    var isShuffleOn by mutableStateOf(prefs.getBoolean("saved_shuffle_on", false))
+    private var isShuffleFromTopButton: Boolean = prefs.getBoolean("saved_shuffle_from_top_button", false)
     var currentSectionName by mutableStateOf("All Songs")
     var currentVolume by mutableFloatStateOf(0.7f)
 
@@ -685,6 +686,8 @@ class MusicManager(val context: Context) {
 
     init {
         activeInstance = this
+        player.repeatMode = repeatModeState
+        player.shuffleModeEnabled = isShuffleOn
         initDefaultEqualizerState()
         initMediaSession()
         createNotificationChannel()
@@ -1919,7 +1922,20 @@ class MusicManager(val context: Context) {
         }
     }
 
-    fun playSong(song: Song, queue: List<Song>, section: String, initialPositionMs: Long = 0L) {
+    fun playShuffled(queue: List<Song>, section: String) {
+        if (queue.isEmpty()) return
+        val randomStartSong = queue.random()
+        setShuffleEnabled(true, fromTopButton = true)
+        playSong(randomStartSong, queue, section, preserveShuffleState = true)
+    }
+
+    fun playSong(song: Song, queue: List<Song>, section: String, initialPositionMs: Long = 0L, preserveShuffleState: Boolean = false) {
+        if (!preserveShuffleState && isShuffleFromTopButton) {
+            setShuffleEnabled(false, fromTopButton = false)
+        } else {
+            player.shuffleModeEnabled = isShuffleOn
+        }
+
         val targetIndex = queue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
 
         currentSong = song
@@ -2112,16 +2128,33 @@ class MusicManager(val context: Context) {
             else -> Player.REPEAT_MODE_ALL
         }
         player.repeatMode = repeatModeState
+        managerScope.launch(Dispatchers.IO) {
+            prefs.edit().putInt("saved_repeat_mode", repeatModeState).apply()
+        }
     }
 
     fun toggleShuffle() {
         isShuffleOn = !isShuffleOn
+        isShuffleFromTopButton = false
         player.shuffleModeEnabled = isShuffleOn
+        managerScope.launch(Dispatchers.IO) {
+            prefs.edit()
+                .putBoolean("saved_shuffle_on", isShuffleOn)
+                .putBoolean("saved_shuffle_from_top_button", false)
+                .apply()
+        }
     }
 
-    fun setShuffleEnabled(enabled: Boolean) {
+    fun setShuffleEnabled(enabled: Boolean, fromTopButton: Boolean = false) {
         isShuffleOn = enabled
+        isShuffleFromTopButton = if (enabled) fromTopButton else false
         player.shuffleModeEnabled = enabled
+        managerScope.launch(Dispatchers.IO) {
+            prefs.edit()
+                .putBoolean("saved_shuffle_on", enabled)
+                .putBoolean("saved_shuffle_from_top_button", isShuffleFromTopButton)
+                .apply()
+        }
     }
 
     fun toggleFavorite(song: Song) {
@@ -2230,7 +2263,17 @@ class MusicManager(val context: Context) {
             0L
         }
 
-        playSong(candidate, allSongs, "Storage", initialPositionMs = startPosition)
+        val savedShuffle = prefs.getBoolean("saved_shuffle_on", false)
+        val savedFromTop = prefs.getBoolean("saved_shuffle_from_top_button", false)
+        val savedRepeat = prefs.getInt("saved_repeat_mode", Player.REPEAT_MODE_ALL)
+
+        isShuffleOn = savedShuffle
+        isShuffleFromTopButton = savedFromTop
+        repeatModeState = savedRepeat
+        player.shuffleModeEnabled = savedShuffle
+        player.repeatMode = savedRepeat
+
+        playSong(candidate, allSongs, "Storage", initialPositionMs = startPosition, preserveShuffleState = true)
     }
 
     fun createPlaylist(name: String): Playlist {
@@ -2296,10 +2339,9 @@ class MusicManager(val context: Context) {
 
     fun shufflePlaylist(playlist: Playlist) {
         val songIdSet = playlist.songIds.toHashSet()
-        val songs = allSongs.filter { it.id in songIdSet }.shuffled()
+        val songs = allSongs.filter { it.id in songIdSet }
         if (songs.isNotEmpty()) {
-            setShuffleEnabled(true)
-            playSong(songs.first(), songs, playlist.name)
+            playShuffled(songs, playlist.name)
         }
     }
 
