@@ -1940,6 +1940,109 @@ fun QueueSheet(
     }
 }
 
+// Unified Sleek Pill Slider with Compact Vertical Indicator
+@Composable
+fun MelovishPillSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    accent: Color,
+    isDark: Boolean,
+    enabled: Boolean = true,
+    dotCount: Int = 10,
+    modifier: Modifier = Modifier
+) {
+    val activeAccent = if (enabled) accent else Color(0xFF64748B)
+    val rangeSpan = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val currentFraction = ((value - valueRange.start) / rangeSpan).coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val trackPadding = 6.dp.toPx()
+                    val usableW = (size.width - (trackPadding * 2)).coerceAtLeast(1f)
+
+                    fun emitFromX(rawX: Float) {
+                        val frac = ((rawX - trackPadding) / usableW).coerceIn(0f, 1f)
+                        onValueChange(valueRange.start + (frac * rangeSpan))
+                    }
+
+                    emitFromX(down.position.x)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: break
+                        if (change.pressed) {
+                            change.consume()
+                            emitFromX(change.position.x)
+                        } else {
+                            break
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val centerY = size.height / 2f
+            val trackPadding = 6.dp.toPx()
+            val trackWidth = size.width - (trackPadding * 2)
+            val trackHeight = 10.dp.toPx()
+            val trackRadius = trackHeight / 2f
+
+            val thumbCenterX = trackPadding + (currentFraction * trackWidth)
+            val thumbIndicatorWidth = 3.5.dp.toPx()
+            val thumbHeight = 15.dp.toPx()
+            val clearanceGap = 4.dp.toPx()
+
+            val activeEndX = (thumbCenterX - (thumbIndicatorWidth / 2f) - clearanceGap).coerceAtLeast(trackPadding)
+            val activeFillWidth = activeEndX - trackPadding
+            if (activeFillWidth > 0f) {
+                drawRoundRect(
+                    color = activeAccent,
+                    topLeft = Offset(trackPadding, centerY - (trackHeight / 2f)),
+                    size = Size(activeFillWidth, trackHeight),
+                    cornerRadius = CornerRadius(trackRadius, trackRadius)
+                )
+            }
+
+            val inactiveStartX = (thumbCenterX + (thumbIndicatorWidth / 2f) + clearanceGap).coerceAtMost(trackPadding + trackWidth)
+            val inactiveWidth = (trackPadding + trackWidth) - inactiveStartX
+            if (inactiveWidth > 0f) {
+                val inactiveColor = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+                drawRoundRect(
+                    color = inactiveColor,
+                    topLeft = Offset(inactiveStartX, centerY - (trackHeight / 2f)),
+                    size = Size(inactiveWidth, trackHeight),
+                    cornerRadius = CornerRadius(trackRadius, trackRadius)
+                )
+
+                for (i in 0..dotCount) {
+                    val dotX = trackPadding + ((i / dotCount.toFloat()) * trackWidth)
+                    if (dotX >= inactiveStartX + 2.dp.toPx()) {
+                        drawCircle(
+                            color = activeAccent.copy(alpha = 0.50f),
+                            radius = 1.6.dp.toPx(),
+                            center = Offset(dotX, centerY)
+                        )
+                    }
+                }
+            }
+
+            drawRoundRect(
+                color = activeAccent,
+                topLeft = Offset(thumbCenterX - (thumbIndicatorWidth / 2f), centerY - (thumbHeight / 2f)),
+                size = Size(thumbIndicatorWidth, thumbHeight),
+                cornerRadius = CornerRadius(thumbIndicatorWidth / 2f, thumbIndicatorWidth / 2f)
+            )
+        }
+    }
+}
+
 // Equalizer Sheet with Frosted Glass Styling & Persistent Scroll Memory
 @Composable
 fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
@@ -2096,35 +2199,41 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                 .padding(16.dp)
                         ) {
                             Text("Bass Boost: ${if (manager.isEqEnabled) manager.bassBoostPercent else 0}%", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Slider(
+                            Spacer(modifier = Modifier.height(6.dp))
+                            MelovishPillSlider(
                                 value = if (manager.isEqEnabled) manager.bassBoostPercent.toFloat() else 0f,
+                                valueRange = 0f..100f,
                                 onValueChange = {
-                                    val rounded = it.toInt()
+                                    val rounded = it.roundToInt().coerceIn(0, 100)
                                     if (rounded != manager.bassBoostPercent) {
                                         manager.triggerHapticFeedback(false)
                                         manager.setBassBoost(rounded)
                                     }
                                 },
-                                valueRange = 0f..100f,
+                                accent = accent,
+                                isDark = isDark,
                                 enabled = manager.isEqEnabled,
-                                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                                dotCount = 10
                             )
 
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
 
                             Text("3D Surround (Virtualizer): ${if (manager.isEqEnabled) manager.virtualizerPercent else 0}%", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Slider(
+                            Spacer(modifier = Modifier.height(6.dp))
+                            MelovishPillSlider(
                                 value = if (manager.isEqEnabled) manager.virtualizerPercent.toFloat() else 0f,
+                                valueRange = 0f..100f,
                                 onValueChange = {
-                                    val rounded = it.toInt()
+                                    val rounded = it.roundToInt().coerceIn(0, 100)
                                     if (rounded != manager.virtualizerPercent) {
                                         manager.triggerHapticFeedback(false)
                                         manager.setVirtualizer(rounded)
                                     }
                                 },
-                                valueRange = 0f..100f,
+                                accent = accent,
+                                isDark = isDark,
                                 enabled = manager.isEqEnabled,
-                                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                                dotCount = 10
                             )
                         }
                     }
@@ -2444,6 +2553,8 @@ fun MiniPlayerDock(
 fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
     val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
     var customHours by remember { mutableIntStateOf(0) }
     var customMinutes by remember { mutableIntStateOf(15) }
@@ -2464,7 +2575,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
@@ -2502,11 +2613,17 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     listOf(15, 30, 45, 60).forEach { mins ->
                         Box(
-                            modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp)).background(if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9)).clickable {
-                                manager.triggerHapticFeedback(false)
-                                manager.setSleepTimer(mins)
-                                onDismiss()
-                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.setSleepTimer(mins)
+                                    onDismiss()
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text("$mins min", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -2516,11 +2633,17 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
 
                 Spacer(modifier = Modifier.height(12.dp))
                 Box(
-                    modifier = Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp)).background(if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9)).clickable {
-                        manager.triggerHapticFeedback(false)
-                        manager.setSleepTimerToEndOfTrack()
-                        onDismiss()
-                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cardBg)
+                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                        .clickable {
+                            manager.triggerHapticFeedback(false)
+                            manager.setSleepTimerToEndOfTrack()
+                            onDismiss()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Text("End of current track", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -2532,32 +2655,38 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Hours: $customHours", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Slider(
+                        Spacer(modifier = Modifier.height(4.dp))
+                        MelovishPillSlider(
                             value = customHours.toFloat(),
+                            valueRange = 0f..24f,
                             onValueChange = {
-                                val rounded = it.toInt()
+                                val rounded = it.roundToInt().coerceIn(0, 24)
                                 if (rounded != customHours) {
                                     manager.triggerHapticFeedback(false)
                                     customHours = rounded
                                 }
                             },
-                            valueRange = 0f..24f,
-                            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                            accent = accent,
+                            isDark = isDark,
+                            dotCount = 6
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Minutes: $customMinutes", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Slider(
+                        Spacer(modifier = Modifier.height(4.dp))
+                        MelovishPillSlider(
                             value = customMinutes.toFloat(),
+                            valueRange = 1f..60f,
                             onValueChange = {
-                                val rounded = it.toInt()
+                                val rounded = it.roundToInt().coerceIn(1, 60)
                                 if (rounded != customMinutes) {
                                     manager.triggerHapticFeedback(false)
                                     customMinutes = rounded
                                 }
                             },
-                            valueRange = 1f..60f,
-                            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                            accent = accent,
+                            isDark = isDark,
+                            dotCount = 6
                         )
                     }
                     Button(onClick = {
@@ -2573,7 +2702,8 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
