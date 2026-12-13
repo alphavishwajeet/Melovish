@@ -52,8 +52,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -80,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -184,6 +187,35 @@ fun SettingsScreen(
         mutableFloatStateOf(
             manager.prefs.getFloat("saved_vol_boost_level", 120f).coerceIn(100f, 200f)
         )
+    }
+
+    val durationPresets = remember { listOf(5, 15, 30, 60) }
+    val isMinDurationEnabled = manager.minDurationFilterSeconds > 0
+    var rememberedMinDuration by remember {
+        mutableIntStateOf(
+            manager.prefs.getInt("saved_min_duration_sec", 15).coerceIn(1, 180)
+        )
+    }
+    var isCustomDurationSelected by remember {
+        mutableStateOf(
+            manager.minDurationFilterSeconds > 0 && manager.minDurationFilterSeconds !in durationPresets
+        )
+    }
+    var customSliderSeconds by remember(manager.minDurationFilterSeconds) {
+        mutableIntStateOf(
+            (if (manager.minDurationFilterSeconds > 0) manager.minDurationFilterSeconds else rememberedMinDuration).coerceIn(1, 180)
+        )
+    }
+
+    LaunchedEffect(customSliderSeconds, isCustomDurationSelected, isMinDurationEnabled) {
+        if (isMinDurationEnabled && isCustomDurationSelected && customSliderSeconds != manager.minDurationFilterSeconds) {
+            delay(250L)
+            rememberedMinDuration = customSliderSeconds
+            manager.managerScope.launch(Dispatchers.IO) {
+                manager.prefs.edit().putInt("saved_min_duration_sec", customSliderSeconds).apply()
+            }
+            manager.setMinDurationFilter(customSliderSeconds)
+        }
     }
 
     BackHandler(enabled = activeSubScreen != null || showCircularPicker) {
@@ -1168,40 +1200,150 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Text("Minimum Track Duration", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Hide short voice notes, notifications, and clips.", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                Pair(0, "Off"),
-                                Pair(15, "15s"),
-                                Pair(30, "30s"),
-                                Pair(60, "60s")
-                            ).forEach { (secs, label) ->
-                                val isSel = manager.minDurationFilterSeconds == secs
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (isSel) accent.copy(alpha = 0.16f) else cardBg)
-                                        .border(
-                                            width = if (isSel) 1.5.dp else 1.2.dp,
-                                            brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                                            shape = RoundedCornerShape(10.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Minimum Track Duration", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (isMinDurationEnabled) {
+                                        "Hiding tracks shorter than ${if (isCustomDurationSelected) customSliderSeconds else manager.minDurationFilterSeconds}s."
+                                    } else {
+                                        "Hide short voice notes, notifications, and clips."
+                                    },
+                                    color = Color(0xFF64748B),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Switch(
+                                checked = isMinDurationEnabled,
+                                onCheckedChange = { enabled ->
+                                    manager.triggerHapticFeedback(false)
+                                    if (enabled) {
+                                        val target = rememberedMinDuration.coerceIn(1, 180)
+                                        isCustomDurationSelected = target !in durationPresets
+                                        customSliderSeconds = target
+                                        manager.setMinDurationFilter(target)
+                                    } else {
+                                        if (manager.minDurationFilterSeconds > 0) {
+                                            rememberedMinDuration = manager.minDurationFilterSeconds
+                                            manager.managerScope.launch(Dispatchers.IO) {
+                                                manager.prefs.edit().putInt("saved_min_duration_sec", rememberedMinDuration).apply()
+                                            }
+                                        }
+                                        manager.setMinDurationFilter(0)
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = accent
+                                )
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = isMinDurationEnabled,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    durationPresets.forEach { secs ->
+                                        val isSel = !isCustomDurationSelected && manager.minDurationFilterSeconds == secs
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(38.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isSel) accent.copy(alpha = 0.16f) else cardBg)
+                                                .border(
+                                                    width = if (isSel) 1.5.dp else 1.2.dp,
+                                                    brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    isCustomDurationSelected = false
+                                                    rememberedMinDuration = secs
+                                                    customSliderSeconds = secs
+                                                    manager.managerScope.launch(Dispatchers.IO) {
+                                                        manager.prefs.edit().putInt("saved_min_duration_sec", secs).apply()
+                                                    }
+                                                    manager.setMinDurationFilter(secs)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "${secs}s",
+                                                color = if (isSel) accent else textColor,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1.35f)
+                                            .height(38.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isCustomDurationSelected) accent.copy(alpha = 0.16f) else cardBg)
+                                            .border(
+                                                width = if (isCustomDurationSelected) 1.5.dp else 1.2.dp,
+                                                brush = if (isCustomDurationSelected) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                isCustomDurationSelected = true
+                                                customSliderSeconds = manager.minDurationFilterSeconds.coerceIn(1, 180)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Custom",
+                                            color = if (isCustomDurationSelected) accent else textColor,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (isCustomDurationSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
                                         )
-                                        .clickable {
-                                            manager.triggerHapticFeedback(false)
-                                            manager.setMinDurationFilter(secs)
-                                        },
-                                    contentAlignment = Alignment.Center
+                                    }
+                                }
+
+                                AnimatedVisibility(
+                                    visible = isCustomDurationSelected,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut()
                                 ) {
-                                    Text(
-                                        text = label,
-                                        color = if (isSel) accent else textColor,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
-                                    )
+                                    Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp, start = 4.dp, end = 4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Custom Duration", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                            Text("${customSliderSeconds}s", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        MelovishPillSlider(
+                                            value = customSliderSeconds.toFloat(),
+                                            valueRange = 1f..180f,
+                                            onValueChange = { rawVal ->
+                                                val rounded = rawVal.roundToInt().coerceIn(1, 180)
+                                                if (rounded != customSliderSeconds) {
+                                                    if (rounded % 5 == 0) manager.triggerHapticFeedback(false)
+                                                    customSliderSeconds = rounded
+                                                }
+                                            },
+                                            accent = accent,
+                                            isDark = isDark,
+                                            dotCount = 12
+                                        )
+                                    }
                                 }
                             }
                         }
