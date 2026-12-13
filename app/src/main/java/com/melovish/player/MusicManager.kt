@@ -238,6 +238,10 @@ class MusicManager(val context: Context) {
     private var isDucked = false
     private var callEndMonitorJob: Job? = null
 
+    // Seamless Click-Free Audio Output Switcher Lock
+    private var isSwitchingAudioOutput = false
+    private var outputSwitchJob: Job? = null
+
     private fun isPhoneCallActive(): Boolean {
         return try {
             val mode = audioManager.mode
@@ -252,7 +256,6 @@ class MusicManager(val context: Context) {
     private fun startCallEndMonitor() {
         callEndMonitorJob?.cancel()
         callEndMonitorJob = managerScope.launch {
-            // Wait briefly for OEM dialer / VoIP apps to enter call mode if AUDIOFOCUS_LOSS fired slightly early
             var sawCallMode = isPhoneCallActive()
             if (!sawCallMode) {
                 repeat(4) {
@@ -871,11 +874,10 @@ class MusicManager(val context: Context) {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
             val hasNewExternalSink = addedDevices?.any { isExternalAudioSink(it) } == true
             if (hasInitializedAudioCallback && hasNewExternalSink) {
-                // Any newly connected headphones/buds/BT speaker clears manual override and routes naturally
                 userSelectedAudioOutput = "Auto"
             }
             syncDeviceVolume()
-            updateDeviceRoutingAndHighlight()
+            updateDeviceRoutingAndHighlight(isUserTap = false)
 
             if (hasInitializedAudioCallback && isHeadsetAutoResumeEnabled && hasNewExternalSink) {
                 if (currentSong != null && !player.isPlaying) {
@@ -913,7 +915,7 @@ class MusicManager(val context: Context) {
                 }
             }
             syncDeviceVolume()
-            updateDeviceRoutingAndHighlight()
+            updateDeviceRoutingAndHighlight(isUserTap = false)
         }
     }
 
@@ -1148,6 +1150,7 @@ class MusicManager(val context: Context) {
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
+                if (isSwitchingAudioOutput) return
                 isPlaying = playing
                 updateNotification()
                 if (playing) {
@@ -1605,6 +1608,40 @@ class MusicManager(val context: Context) {
         } catch (_: Exception) {}
     }
 
+    private fun applyPreferredAudioDeviceSeamlessly(targetDevice: AudioDeviceInfo?, forceFlush: Boolean) {
+        if (!forceFlush || !player.isPlaying) {
+            player.setPreferredAudioDevice(targetDevice)
+            return
+        }
+
+        outputSwitchJob?.cancel()
+        isSwitchingAudioOutput = true
+        val resumeVol = if (isDucked) 0.25f else player.volume.coerceIn(0.25f, 1.0f)
+
+        outputSwitchJob = managerScope.launch {
+            try {
+                player.volume = 0f
+                player.setPreferredAudioDevice(targetDevice)
+                player.pause()
+                delay(35L)
+                player.play()
+                val steps = 4
+                for (i in 1..steps) {
+                    delay(20L)
+                    player.volume = resumeVol * (i.toFloat() / steps)
+                }
+                if (!isDucked) {
+                    if (isVolumeNormalized) applyVolumeNormalization() else player.volume = 1.0f
+                } else {
+                    player.volume = 0.25f
+                }
+            } finally {
+                isSwitchingAudioOutput = false
+                isPlaying = player.isPlaying
+            }
+        }
+    }
+
     fun setAudioOutputRouting(output: String) {
         userSelectedAudioOutput = output
         updateDeviceRoutingAndHighlight(isUserTap = true)
@@ -1631,18 +1668,18 @@ class MusicManager(val context: Context) {
 
             when (userSelectedAudioOutput) {
                 "Phone" -> {
-                    player.setPreferredAudioDevice(builtInSpeaker)
                     effectiveAudioOutput = "Phone"
+                    applyPreferredAudioDeviceSeamlessly(builtInSpeaker, forceFlush = isUserTap)
                 }
                 "Buds" -> {
                     val target = budsDevice ?: anyBluetoothOrExternal
                     if (target != null) {
-                        player.setPreferredAudioDevice(target)
                         effectiveAudioOutput = "Buds"
+                        applyPreferredAudioDeviceSeamlessly(target, forceFlush = isUserTap)
                     } else {
                         userSelectedAudioOutput = "Auto"
-                        player.setPreferredAudioDevice(null)
                         effectiveAudioOutput = if (speakerDevice != null) "Speaker" else "Phone"
+                        applyPreferredAudioDeviceSeamlessly(null, forceFlush = false)
                         if (isUserTap) {
                             Toast.makeText(context, "No headphones or buds connected", Toast.LENGTH_SHORT).show()
                         }
@@ -1651,24 +1688,24 @@ class MusicManager(val context: Context) {
                 "Speaker" -> {
                     val target = speakerDevice ?: anyBluetoothOrExternal
                     if (target != null) {
-                        player.setPreferredAudioDevice(target)
                         effectiveAudioOutput = "Speaker"
+                        applyPreferredAudioDeviceSeamlessly(target, forceFlush = isUserTap)
                     } else {
                         userSelectedAudioOutput = "Auto"
-                        player.setPreferredAudioDevice(null)
                         effectiveAudioOutput = if (budsDevice != null) "Buds" else "Phone"
+                        applyPreferredAudioDeviceSeamlessly(null, forceFlush = false)
                         if (isUserTap) {
                             Toast.makeText(context, "No Bluetooth or external speaker connected", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
                 else -> {
-                    player.setPreferredAudioDevice(null)
                     effectiveAudioOutput = when {
                         budsDevice != null -> "Buds"
                         speakerDevice != null -> "Speaker"
                         else -> "Phone"
                     }
+                    applyPreferredAudioDeviceSeamlessly(null, forceFlush = isUserTap)
                 }
             }
         } catch (e: Exception) {
@@ -2506,6 +2543,8 @@ class MusicManager(val context: Context) {
     }
 
     fun togglePlayPause() {
+        outputSwitchJob?.cancel()
+        isSwitchingAudioOutput = false
         if (player.isPlaying) {
             shouldResumeAfterInterruption = false
             callEndMonitorJob?.cancel()
