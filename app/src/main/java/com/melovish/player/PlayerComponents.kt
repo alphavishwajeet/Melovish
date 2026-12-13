@@ -91,6 +91,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -720,6 +721,7 @@ fun FullPlayerSheet(
 
     if (currentQueue.isEmpty()) return
 
+    val latestQueue by rememberUpdatedState(currentQueue)
     val currentSongIndex = currentQueue.indexOfFirst { it.id == manager.currentSong?.id }.coerceAtLeast(0)
 
     val pagerState = rememberPagerState(
@@ -728,6 +730,7 @@ fun FullPlayerSheet(
     )
 
     var isProgrammaticScroll by remember { mutableStateOf(false) }
+    var userInitiatedScroll by remember { mutableStateOf(false) }
     var isQueueReorderingActive by remember { mutableStateOf(false) }
 
     var showMenuModal by remember { mutableStateOf(false) }
@@ -743,23 +746,37 @@ fun FullPlayerSheet(
         val targetIdx = currentQueue.indexOfFirst { it.id == manager.currentSong?.id }
         if (targetIdx != -1 && targetIdx != pagerState.currentPage && !pagerState.isScrollInProgress) {
             isProgrammaticScroll = true
-            pagerState.scrollToPage(targetIdx)
-            isProgrammaticScroll = false
+            userInitiatedScroll = false
+            try {
+                pagerState.scrollToPage(targetIdx)
+            } finally {
+                isProgrammaticScroll = false
+            }
         }
     }
 
     LaunchedEffect(pagerState, isQueueReorderingActive, showQueueSheet) {
         snapshotFlow { pagerState.isScrollInProgress to pagerState.settledPage }.collect { (inProgress, settledPage) ->
-            if (!inProgress && !isProgrammaticScroll && !isQueueReorderingActive && !showQueueSheet && settledPage in currentQueue.indices) {
-                val targetSong = currentQueue[settledPage]
-                if (targetSong.id != manager.currentSong?.id) {
-                    manager.playSong(
-                        song = targetSong,
-                        queue = currentQueue,
-                        section = manager.currentSectionName,
-                        preserveShuffleState = true,
-                        isAlreadyShuffled = manager.isShuffleOn
-                    )
+            if (inProgress) {
+                if (!isProgrammaticScroll) {
+                    userInitiatedScroll = true
+                }
+            } else if (userInitiatedScroll) {
+                userInitiatedScroll = false
+                if (!isProgrammaticScroll && !isQueueReorderingActive && !showQueueSheet) {
+                    val queueSnapshot = latestQueue
+                    if (settledPage in queueSnapshot.indices) {
+                        val targetSong = queueSnapshot[settledPage]
+                        if (targetSong.id != manager.currentSong?.id) {
+                            manager.playSong(
+                                song = targetSong,
+                                queue = queueSnapshot,
+                                section = manager.currentSectionName,
+                                preserveShuffleState = true,
+                                isAlreadyShuffled = manager.isShuffleOn
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -785,7 +802,11 @@ fun FullPlayerSheet(
     val rightSeekAlpha by animateFloatAsState(if (showSeekRightAnim) 1f else 0f, tween(if (showSeekRightAnim) 80 else 350), label = "rightAlpha")
 
     val safeIndex = pagerState.settledPage.coerceIn(0, currentQueue.size - 1)
-    val activeSong = currentQueue[safeIndex]
+    val activeSong = if (!pagerState.isScrollInProgress && !userInitiatedScroll) {
+        manager.currentSong ?: currentQueue[safeIndex]
+    } else {
+        currentQueue[safeIndex]
+    }
     var albumArtBitmap by remember(activeSong.id) { mutableStateOf(manager.getCachedAlbumArt(activeSong.id)) }
     LaunchedEffect(activeSong.id) {
         if (albumArtBitmap == null) albumArtBitmap = manager.loadAlbumArtAsync(activeSong)

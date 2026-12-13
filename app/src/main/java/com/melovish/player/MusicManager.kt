@@ -2105,14 +2105,15 @@ class MusicManager(val context: Context) {
             .build()
     }
 
-    private fun saveLastQueueState(section: String, queue: List<Song>) {
-        val idsSnapshot = queue.take(500).joinToString(",") { it.id.toString() }
-        managerScope.launch(Dispatchers.IO) {
-            prefs.edit()
-                .putString("last_queue_section", section)
-                .putString("last_queue_song_ids", idsSnapshot)
-                .apply()
-        }
+    private fun saveLastQueueState(section: String, activeQueue: List<Song>) {
+        val activeIdsSnapshot = activeQueue.take(500).joinToString(",") { it.id.toString() }
+        val origSource = if (originalSequentialQueue.isNotEmpty()) originalSequentialQueue else activeQueue
+        val origIdsSnapshot = origSource.take(500).joinToString(",") { it.id.toString() }
+        prefs.edit()
+            .putString("last_queue_section", section)
+            .putString("last_queue_song_ids", activeIdsSnapshot)
+            .putString("last_original_queue_song_ids", origIdsSnapshot)
+            .apply()
     }
 
     fun playShuffled(queue: List<Song>, section: String) {
@@ -2167,6 +2168,7 @@ class MusicManager(val context: Context) {
 
         currentSectionName = section
         saveLastQueueState(section, effectiveQueue)
+        saveSongPosition(song.id, initialPositionMs)
 
         if (isSameQueue && targetIndex in 0 until player.mediaItemCount) {
             player.seekTo(targetIndex, initialPositionMs)
@@ -2405,9 +2407,7 @@ class MusicManager(val context: Context) {
             else -> Player.REPEAT_MODE_ALL
         }
         player.repeatMode = repeatModeState
-        managerScope.launch(Dispatchers.IO) {
-            prefs.edit().putInt("saved_repeat_mode", repeatModeState).apply()
-        }
+        prefs.edit().putInt("saved_repeat_mode", repeatModeState).apply()
     }
 
     fun toggleShuffle() {
@@ -2415,6 +2415,11 @@ class MusicManager(val context: Context) {
         isShuffleOn = newShuffle
         isShuffleFromTopButton = false
         player.shuffleModeEnabled = false
+
+        prefs.edit()
+            .putBoolean("saved_shuffle_on", newShuffle)
+            .putBoolean("saved_shuffle_from_top_button", false)
+            .apply()
 
         val activeSong = currentSong
         if (activeSong != null && playbackQueue.size > 1) {
@@ -2434,25 +2439,16 @@ class MusicManager(val context: Context) {
                 syncPlayerQueueSeamlessly(restored)
             }
         }
-
-        managerScope.launch(Dispatchers.IO) {
-            prefs.edit()
-                .putBoolean("saved_shuffle_on", newShuffle)
-                .putBoolean("saved_shuffle_from_top_button", false)
-                .apply()
-        }
     }
 
     fun setShuffleEnabled(enabled: Boolean, fromTopButton: Boolean = false) {
         isShuffleOn = enabled
         isShuffleFromTopButton = if (enabled) fromTopButton else false
         player.shuffleModeEnabled = false
-        managerScope.launch(Dispatchers.IO) {
-            prefs.edit()
-                .putBoolean("saved_shuffle_on", enabled)
-                .putBoolean("saved_shuffle_from_top_button", isShuffleFromTopButton)
-                .apply()
-        }
+        prefs.edit()
+            .putBoolean("saved_shuffle_on", enabled)
+            .putBoolean("saved_shuffle_from_top_button", isShuffleFromTopButton)
+            .apply()
     }
 
     fun toggleFavorite(song: Song) {
@@ -2557,7 +2553,6 @@ class MusicManager(val context: Context) {
         val customSaved = prefs.getString("custom_lyrics_${song.id}", null)
         if (!customSaved.isNullOrBlank()) return@withContext customSaved
 
-        // Check local .lrc file alongside the audio file
         try {
             if (song.path.isNotBlank()) {
                 val audioFile = File(song.path)
@@ -2572,7 +2567,6 @@ class MusicManager(val context: Context) {
             if (e is CancellationException) throw e
         }
 
-        // Check embedded ID3 lyrics via Jaudiotagger
         try {
             if (song.path.isNotBlank()) {
                 val audioFile = File(song.path)
@@ -2600,9 +2594,7 @@ class MusicManager(val context: Context) {
     }
 
     fun saveSongPosition(songId: Long, positionMs: Long) {
-        managerScope.launch(Dispatchers.IO) {
-            prefs.edit().putLong("last_pos_$songId", positionMs).putLong("last_active_song_id", songId).apply()
-        }
+        prefs.edit().putLong("last_pos_$songId", positionMs).putLong("last_active_song_id", songId).apply()
     }
 
     fun getSavedPosition(songId: Long): Long {
@@ -2613,14 +2605,39 @@ class MusicManager(val context: Context) {
         val lastSavedId = prefs.getLong("last_active_song_id", -1L)
         val songMap = allSongs.associateBy { it.id }
 
+        val savedShuffle = prefs.getBoolean("saved_shuffle_on", false)
+        val savedFromTop = prefs.getBoolean("saved_shuffle_from_top_button", false)
+        val savedRepeat = prefs.getInt("saved_repeat_mode", Player.REPEAT_MODE_ALL)
+
         val savedIdsStr = prefs.getString("last_queue_song_ids", null)
-        val restoredQueue = if (!savedIdsStr.isNullOrBlank()) {
+        val restoredActiveQueue = if (!savedIdsStr.isNullOrBlank()) {
             savedIdsStr.split(",").mapNotNull { it.toLongOrNull()?.let { id -> songMap[id] } }
         } else {
             emptyList()
         }
 
-        val activeQueue = if (restoredQueue.isNotEmpty()) restoredQueue else allSongs.toList()
+        val savedOrigIdsStr = prefs.getString("last_original_queue_song_ids", null)
+        val restoredOriginalQueue = if (!savedOrigIdsStr.isNullOrBlank()) {
+            savedOrigIdsStr.split(",").mapNotNull { it.toLongOrNull()?.let { id -> songMap[id] } }
+        } else {
+            emptyList()
+        }
+
+        val baseSequentialQueue = if (restoredOriginalQueue.isNotEmpty()) {
+            restoredOriginalQueue
+        } else {
+            getSortedSongs()
+        }
+        originalSequentialQueue = baseSequentialQueue
+
+        val activeQueue = if (savedShuffle) {
+            if (restoredActiveQueue.isNotEmpty()) restoredActiveQueue else baseSequentialQueue.shuffled()
+        } else {
+            if (restoredOriginalQueue.isNotEmpty()) restoredOriginalQueue
+            else if (restoredActiveQueue.isNotEmpty()) restoredActiveQueue
+            else baseSequentialQueue
+        }
+
         val candidate = activeQueue.find { it.id == lastSavedId }
             ?: allSongs.find { it.id == lastSavedId }
             ?: historySongs.firstOrNull()
@@ -2634,10 +2651,6 @@ class MusicManager(val context: Context) {
             0L
         }
 
-        val savedShuffle = prefs.getBoolean("saved_shuffle_on", false)
-        val savedFromTop = prefs.getBoolean("saved_shuffle_from_top_button", false)
-        val savedRepeat = prefs.getInt("saved_repeat_mode", Player.REPEAT_MODE_ALL)
-
         isShuffleOn = savedShuffle
         isShuffleFromTopButton = savedFromTop
         repeatModeState = savedRepeat
@@ -2650,7 +2663,7 @@ class MusicManager(val context: Context) {
             section = restoredSection,
             initialPositionMs = startPosition,
             preserveShuffleState = true,
-            isAlreadyShuffled = savedShuffle && restoredQueue.isNotEmpty()
+            isAlreadyShuffled = true
         )
     }
 
@@ -3200,7 +3213,6 @@ class MusicManager(val context: Context) {
             }
         }
 
-        // Direct fallback for Android 10 and below (or if launcher unavailable)
         executeDirectDelete(songs)
     }
 
