@@ -415,7 +415,13 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val colors = listOf(Color(0xFF00B4D8), Color(0xFF2EC4B6), Color(0xFF39FF14), Color(0xFFFF2A85), Color(0xFFFF3B30))
+                        val colors = listOf(
+                            Color(0xFFFF2D78), // Vibrant Pink
+                            Color(0xFF16A34A), // Grass Green
+                            Color(0xFF7C3AED), // Royal Violet
+                            Color(0xFF0EA5E9), // Ocean Blue
+                            Color(0xFFF59E0B)  // Amber Gold
+                        )
                         colors.forEach { col ->
                             Box(
                                 modifier = Modifier
