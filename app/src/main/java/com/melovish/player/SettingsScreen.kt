@@ -201,7 +201,7 @@ fun SettingsScreen(
             manager.minDurationFilterSeconds > 0 && manager.minDurationFilterSeconds !in durationPresets
         )
     }
-    var customSliderSeconds by remember(manager.minDurationFilterSeconds) {
+    var customSliderSeconds by remember {
         mutableIntStateOf(
             (if (manager.minDurationFilterSeconds > 0) manager.minDurationFilterSeconds else rememberedMinDuration).coerceIn(1, 180)
         )

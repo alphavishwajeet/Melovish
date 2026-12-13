@@ -1959,6 +1959,7 @@ fun MelovishPillSlider(
     val activeAccent = if (enabled) accent else Color(0xFF64748B)
     val rangeSpan = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val currentFraction = ((value - valueRange.start) / rangeSpan).coerceIn(0f, 1f)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
 
     Box(
         modifier = modifier
@@ -1973,7 +1974,7 @@ fun MelovishPillSlider(
 
                     fun emitFromX(rawX: Float) {
                         val frac = ((rawX - trackPadding) / usableW).coerceIn(0f, 1f)
-                        onValueChange(valueRange.start + (frac * rangeSpan))
+                        currentOnValueChange(valueRange.start + (frac * rangeSpan))
                     }
 
                     emitFromX(down.position.x)
