@@ -16,6 +16,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
@@ -112,6 +113,12 @@ class MusicManager(val context: Context) {
         @Volatile
         var activeInstance: MusicManager? = null
             private set
+
+        private val SPEAKER_NAME_KEYWORDS = listOf(
+            "speaker", "soundbar", "boom", "jbl", "bose", "marshall",
+            "stone", "srs-", "flip", "charge", "xtreme", "partybox",
+            "car", "auto", "home", "echo", "nest", "soundcore", "tribit", "megaboom"
+        )
     }
 
     private var attachedActivity: MainActivity? = null
@@ -139,6 +146,7 @@ class MusicManager(val context: Context) {
     }
 
     val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
+    private val mainHandler = Handler(Looper.getMainLooper())
     val prefs: SharedPreferences = context.getSharedPreferences("melovish_prefs_v15", Context.MODE_PRIVATE)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -225,35 +233,154 @@ class MusicManager(val context: Context) {
 
     var isAlwaysPlay by mutableStateOf(prefs.getBoolean("always_play_enabled", false))
 
-    // Call interruption tracking: Auto-resume strictly when isAlwaysPlay is OFF
-    private var shouldResumeAfterCall = false
+    // Unified Audio Focus & Call/Interruption Auto-Resume Engine
+    private var shouldResumeAfterInterruption = false
+    private var isDucked = false
+    private var callEndMonitorJob: Job? = null
 
-    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        if (isAlwaysPlay) return@OnAudioFocusChangeListener
+    private fun isPhoneCallActive(): Boolean {
+        return try {
+            val mode = audioManager.mode
+            mode == AudioManager.MODE_RINGTONE ||
+                mode == AudioManager.MODE_IN_CALL ||
+                mode == AudioManager.MODE_IN_COMMUNICATION
+        } catch (_: Exception) {
+            false
+        }
+    }
 
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                if (player.isPlaying) {
-                    shouldResumeAfterCall = true
-                    player.pause()
+    private fun startCallEndMonitor() {
+        callEndMonitorJob?.cancel()
+        callEndMonitorJob = managerScope.launch {
+            // Wait briefly for OEM dialer / VoIP apps to enter call mode if AUDIOFOCUS_LOSS fired slightly early
+            var sawCallMode = isPhoneCallActive()
+            if (!sawCallMode) {
+                repeat(4) {
+                    delay(200L)
+                    if (isPhoneCallActive()) {
+                        sawCallMode = true
+                        return@repeat
+                    }
                 }
             }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                if (!isAlwaysPlay && shouldResumeAfterCall) {
-                    shouldResumeAfterCall = false
+            if (!sawCallMode) {
+                shouldResumeAfterInterruption = false
+                return@launch
+            }
+            while (shouldResumeAfterInterruption && isPhoneCallActive()) {
+                delay(450L)
+            }
+            if (shouldResumeAfterInterruption && !isAlwaysPlay && currentSong != null) {
+                delay(650L)
+                if (shouldResumeAfterInterruption && !isPhoneCallActive() && !player.isPlaying) {
+                    shouldResumeAfterInterruption = false
+                    requestAppAudioFocus()
                     player.play()
-                }
-            }
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                shouldResumeAfterCall = false
-                if (player.isPlaying) {
-                    player.pause()
+                    isPlaying = true
+                    updateNotification()
                 }
             }
         }
     }
 
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        if (isAlwaysPlay) return@OnAudioFocusChangeListener
+
+        mainHandler.post {
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    if (player.isPlaying || isPlaying) {
+                        shouldResumeAfterInterruption = true
+                        player.pause()
+                        isPlaying = false
+                        updateNotification()
+                        if (isPhoneCallActive()) {
+                            startCallEndMonitor()
+                        }
+                    }
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    if (player.isPlaying) {
+                        isDucked = true
+                        player.volume = 0.25f
+                    }
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    callEndMonitorJob?.cancel()
+                    if (isDucked) {
+                        isDucked = false
+                        if (isVolumeNormalized) applyVolumeNormalization() else player.volume = 1.0f
+                    }
+                    if (!isAlwaysPlay && shouldResumeAfterInterruption && currentSong != null) {
+                        shouldResumeAfterInterruption = false
+                        if (!player.isPlaying) {
+                            player.play()
+                            isPlaying = true
+                            updateNotification()
+                        }
+                    }
+                }
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    val wasPlayingBeforeLoss = player.isPlaying || isPlaying
+                    if (wasPlayingBeforeLoss) {
+                        player.pause()
+                        isPlaying = false
+                        updateNotification()
+                        shouldResumeAfterInterruption = true
+                        startCallEndMonitor()
+                    }
+                }
+            }
+        }
+    }
+
+    private val audioFocusRequest: AudioFocusRequest? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setAcceptsDelayedFocusGain(true)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
+            .build()
+    } else {
+        null
+    }
+
+    private fun requestAppAudioFocus(): Boolean {
+        if (isAlwaysPlay) return true
+        return try {
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                audioManager.requestAudioFocus(audioFocusRequest)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    audioFocusChangeListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+            result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun abandonAppAudioFocus() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(audioFocusChangeListener)
+            }
+        } catch (_: Exception) {}
+    }
+
+    // handleAudioFocus = false so ExoPlayer never fights our unified AudioFocusRequest
     val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
         .setAudioAttributes(
             AudioAttributes.Builder()
@@ -261,7 +388,7 @@ class MusicManager(val context: Context) {
                 .setUsage(C.USAGE_MEDIA)
                 .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO)
                 .build(),
-            !isAlwaysPlay
+            false
         )
         .setWakeMode(C.WAKE_MODE_LOCAL)
         .setHandleAudioBecomingNoisy(true)
@@ -320,7 +447,7 @@ class MusicManager(val context: Context) {
 
     // Debounced automatic MediaStore real-time observation
     private var mediaStoreObserverDebounceJob: Job? = null
-    private val mediaStoreObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+    private val mediaStoreObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             super.onChange(selfChange, uri)
             mediaStoreObserverDebounceJob?.cancel()
@@ -653,7 +780,7 @@ class MusicManager(val context: Context) {
     var volumeBoostLevel by mutableFloatStateOf(prefs.getFloat("vol_boost", 100f))
     var isMonoAudio by mutableStateOf(prefs.getBoolean("mono", false))
 
-    var userSelectedAudioOutput by mutableStateOf(prefs.getString("audio_output_manual", "Auto") ?: "Auto")
+    var userSelectedAudioOutput by mutableStateOf("Auto")
     var effectiveAudioOutput by mutableStateOf("Phone")
 
     var isEqEnabled by mutableStateOf(prefs.getBoolean("eq_enabled", true))
@@ -693,25 +820,70 @@ class MusicManager(val context: Context) {
         override fun sizeOf(key: Long, bitmap: Bitmap): Int = bitmap.byteCount / 1024
     }
 
+    private fun isExternalAudioSink(dev: AudioDeviceInfo): Boolean {
+        if (!dev.isSink) return false
+        return dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            dev.type == AudioDeviceInfo.TYPE_LINE_ANALOG ||
+            dev.type == AudioDeviceInfo.TYPE_LINE_DIGITAL ||
+            dev.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && dev.type == AudioDeviceInfo.TYPE_USB_HEADSET) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+    }
+
+    private fun isBluetoothSpeakerDevice(dev: AudioDeviceInfo): Boolean {
+        if (!dev.isSink) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER) {
+            return true
+        }
+        if (dev.type == AudioDeviceInfo.TYPE_LINE_ANALOG ||
+            dev.type == AudioDeviceInfo.TYPE_LINE_DIGITAL ||
+            dev.type == AudioDeviceInfo.TYPE_USB_DEVICE
+        ) {
+            return true
+        }
+        if (dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
+            val name = dev.productName?.toString()?.lowercase(Locale.ENGLISH) ?: ""
+            return SPEAKER_NAME_KEYWORDS.any { name.contains(it) }
+        }
+        return false
+    }
+
+    private fun isBudsOrHeadphonesDevice(dev: AudioDeviceInfo): Boolean {
+        if (!dev.isSink) return false
+        if (dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && dev.type == AudioDeviceInfo.TYPE_USB_HEADSET) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+        ) {
+            return true
+        }
+        if (dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
+            return !isBluetoothSpeakerDevice(dev)
+        }
+        return false
+    }
+
     private var hasInitializedAudioCallback = false
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            val hasNewExternalSink = addedDevices?.any { isExternalAudioSink(it) } == true
+            if (hasInitializedAudioCallback && hasNewExternalSink) {
+                // Any newly connected headphones/buds/BT speaker clears manual override and routes naturally
+                userSelectedAudioOutput = "Auto"
+            }
             syncDeviceVolume()
             updateDeviceRoutingAndHighlight()
-            if (hasInitializedAudioCallback && isHeadsetAutoResumeEnabled && addedDevices != null) {
-                val hasExternalHeadset = addedDevices.any { dev ->
-                    dev.isSink && (
-                        dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                        dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                        dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                        dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && dev.type == AudioDeviceInfo.TYPE_USB_HEADSET)
-                    )
-                }
-                if (hasExternalHeadset && currentSong != null && !player.isPlaying) {
+
+            if (hasInitializedAudioCallback && isHeadsetAutoResumeEnabled && hasNewExternalSink) {
+                if (currentSong != null && !player.isPlaying) {
                     managerScope.launch {
-                        delay(450L)
+                        delay(350L)
                         if (!player.isPlaying && currentSong != null) {
+                            shouldResumeAfterInterruption = false
+                            requestAppAudioFocus()
                             player.play()
                             isPlaying = true
                             updateNotification()
@@ -723,6 +895,23 @@ class MusicManager(val context: Context) {
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            val removedExternal = removedDevices?.any { isExternalAudioSink(it) } == true
+            if (removedExternal) {
+                val remainingOutputs = try {
+                    audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                } catch (_: Exception) {
+                    emptyArray()
+                }
+                val hasAnyExternal = remainingOutputs.any { isExternalAudioSink(it) }
+                val hasBuds = remainingOutputs.any { isBudsOrHeadphonesDevice(it) }
+                val hasSpeaker = remainingOutputs.any { isBluetoothSpeakerDevice(it) }
+
+                when (userSelectedAudioOutput) {
+                    "Buds" -> if (!hasBuds) userSelectedAudioOutput = "Auto"
+                    "Speaker" -> if (!hasSpeaker) userSelectedAudioOutput = "Auto"
+                    "Phone" -> if (!hasAnyExternal) userSelectedAudioOutput = "Auto"
+                }
+            }
             syncDeviceVolume()
             updateDeviceRoutingAndHighlight()
         }
@@ -915,7 +1104,7 @@ class MusicManager(val context: Context) {
 
     private fun registerAudioDeviceCallback() {
         try {
-            audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             e.printStackTrace()
@@ -951,16 +1140,6 @@ class MusicManager(val context: Context) {
     }
 
     private fun setupPlayerListener() {
-        // Register AudioManager focus listener for transient call interruptions
-        try {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(
-                audioFocusChangeListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN
-            )
-        } catch (_: Exception) {}
-
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId != 0) {
@@ -972,7 +1151,8 @@ class MusicManager(val context: Context) {
                 isPlaying = playing
                 updateNotification()
                 if (playing) {
-                    shouldResumeAfterCall = false
+                    shouldResumeAfterInterruption = false
+                    callEndMonitorJob?.cancel()
                     if (isFadeOnStart && !isCrossfadeEnabled && player.currentPosition <= 1200L) {
                         triggerFadeIn(1000L)
                     }
@@ -1006,7 +1186,6 @@ class MusicManager(val context: Context) {
                     recordSongPlayed(song)
                     updateNotification()
                     applyVolumeNormalization()
-                    updateDeviceRoutingAndHighlight()
 
                     isFadingOutForCrossfade = false
                     if (isCrossfadeEnabled) {
@@ -1014,7 +1193,7 @@ class MusicManager(val context: Context) {
                         triggerFadeIn(fadeMs)
                     } else if (isFadeOnStart) {
                         triggerFadeIn(1200L)
-                    } else if (!isVolumeNormalized) {
+                    } else if (!isVolumeNormalized && !isDucked) {
                         player.volume = 1.0f
                     }
                 }
@@ -1305,7 +1484,7 @@ class MusicManager(val context: Context) {
             if (volumeBoostLevel <= 100f) {
                 try { loudnessEnhancer?.enabled = false } catch (_: Exception) {}
             }
-            player.volume = 1.0f
+            if (!isDucked) player.volume = 1.0f
             return
         }
 
@@ -1354,7 +1533,7 @@ class MusicManager(val context: Context) {
     private fun applyReplayGainDb(targetDb: Float) {
         if (targetDb < -0.05f) {
             val linear = 10f.pow(targetDb / 20f).coerceIn(0.25f, 1.0f)
-            player.volume = linear
+            if (!isDucked) player.volume = linear
             try {
                 if (volumeBoostLevel <= 100f) {
                     loudnessEnhancer?.setTargetGain(0)
@@ -1362,7 +1541,7 @@ class MusicManager(val context: Context) {
                 }
             } catch (_: Exception) {}
         } else if (targetDb > 0.05f) {
-            player.volume = 1.0f
+            if (!isDucked) player.volume = 1.0f
             val baseGain = (targetDb * 80).toInt().coerceIn(0, 600)
             try {
                 if (volumeBoostLevel <= 100f) {
@@ -1371,7 +1550,7 @@ class MusicManager(val context: Context) {
                 }
             } catch (_: Exception) {}
         } else {
-            player.volume = 1.0f
+            if (!isDucked) player.volume = 1.0f
             try {
                 if (volumeBoostLevel <= 100f) {
                     loudnessEnhancer?.setTargetGain(0)
@@ -1397,7 +1576,7 @@ class MusicManager(val context: Context) {
                 .setUsage(C.USAGE_MEDIA)
                 .setSpatializationBehavior(spatialization)
                 .build(),
-            !isAlwaysPlay
+            false
         )
     }
 
@@ -1428,77 +1607,63 @@ class MusicManager(val context: Context) {
 
     fun setAudioOutputRouting(output: String) {
         userSelectedAudioOutput = output
-        managerScope.launch(Dispatchers.IO) {
-            prefs.edit().putString("audio_output_manual", output).apply()
-        }
-        updateDeviceRoutingAndHighlight()
+        updateDeviceRoutingAndHighlight(isUserTap = true)
     }
 
-    fun updateDeviceRoutingAndHighlight() {
+    fun updateDeviceRoutingAndHighlight(isUserTap: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             effectiveAudioOutput = "Phone"
             return
         }
 
         try {
-            audioManager.mode = AudioManager.MODE_NORMAL
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audioManager.clearCommunicationDevice()
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = false
-            }
-
             val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-
-            val budsDevice = outputs.find {
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && it.type == AudioDeviceInfo.TYPE_USB_HEADSET)
-            }
-
-            val speakerDevice = outputs.find {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                it.type == AudioDeviceInfo.TYPE_LINE_ANALOG ||
-                it.type == AudioDeviceInfo.TYPE_LINE_DIGITAL ||
-                it.type == AudioDeviceInfo.TYPE_USB_DEVICE
-            }
-
-            val builtInSpeaker = outputs.find { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-            val musicAttributes = AudioAttributes.Builder()
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .setUsage(C.USAGE_MEDIA)
-                .setSpatializationBehavior(
-                    if (isLosslessEnabled) C.SPATIALIZATION_BEHAVIOR_AUTO else C.SPATIALIZATION_BEHAVIOR_NEVER
+            val builtInSpeaker = outputs.find { it.isSink && it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            val budsDevice = outputs.find { isBudsOrHeadphonesDevice(it) }
+            val speakerDevice = outputs.find { isBluetoothSpeakerDevice(it) }
+            val anyBluetoothOrExternal = outputs.find {
+                it.isSink && (
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET) ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
                 )
-                .build()
+            }
 
             when (userSelectedAudioOutput) {
                 "Phone" -> {
-                    effectiveAudioOutput = "Phone"
-                    player.setAudioAttributes(musicAttributes, !isAlwaysPlay)
                     player.setPreferredAudioDevice(builtInSpeaker)
-                }
-                "Speaker" -> {
-                    effectiveAudioOutput = "Speaker"
-                    player.setAudioAttributes(musicAttributes, !isAlwaysPlay)
-                    player.setPreferredAudioDevice(speakerDevice)
+                    effectiveAudioOutput = "Phone"
                 }
                 "Buds" -> {
-                    effectiveAudioOutput = "Buds"
-                    player.setAudioAttributes(musicAttributes, !isAlwaysPlay)
-                    player.setPreferredAudioDevice(budsDevice)
-                    if (budsDevice == null && player.isPlaying) {
-                        player.pause()
-                        Toast.makeText(context, "Headphones/Buds not detected.", Toast.LENGTH_SHORT).show()
+                    val target = budsDevice ?: anyBluetoothOrExternal
+                    if (target != null) {
+                        player.setPreferredAudioDevice(target)
+                        effectiveAudioOutput = "Buds"
+                    } else {
+                        userSelectedAudioOutput = "Auto"
+                        player.setPreferredAudioDevice(null)
+                        effectiveAudioOutput = if (speakerDevice != null) "Speaker" else "Phone"
+                        if (isUserTap) {
+                            Toast.makeText(context, "No headphones or buds connected", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                "Speaker" -> {
+                    val target = speakerDevice ?: anyBluetoothOrExternal
+                    if (target != null) {
+                        player.setPreferredAudioDevice(target)
+                        effectiveAudioOutput = "Speaker"
+                    } else {
+                        userSelectedAudioOutput = "Auto"
+                        player.setPreferredAudioDevice(null)
+                        effectiveAudioOutput = if (budsDevice != null) "Buds" else "Phone"
+                        if (isUserTap) {
+                            Toast.makeText(context, "No Bluetooth or external speaker connected", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
                 else -> {
-                    player.setAudioAttributes(musicAttributes, !isAlwaysPlay)
                     player.setPreferredAudioDevice(null)
-
                     effectiveAudioOutput = when {
                         budsDevice != null -> "Buds"
                         speakerDevice != null -> "Speaker"
@@ -1515,18 +1680,12 @@ class MusicManager(val context: Context) {
     fun toggleAlwaysPlay(enabled: Boolean) {
         isAlwaysPlay = enabled
         if (enabled) {
-            shouldResumeAfterCall = false
+            shouldResumeAfterInterruption = false
+            callEndMonitorJob?.cancel()
+            abandonAppAudioFocus()
+        } else if (player.isPlaying) {
+            requestAppAudioFocus()
         }
-        player.setAudioAttributes(
-            AudioAttributes.Builder()
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .setUsage(C.USAGE_MEDIA)
-                .setSpatializationBehavior(
-                    if (isLosslessEnabled) C.SPATIALIZATION_BEHAVIOR_AUTO else C.SPATIALIZATION_BEHAVIOR_NEVER
-                )
-                .build(),
-            !enabled
-        )
         managerScope.launch(Dispatchers.IO) {
             prefs.edit().putBoolean("always_play_enabled", enabled).apply()
         }
@@ -1681,7 +1840,7 @@ class MusicManager(val context: Context) {
                 delay(stepDelay)
                 player.volume = i.toFloat() / steps
             }
-            player.volume = 1.0f
+            if (!isDucked) player.volume = 1.0f
         }
     }
 
@@ -2158,8 +2317,11 @@ class MusicManager(val context: Context) {
         currentPosition = initialPositionMs
         duration = song.duration
         isPlaying = true
-        shouldResumeAfterCall = false
+        shouldResumeAfterInterruption = false
+        callEndMonitorJob?.cancel()
         player.shuffleModeEnabled = false
+
+        requestAppAudioFocus()
 
         val isSameQueue = currentSectionName == section &&
                 playbackQueue.size == effectiveQueue.size &&
@@ -2203,7 +2365,7 @@ class MusicManager(val context: Context) {
 
                 if (isFadeOnStart && !isCrossfadeEnabled) {
                     triggerFadeIn(1000L)
-                } else if (!isVolumeNormalized) {
+                } else if (!isVolumeNormalized && !isDucked) {
                     player.volume = 1.0f
                 }
                 player.play()
@@ -2345,12 +2507,15 @@ class MusicManager(val context: Context) {
 
     fun togglePlayPause() {
         if (player.isPlaying) {
-            shouldResumeAfterCall = false
+            shouldResumeAfterInterruption = false
+            callEndMonitorJob?.cancel()
             currentSong?.let { saveSongPosition(it.id, player.currentPosition) }
             player.pause()
             isPlaying = false
         } else {
-            shouldResumeAfterCall = false
+            shouldResumeAfterInterruption = false
+            callEndMonitorJob?.cancel()
+            requestAppAudioFocus()
             if (isFadeOnStart && player.currentPosition <= 1200L) triggerFadeIn(1000L)
             player.play()
             isPlaying = true
@@ -2359,7 +2524,8 @@ class MusicManager(val context: Context) {
     }
 
     fun playNext() {
-        shouldResumeAfterCall = false
+        shouldResumeAfterInterruption = false
+        callEndMonitorJob?.cancel()
         if (player.hasNextMediaItem()) {
             val nextIdx = player.nextMediaItemIndex
             if (nextIdx in playbackQueue.indices) {
@@ -2378,7 +2544,8 @@ class MusicManager(val context: Context) {
     }
 
     fun playPrevious() {
-        shouldResumeAfterCall = false
+        shouldResumeAfterInterruption = false
+        callEndMonitorJob?.cancel()
         if (player.currentPosition > 3000L || !player.hasPreviousMediaItem()) {
             currentPosition = 0L
             player.seekTo(0L)
