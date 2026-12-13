@@ -931,7 +931,16 @@ fun FullPlayerSheet(
                 ),
                 modifier = Modifier.weight(1f).fillMaxWidth()
             ) { pageIndex ->
-                val pageSong = currentQueue[pageIndex]
+                val pageSong = if (
+                    pageIndex == pagerState.currentPage &&
+                    !pagerState.isScrollInProgress &&
+                    !userInitiatedScroll &&
+                    manager.currentSong != null
+                ) {
+                    manager.currentSong!!
+                } else {
+                    currentQueue[pageIndex]
+                }
 
                 var pageBmp by remember(pageSong.id) { mutableStateOf(manager.getCachedAlbumArt(pageSong.id)) }
                 LaunchedEffect(pageSong.id) {

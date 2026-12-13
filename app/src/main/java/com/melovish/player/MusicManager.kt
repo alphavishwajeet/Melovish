@@ -2427,8 +2427,9 @@ class MusicManager(val context: Context) {
                 if (originalSequentialQueue.isEmpty()) {
                     originalSequentialQueue = playbackQueue.toList()
                 }
+                val currentIdx = playbackQueue.indexOfFirst { it.id == activeSong.id }.coerceAtLeast(0)
                 val rest = playbackQueue.filter { it.id != activeSong.id }.shuffled()
-                val newQueue = listOf(activeSong) + rest
+                val newQueue = rest.take(currentIdx) + activeSong + rest.drop(currentIdx)
                 syncPlayerQueueSeamlessly(newQueue)
             } else {
                 val restored = if (originalSequentialQueue.isNotEmpty() && originalSequentialQueue.any { it.id == activeSong.id }) {
