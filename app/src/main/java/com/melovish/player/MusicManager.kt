@@ -1171,14 +1171,17 @@ class MusicManager(val context: Context) {
                     if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId != 0) {
                         bindHardwareAudioEffects(sessionId)
                     }
-                    updateNotification()
-                    updateDeviceRoutingAndHighlight()
-                } else if (state == Player.STATE_ENDED) {
+                    if (!isSwitchingAudioOutput) {
+                        updateNotification()
+                        updateDeviceRoutingAndHighlight()
+                    }
+                } else if (state == Player.STATE_ENDED && !isSwitchingAudioOutput) {
                     playNext()
                 }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (isSwitchingAudioOutput) return
                 val currentUri = mediaItem?.localConfiguration?.uri
                 val song = playbackQueue.find { it.uri == currentUri } ?: allSongs.find { it.uri == currentUri }
                 if (song != null) {
@@ -1609,22 +1612,36 @@ class MusicManager(val context: Context) {
     }
 
     private fun applyPreferredAudioDeviceSeamlessly(targetDevice: AudioDeviceInfo?, forceFlush: Boolean) {
-        if (!forceFlush || !player.isPlaying) {
+        if (!forceFlush || (!player.isPlaying && !isPlaying)) {
             player.setPreferredAudioDevice(targetDevice)
             return
         }
 
         outputSwitchJob?.cancel()
         isSwitchingAudioOutput = true
+        val savedIndex = player.currentMediaItemIndex.coerceAtLeast(0)
+        val savedPos = player.currentPosition.coerceAtLeast(currentPosition)
         val resumeVol = if (isDucked) 0.25f else player.volume.coerceIn(0.25f, 1.0f)
 
         outputSwitchJob = managerScope.launch {
             try {
                 player.volume = 0f
+                player.stop()
                 player.setPreferredAudioDevice(targetDevice)
-                player.pause()
-                delay(35L)
+                if (savedIndex in 0 until player.mediaItemCount) {
+                    player.seekTo(savedIndex, savedPos)
+                } else {
+                    player.seekTo(savedPos)
+                }
+                player.prepare()
                 player.play()
+
+                var waitedMs = 0L
+                while (player.playbackState != Player.STATE_READY && waitedMs < 250L) {
+                    delay(10L)
+                    waitedMs += 10L
+                }
+
                 val steps = 4
                 for (i in 1..steps) {
                     delay(20L)
@@ -1638,6 +1655,7 @@ class MusicManager(val context: Context) {
             } finally {
                 isSwitchingAudioOutput = false
                 isPlaying = player.isPlaying
+                updateNotification()
             }
         }
     }
@@ -1899,7 +1917,7 @@ class MusicManager(val context: Context) {
         managerScope.launch {
             var saveTickCounter = 0
             while (true) {
-                if (isPlaying) {
+                if (isPlaying && !isSwitchingAudioOutput) {
                     val p = player.currentPosition.coerceAtLeast(0L)
                     currentPosition = p
                     saveTickCounter++
