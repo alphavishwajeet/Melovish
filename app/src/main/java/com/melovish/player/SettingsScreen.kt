@@ -1,6 +1,9 @@
 package com.melovish.player
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -9,6 +12,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -67,6 +71,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +81,7 @@ import androidx.media3.common.util.UnstableApi
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -97,6 +103,7 @@ fun SettingsScreen(
     onLightSubStyleClick: () -> Unit = {},
     onOpenAccentPicker: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
@@ -106,6 +113,55 @@ fun SettingsScreen(
     var showCircularPicker by remember { mutableStateOf(false) }
     var isPickingDarkHue by remember { mutableStateOf(false) }
     var activeSubScreen by remember { mutableStateOf<String?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            manager.managerScope.launch(Dispatchers.IO) {
+                val success = try {
+                    val json = manager.exportBackupJson()
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    }
+                    true
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    false
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    Toast.makeText(
+                        context,
+                        if (success) "Backup exported successfully!" else "Failed to export backup.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            manager.managerScope.launch(Dispatchers.IO) {
+                val jsonText = try {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    null
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    val ok = if (!jsonText.isNullOrBlank()) manager.importBackupJson(jsonText) else false
+                    Toast.makeText(
+                        context,
+                        if (ok) "Backup restored successfully!" else "Invalid or unreadable backup file.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
 
     var isTransitionEnabled by remember {
         mutableStateOf(manager.prefs.getBoolean("pager_transition_enabled", true))
@@ -197,7 +253,8 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (isDark) Color(0x14FFFFFF) else Color(0xFFF8FAFC))
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -267,8 +324,12 @@ fun SettingsScreen(
                                     .weight(1f)
                                     .height(46.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isSel) accent.copy(alpha = 0.15f) else if (isDark) Color(0x14FFFFFF) else Color(0xFFF1F5F9))
-                                    .border(1.5.dp, if (isSel) accent else Color.Transparent, RoundedCornerShape(12.dp))
+                                    .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
+                                    .border(
+                                        width = if (isSel) 1.5.dp else 1.2.dp,
+                                        brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
                                     .combinedClickable(
                                         onClick = {
                                             manager.triggerHapticFeedback(false)
@@ -352,6 +413,44 @@ fun SettingsScreen(
                             Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(Color.White))
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text("Default Startup Tab", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            Pair("home", "Home"),
+                            Pair("library", "Library"),
+                            Pair("artists", "Artists")
+                        ).forEach { (tabKey, label) ->
+                            val isSel = manager.defaultStartupTab == tabKey
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
+                                    .border(
+                                        width = if (isSel) 1.5.dp else 1.2.dp,
+                                        brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        manager.setStartupTab(tabKey)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (isSel) accent else textColor,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -401,6 +500,20 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     SettingSwitchRow(
+                        icon = "🌫️",
+                        title = "Blurred Album Art Backdrop",
+                        subtitle = "Soft blurred cover art behind the full player.",
+                        checked = manager.isBlurredPlayerArtEnabled,
+                        textColor = textColor,
+                        accentColor = accent
+                    ) {
+                        manager.triggerHapticFeedback(false)
+                        manager.toggleBlurredPlayerArt(it)
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    SettingSwitchRow(
                         icon = "⏭️",
                         title = "Resume the First File",
                         subtitle = "Playback will only resume for the first track.",
@@ -418,18 +531,43 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     SettingSwitchRow(
+                        icon = "🎧",
+                        title = "Headset Auto-Resume",
+                        subtitle = "Auto-resume playback when buds or headphones connect.",
+                        checked = manager.isHeadsetAutoResumeEnabled,
+                        textColor = textColor,
+                        accentColor = accent
+                    ) {
+                        manager.triggerHapticFeedback(false)
+                        manager.toggleHeadsetAutoResume(it)
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    SettingSwitchRow(
+                        icon = "⏱️",
+                        title = "Remember Playback Speed",
+                        subtitle = "Keep custom playback speed across tracks.",
+                        checked = manager.isPersistPlaybackSpeed,
+                        textColor = textColor,
+                        accentColor = accent
+                    ) {
+                        manager.triggerHapticFeedback(false)
+                        manager.togglePersistPlaybackSpeed(it)
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    SettingSwitchRow(
                         icon = "♾️",
                         title = "Silence Trimming",
-                        subtitle = "Skips silent gaps at the end of tracks",
+                        subtitle = "Automatically skips silent gaps in audio tracks.",
                         checked = manager.isSilenceTrimmingEnabled,
                         textColor = textColor,
                         accentColor = accent
                     ) {
                         manager.triggerHapticFeedback(false)
-                        manager.isSilenceTrimmingEnabled = it
-                        manager.managerScope.launch(Dispatchers.IO) {
-                            manager.prefs.edit().putBoolean("silence_trimming", it).apply()
-                        }
+                        manager.toggleSilenceTrimming(it)
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -549,7 +687,12 @@ fun SettingsScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(if (isSel) accent else if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9))
+                                            .background(if (isSel) accent else cardBg)
+                                            .border(
+                                                width = 1.2.dp,
+                                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
                                                 rememberedCustomTransition = effect
@@ -605,7 +748,7 @@ fun SettingsScreen(
                     SettingSwitchRow(
                         icon = "🔉",
                         title = "Volume Normalization",
-                        subtitle = "Set the same loudness level for all tracks.",
+                        subtitle = "Balance track loudness using ReplayGain tags.",
                         checked = manager.isVolumeNormalized,
                         textColor = textColor,
                         accentColor = accent
@@ -718,8 +861,12 @@ fun SettingsScreen(
                                     .weight(1f)
                                     .height(46.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isHighlighted) accent.copy(alpha = 0.16f) else if (isDark) Color(0x14FFFFFF) else Color(0xFFF1F5F9))
-                                    .border(1.5.dp, if (isHighlighted) accent else Color.Transparent, RoundedCornerShape(12.dp))
+                                    .background(if (isHighlighted) accent.copy(alpha = 0.16f) else cardBg)
+                                    .border(
+                                        width = if (isHighlighted) 1.5.dp else 1.2.dp,
+                                        brush = if (isHighlighted) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
                                     .clickable {
                                         manager.triggerHapticFeedback(true)
                                         if (manager.userSelectedAudioOutput == outputKey) {
@@ -758,7 +905,8 @@ fun SettingsScreen(
                                     manager.triggerHapticFeedback(false)
                                     onOpenEqualizer()
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                                colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                border = BorderStroke(1.2.dp, glassBorderBrush),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 Text("Adjust", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1005,7 +1153,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 8. Content Manager Section (Bottom)
+            // 8. Content Manager Section
             item(key = "content_manager_section", contentType = "content_manager_card") {
                 Column(
                     modifier = Modifier
@@ -1017,6 +1165,48 @@ fun SettingsScreen(
                 ) {
                     Text("Content Manager", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text("Manage what music appears in your library.", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text("Minimum Track Duration", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Hide short voice notes, notifications, and clips.", color = Color(0xFF64748B), fontSize = 12.sp)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                Pair(0, "Off"),
+                                Pair(15, "15s"),
+                                Pair(30, "30s"),
+                                Pair(60, "60s")
+                            ).forEach { (secs, label) ->
+                                val isSel = manager.minDurationFilterSeconds == secs
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSel) accent.copy(alpha = 0.16f) else cardBg)
+                                        .border(
+                                            width = if (isSel) 1.5.dp else 1.2.dp,
+                                            brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            manager.setMinDurationFilter(secs)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (isSel) accent else textColor,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Row(
@@ -1033,7 +1223,8 @@ fun SettingsScreen(
                                 manager.triggerHapticFeedback(false)
                                 activeSubScreen = "hide_folders"
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                            border = BorderStroke(1.2.dp, glassBorderBrush),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1056,10 +1247,54 @@ fun SettingsScreen(
                                 manager.triggerHapticFeedback(false)
                                 activeSubScreen = "hide_audio"
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                            border = BorderStroke(1.2.dp, glassBorderBrush),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // 9. Backup & Restore Section
+            item(key = "backup_restore_section", contentType = "backup_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(cardBg)
+                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                        .padding(18.dp)
+                ) {
+                    Text("Backup & Restore", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("Save or restore playlists, artist merges, play counts, and theme settings.", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(false)
+                                exportBackupLauncher.launch("melovish_backup.json")
+                            },
+                            modifier = Modifier.weight(1f).height(46.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Export JSON", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(false)
+                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            modifier = Modifier.weight(1f).height(46.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                            border = BorderStroke(1.2.dp, glassBorderBrush),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Import JSON", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1104,6 +1339,9 @@ fun DarkThemeVariantDialog(
     onDismiss: () -> Unit
 ) {
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1115,7 +1353,7 @@ fun DarkThemeVariantDialog(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
@@ -1133,8 +1371,12 @@ fun DarkThemeVariantDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (isSel) accent.copy(alpha = 0.15f) else Color.Transparent)
-                            .border(1.2.dp, if (isSel) accent else Color(0x22FFFFFF), RoundedCornerShape(14.dp))
+                            .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
+                            .border(
+                                width = 1.2.dp,
+                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                shape = RoundedCornerShape(14.dp)
+                            )
                             .clickable { onSelect(style) }
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1152,8 +1394,12 @@ fun DarkThemeVariantDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(if (currentStyle == DarkThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else Color.Transparent)
-                        .border(1.2.dp, if (currentStyle == DarkThemeSubStyle.CUSTOM) accent else Color(0x22FFFFFF), RoundedCornerShape(14.dp))
+                        .background(if (currentStyle == DarkThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg)
+                        .border(
+                            width = 1.2.dp,
+                            brush = if (currentStyle == DarkThemeSubStyle.CUSTOM) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                            shape = RoundedCornerShape(14.dp)
+                        )
                         .clickable { onOpenColorWheel() }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1179,7 +1425,8 @@ fun DarkThemeVariantDialog(
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
@@ -1200,6 +1447,9 @@ fun LightThemeVariantDialog(
     onDismiss: () -> Unit
 ) {
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1211,7 +1461,7 @@ fun LightThemeVariantDialog(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
@@ -1229,8 +1479,12 @@ fun LightThemeVariantDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (isSel) accent.copy(alpha = 0.15f) else Color.Transparent)
-                            .border(1.2.dp, if (isSel) accent else Color(0x22FFFFFF), RoundedCornerShape(14.dp))
+                            .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
+                            .border(
+                                width = 1.2.dp,
+                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                shape = RoundedCornerShape(14.dp)
+                            )
                             .clickable { onSelect(style) }
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1248,8 +1502,12 @@ fun LightThemeVariantDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(if (currentStyle == LightThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else Color.Transparent)
-                        .border(1.2.dp, if (currentStyle == LightThemeSubStyle.CUSTOM) accent else Color(0x22FFFFFF), RoundedCornerShape(14.dp))
+                        .background(if (currentStyle == LightThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg)
+                        .border(
+                            width = 1.2.dp,
+                            brush = if (currentStyle == LightThemeSubStyle.CUSTOM) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                            shape = RoundedCornerShape(14.dp)
+                        )
                         .clickable { onOpenColorWheel() }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1275,7 +1533,8 @@ fun LightThemeVariantDialog(
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)

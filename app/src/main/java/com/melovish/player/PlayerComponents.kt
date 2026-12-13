@@ -28,6 +28,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -62,8 +63,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -338,117 +341,6 @@ fun GlassmorphicFolderIcon(folderColor: Color, modifier: Modifier = Modifier) {
             }
         }
     )
-}
-
-// Folder Color Dialog with Frosted Glass Styling
-@Composable
-fun FolderColorDialog(
-    folderName: String,
-    currentColor: Color,
-    isDark: Boolean,
-    onColorSelected: (Color) -> Unit,
-    onOpenRainbowPicker: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val preset9Colors = remember {
-        listOf(
-            Color(0xFFF59E0B), Color(0xFF00B4D8), Color(0xFF10B981), Color(0xFF39FF14), Color(0xFFFF2A85),
-            Color(0xFFEF4444), Color(0xFF8B5CF6), Color(0xFF3B82F6), Color(0xFFFF6B35)
-        )
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(999f)
-            .background(if (isDark) Color(0x66000000) else Color(0x40000000))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onDismiss() },
-        contentAlignment = Alignment.BottomCenter
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(if (isDark) Color(0xFF1E293B) else Color.White)
-                .clickable(enabled = false) {}
-                .padding(22.dp)
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "Folder Color: $folderName",
-                    color = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A),
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                Box(
-                    modifier = Modifier.size(68.dp).clip(RoundedCornerShape(16.dp)).background(if (isDark) Color(0x14FFFFFF) else Color(0xFFF8FAFC)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    GlassmorphicFolderIcon(folderColor = currentColor, modifier = Modifier.size(52.dp))
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        preset9Colors.take(5).forEach { color ->
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(color)
-                                    .border(2.dp, if (currentColor == color) Color.White else Color.Transparent, CircleShape)
-                                    .clickable {
-                                        onColorSelected(color)
-                                        onDismiss()
-                                    }
-                            )
-                        }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        preset9Colors.drop(5).take(4).forEach { color ->
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(color)
-                                    .border(2.dp, if (currentColor == color) Color.White else Color.Transparent, CircleShape)
-                                    .clickable {
-                                        onColorSelected(color)
-                                        onDismiss()
-                                    }
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)))
-                                .border(2.dp, Color.White, CircleShape)
-                                .clickable { onOpenRainbowPicker() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(Color.White))
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(20.dp))
-                Button(
-                    onClick = { onDismiss() },
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
-                    Text("Cancel", color = if (isDark) Color.White else Color(0xFF0F172A), fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
 }
 
 // Minimalist Vector Avatar Supporting Dynamic Theme Atmosphere Tinting
@@ -805,11 +697,15 @@ fun ReorderDragHandle(tint: Color, modifier: Modifier = Modifier) {
     }
 }
 
-// Full Player Sheet with Restored Bold Center Controls & Dynamic Material You
+// Full Player Sheet with Restored Bold Center Controls, Dynamic Material You & Optional Blurred Art Backdrop
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
-fun FullPlayerSheet(manager: MusicManager, onDismiss: () -> Unit) {
+fun FullPlayerSheet(
+    manager: MusicManager,
+    onDismiss: () -> Unit,
+    onGoToArtist: (String) -> Unit = {}
+) {
     val context = LocalContext.current
     val isDark = manager.isDarkMode
     val userAccent = manager.accentColor
@@ -857,7 +753,13 @@ fun FullPlayerSheet(manager: MusicManager, onDismiss: () -> Unit) {
             if (!inProgress && !isProgrammaticScroll && !isQueueReorderingActive && !showQueueSheet && settledPage in currentQueue.indices) {
                 val targetSong = currentQueue[settledPage]
                 if (targetSong.id != manager.currentSong?.id) {
-                    manager.playSong(targetSong, currentQueue, manager.currentSectionName)
+                    manager.playSong(
+                        song = targetSong,
+                        queue = currentQueue,
+                        section = manager.currentSectionName,
+                        preserveShuffleState = true,
+                        isAlreadyShuffled = manager.isShuffleOn
+                    )
                 }
             }
         }
@@ -961,6 +863,30 @@ fun FullPlayerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                 }
             }
     ) {
+        if (manager.isBlurredPlayerArtEnabled && albumArtBitmap != null) {
+            Image(
+                bitmap = albumArtBitmap!!.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(46.dp)
+                    .graphicsLayer { alpha = if (isDark) 0.34f else 0.24f }
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                animBgTop.copy(alpha = if (isDark) 0.62f else 0.72f),
+                                animBgBottom.copy(alpha = if (isDark) 0.80f else 0.84f)
+                            )
+                        )
+                    )
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -971,7 +897,7 @@ fun FullPlayerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(statusBarTopPadding)
-                    .background(animBgTop)
+                    .background(if (manager.isBlurredPlayerArtEnabled) Color.Transparent else animBgTop)
             )
 
             HorizontalPager(
@@ -1159,15 +1085,43 @@ fun FullPlayerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                 textAlign = TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = "${formatFileSize(pageSong.size)} • ${if (pageSong.artist.isNotBlank()) pageSong.artist else "Unknown Artist"}",
-                                color = animTextSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "${formatFileSize(pageSong.size)} • ${if (pageSong.artist.isNotBlank()) pageSong.artist else "Unknown Artist"}",
+                                    color = animTextSecondary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (abs(manager.playbackSpeed - 1.0f) > 0.01f) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(userAccent.copy(alpha = 0.18f))
+                                            .border(1.dp, userAccent.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                showSpeedDialog = true
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = String.format(Locale.US, "%.2fx", manager.playbackSpeed),
+                                            color = userAccent,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         val isCurrentActiveTrack = pageSong.id == manager.currentSong?.id
@@ -1217,7 +1171,13 @@ fun FullPlayerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                     .clickable {
                                         manager.triggerHapticFeedback(true)
                                         if (pageSong.id != manager.currentSong?.id) {
-                                            manager.playSong(pageSong, currentQueue, manager.currentSectionName)
+                                            manager.playSong(
+                                                song = pageSong,
+                                                queue = currentQueue,
+                                                section = manager.currentSectionName,
+                                                preserveShuffleState = true,
+                                                isAlreadyShuffled = manager.isShuffleOn
+                                            )
                                         } else {
                                             manager.togglePlayPause()
                                         }
@@ -1348,6 +1308,8 @@ fun FullPlayerSheet(manager: MusicManager, onDismiss: () -> Unit) {
         }
 
         if (showMenuModal) {
+            val menuCardBg = manager.getCurrentSurfaceColor()
+            val menuGlassBorder = manager.getGlassBorderBrush()
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1364,7 +1326,7 @@ fun FullPlayerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                         .background(manager.getCurrentDialogColor())
-                        .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .border(1.2.dp, menuGlassBorder, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                         .clickable(enabled = false) {}
                         .padding(22.dp)
                 ) {
@@ -1379,7 +1341,12 @@ fun FullPlayerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         )
                         Spacer(modifier = Modifier.height(6.dp))
 
-                        MenuRow("👤", "Artist: ${if (activeSong.artist.isNotBlank()) activeSong.artist else "Unknown"}", isDark) { showMenuModal = false }
+                        MenuRow("👤", "Artist: ${if (activeSong.artist.isNotBlank()) activeSong.artist else "Unknown"}", isDark) {
+                            showMenuModal = false
+                            val artistName = if (activeSong.artist.isNotBlank()) activeSong.artist else "Unknown Artist"
+                            onDismiss()
+                            onGoToArtist(artistName)
+                        }
                         MenuRow("📜", "Lyrics", isDark) { showMenuModal = false; showLyricsDialog = true }
                         MenuRow("🔗", "Share", isDark) {
                             showMenuModal = false
@@ -1404,7 +1371,8 @@ fun FullPlayerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         Button(
                             onClick = { showMenuModal = false },
                             modifier = Modifier.fillMaxWidth().height(48.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                            colors = ButtonDefaults.buttonColors(containerColor = menuCardBg),
+                            border = androidx.compose.foundation.BorderStroke(1.2.dp, menuGlassBorder),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text("Cancel", color = manager.getCurrentTextColor(), fontWeight = FontWeight.Bold)
@@ -1704,7 +1672,13 @@ fun QueueSheet(
                                     .clickable {
                                         if (draggingSongId == null) {
                                             manager.triggerHapticFeedback(false)
-                                            manager.playSong(song, manager.playbackQueue, manager.currentSectionName)
+                                            manager.playSong(
+                                                song = song,
+                                                queue = manager.playbackQueue.toList(),
+                                                section = manager.currentSectionName,
+                                                preserveShuffleState = true,
+                                                isAlreadyShuffled = manager.isShuffleOn
+                                            )
                                         }
                                     }
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -2262,7 +2236,11 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                     onCheckedChange = {
                                         manager.triggerHapticFeedback(false)
                                         manager.toggleRemoveVocals(it)
-                                    }
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = accent
+                                    )
                                 )
                             }
 
@@ -2280,7 +2258,11 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                     onCheckedChange = {
                                         manager.triggerHapticFeedback(false)
                                         manager.toggleStopBass(it)
-                                    }
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = accent
+                                    )
                                 )
                             }
                         }
@@ -2419,7 +2401,7 @@ fun MenuRow(icon: String, text: String, isDark: Boolean, isDanger: Boolean = fal
     }
 }
 
-// Mini Player Dock with Frosted Specular Border & Individual Track Artwork
+// Mini Player Dock with Frosted Specular Border, Swipe-to-Skip & Individual Track Artwork
 @UnstableApi
 @Composable
 fun MiniPlayerDock(
@@ -2454,15 +2436,39 @@ fun MiniPlayerDock(
             .background(scrimColor)
             .background(dialogColor)
             .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(22.dp))
-            .pointerInput(manager.isPlaying) {
-                detectVerticalDragGestures { _, dragAmount ->
-                    if (dragAmount < -22f) {
-                        onClick()
-                    } else if (dragAmount > 32f && !manager.isPlaying) {
-                        manager.triggerHapticFeedback(false)
-                        onDismiss()
+            .pointerInput(manager.isPlaying, song.id) {
+                var totalX = 0f
+                var totalY = 0f
+                var gestureHandled = false
+                detectDragGestures(
+                    onDragStart = {
+                        totalX = 0f
+                        totalY = 0f
+                        gestureHandled = false
+                    },
+                    onDrag = { change, dragAmount ->
+                        if (gestureHandled) return@detectDragGestures
+                        totalX += dragAmount.x
+                        totalY += dragAmount.y
+                        if (abs(totalX) > abs(totalY) && abs(totalX) > 75f) {
+                            change.consume()
+                            gestureHandled = true
+                            manager.triggerHapticFeedback(false)
+                            if (totalX < 0f) manager.playNext() else manager.playPrevious()
+                        } else if (abs(totalY) > abs(totalX)) {
+                            if (totalY < -35f) {
+                                change.consume()
+                                gestureHandled = true
+                                onClick()
+                            } else if (totalY > 45f && !manager.isPlaying) {
+                                change.consume()
+                                gestureHandled = true
+                                manager.triggerHapticFeedback(false)
+                                onDismiss()
+                            }
+                        }
                     }
-                }
+                )
             }
             .clickable { onClick() }
             .padding(horizontal = 14.dp, vertical = 9.dp)
@@ -2583,7 +2589,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
                         Text("Sleep Timer", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Text("Automatically stop playback after a set time.", color = Color(0xFF64748B), fontSize = 12.sp)
+                        Text("Gently fades out and pauses after a set time.", color = Color(0xFF64748B), fontSize = 12.sp)
                     }
                     Text("✕", color = Color(0xFF64748B), fontSize = 20.sp, modifier = Modifier.clickable { onDismiss() })
                 }
@@ -2594,7 +2600,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column {
                                 Text("⏳ Timer Active", color = Color(0xFFEF4444), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Text("${manager.sleepTimerRemainingSeconds / 60}m remaining", color = textColor, fontSize = 12.sp)
+                                Text("${manager.sleepTimerRemainingSeconds / 60}m ${manager.sleepTimerRemainingSeconds % 60}s remaining", color = textColor, fontSize = 12.sp)
                             }
                             Button(onClick = {
                                 manager.triggerHapticFeedback(true)
@@ -2713,11 +2719,77 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
     }
 }
 
-// Lyrics Dialog with Frosted Glass Surface
+@Immutable
+private data class LrcLine(val timeMs: Long, val text: String)
+
+private fun parseLrcLines(raw: String): List<LrcLine> {
+    val regex = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
+    val result = mutableListOf<LrcLine>()
+    raw.lines().forEach { line ->
+        val matches = regex.findAll(line).toList()
+        if (matches.isNotEmpty()) {
+            val lyricText = line.replace(regex, "").trim()
+            if (lyricText.isNotBlank()) {
+                matches.forEach { m ->
+                    val min = m.groupValues[1].toLongOrNull() ?: 0L
+                    val sec = m.groupValues[2].toLongOrNull() ?: 0L
+                    val fracStr = m.groupValues[3]
+                    val ms = when (fracStr.length) {
+                        1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
+                        2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
+                        3 -> fracStr.toLongOrNull() ?: 0L
+                        else -> 0L
+                    }
+                    result.add(LrcLine((min * 60_000L) + (sec * 1_000L) + ms, lyricText))
+                }
+            }
+        }
+    }
+    return result.sortedBy { it.timeMs }
+}
+
+// Lyrics Dialog with Synced .lrc Highlighting, Embedded ID3 Reader & Manual Edit
+@UnstableApi
 @Composable
 fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
     val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
+    val accent = manager.accentColor
+
+    var isLoading by remember(song.id) { mutableStateOf(true) }
+    var rawLyrics by remember(song.id) { mutableStateOf("") }
+    var isEditMode by remember(song.id) { mutableStateOf(false) }
+    var editDraft by remember(song.id) { mutableStateOf("") }
+
+    BackHandler(enabled = isEditMode) {
+        isEditMode = false
+    }
+
+    LaunchedEffect(song.id) {
+        isLoading = true
+        val loaded = manager.loadLyricsForSong(song) ?: ""
+        rawLyrics = loaded
+        editDraft = loaded
+        isLoading = false
+    }
+
+    val lrcLines = remember(rawLyrics) { parseLrcLines(rawLyrics) }
+    val lrcListState = rememberLazyListState()
+    val activeLineIndex = remember(lrcLines, manager.currentPosition, manager.currentSong?.id) {
+        if (lrcLines.isEmpty() || manager.currentSong?.id != song.id) -1
+        else lrcLines.indexOfLast { it.timeMs <= manager.currentPosition }
+    }
+
+    LaunchedEffect(activeLineIndex) {
+        if (activeLineIndex >= 0 && lrcLines.isNotEmpty() && !isEditMode) {
+            try {
+                lrcListState.animateScrollToItem((activeLineIndex - 2).coerceAtLeast(0))
+            } catch (_: Exception) {}
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -2732,25 +2804,141 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.6f)
+                .fillMaxHeight(0.76f)
+                .imePadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
-            Column {
-                Text("Lyrics", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Lyrics", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = song.title,
+                            color = Color(0xFF64748B),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Button(
+                        onClick = {
+                            manager.triggerHapticFeedback(false)
+                            if (isEditMode) {
+                                rawLyrics = editDraft.trim()
+                                manager.saveCustomLyrics(song.id, rawLyrics)
+                                isEditMode = false
+                            } else {
+                                editDraft = rawLyrics
+                                isEditMode = true
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (isEditMode) "Save" else "Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(14.dp))
-                Text("No synchronized lyrics found for \"${song.title}\".", color = Color(0xFF64748B), fontSize = 14.sp)
-                Spacer(modifier = Modifier.weight(1f))
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        isLoading -> {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("Loading lyrics...", color = Color(0xFF64748B), fontSize = 14.sp)
+                            }
+                        }
+                        isEditMode -> {
+                            OutlinedTextField(
+                                value = editDraft,
+                                onValueChange = { editDraft = it },
+                                placeholder = { Text("Paste plain or synced [00:12.50] LRC lyrics here...", color = Color(0xFF64748B)) },
+                                modifier = Modifier.fillMaxSize(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = textColor,
+                                    unfocusedTextColor = textColor,
+                                    focusedContainerColor = cardBg,
+                                    unfocusedContainerColor = cardBg,
+                                    focusedBorderColor = accent,
+                                    unfocusedBorderColor = manager.getCurrentBorderColor(),
+                                    cursorColor = accent
+                                )
+                            )
+                        }
+                        lrcLines.isNotEmpty() -> {
+                            LazyColumn(
+                                state = lrcListState,
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                itemsIndexed(lrcLines) { index, line ->
+                                    val isActive = index == activeLineIndex
+                                    Text(
+                                        text = line.text,
+                                        color = if (isActive) accent else textColor.copy(alpha = 0.65f),
+                                        fontSize = if (isActive) 18.sp else 15.sp,
+                                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                if (manager.currentSong?.id == song.id) {
+                                                    manager.seekTo(line.timeMs)
+                                                }
+                                            }
+                                            .padding(vertical = 4.dp, horizontal = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                        rawLyrics.isNotBlank() -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                Text(
+                                    text = rawLyrics,
+                                    color = textColor,
+                                    fontSize = 15.sp,
+                                    lineHeight = 24.sp
+                                )
+                            }
+                        }
+                        else -> {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("No lyrics found for \"${song.title}\".", color = Color(0xFF64748B), fontSize = 14.sp, textAlign = TextAlign.Center)
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text("Tap Edit to paste plain or .lrc lyrics.", color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
                 Button(
-                    onClick = { onDismiss() },
+                    onClick = {
+                        if (isEditMode) isEditMode = false else onDismiss()
+                    },
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Close", color = textColor, fontWeight = FontWeight.Bold)
+                    Text(if (isEditMode) "Cancel Edit" else "Close", color = textColor, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -2763,6 +2951,7 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
     val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
     var isCreatingNew by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
@@ -2782,9 +2971,10 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
@@ -2863,8 +3053,9 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     if (isAlreadyIn) {
@@ -2890,7 +3081,13 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
-                Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)), shape = RoundedCornerShape(12.dp)) {
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                 }
             }
@@ -2898,13 +3095,164 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
     }
 }
 
-// Magnetic Speed Dialog with Frosted Glass Surface
+// Bulk Add Multiple Songs to Playlist Dialog (Used by Multi-Select Mode)
+@Composable
+fun AddMultipleToPlaylistDialog(
+    manager: MusicManager,
+    songs: List<Song>,
+    onDismiss: () -> Unit,
+    onDone: () -> Unit
+) {
+    val isDark = manager.isDarkMode
+    val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
+    val accent = manager.accentColor
+    var isCreatingNew by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    val playlistPickerListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val songIds = remember(songs) { songs.map { it.id } }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(999f)
+            .background(if (isDark) Color(0x66000000) else Color(0x40000000))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() },
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .background(manager.getCurrentDialogColor())
+                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clickable(enabled = false) {}
+                .padding(22.dp)
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Add ${songs.size} Songs to Playlist", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Button(
+                        onClick = {
+                            manager.triggerHapticFeedback(false)
+                            isCreatingNew = !isCreatingNew
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (isCreatingNew) "Cancel" else "+ New", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                if (isCreatingNew) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = newPlaylistName,
+                            onValueChange = { newPlaylistName = it },
+                            placeholder = { Text("Playlist Name", color = Color(0xFF64748B)) },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = textColor,
+                                unfocusedTextColor = textColor,
+                                focusedContainerColor = cardBg,
+                                unfocusedContainerColor = cardBg,
+                                focusedBorderColor = accent,
+                                unfocusedBorderColor = manager.getCurrentBorderColor(),
+                                cursorColor = accent
+                            )
+                        )
+                        Button(
+                            onClick = {
+                                if (newPlaylistName.isNotBlank()) {
+                                    manager.triggerHapticFeedback(true)
+                                    manager.createPlaylistAndAddSongs(newPlaylistName.trim(), songIds)
+                                    onDone()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.height(54.dp)
+                        ) {
+                            Text("Create", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                LazyColumn(
+                    state = playlistPickerListState,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f, fill = false).height(240.dp)
+                ) {
+                    items(
+                        items = manager.customPlaylists,
+                        key = { it.id },
+                        contentType = { "bulk_playlist_picker_row" }
+                    ) { pl ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    manager.triggerHapticFeedback(true)
+                                    manager.addSongsToPlaylist(songIds, pl)
+                                    onDone()
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                GlassmorphicFolderIcon(folderColor = Color(pl.iconColorHex), modifier = Modifier.size(24.dp))
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(pl.name, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text("${pl.songIds.size} songs", color = Color(0xFF64748B), fontSize = 12.sp)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Close", color = textColor, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+// Magnetic Speed Dialog with Frosted Glass Surface & Compact 16dp Vertical Indicator
 @Composable
 fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
     var speed by remember { mutableFloatStateOf(manager.playbackSpeed) }
     val isDark = manager.isDarkMode
     val accent = manager.accentColor
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
     val prominentSteps = remember {
         listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.25f, 2.5f, 2.75f, 3.0f)
     }
@@ -2925,7 +3273,8 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clickable(enabled = false) {}
                 .padding(24.dp)
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2935,12 +3284,12 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(36.dp)
+                        .height(34.dp)
                         .pointerInput(prominentSteps) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -2983,7 +3332,7 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(36.dp)
+                            .height(34.dp)
                     ) {
                         val centerY = size.height / 2f
                         val horizontalPaddingPx = 16.dp.toPx()
@@ -2994,17 +3343,17 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
 
                         drawRoundRect(
                             color = if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0),
-                            topLeft = Offset(horizontalPaddingPx, centerY - 2.5.dp.toPx()),
-                            size = Size(usableWidth, 5.dp.toPx()),
-                            cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+                            topLeft = Offset(horizontalPaddingPx, centerY - 4.dp.toPx()),
+                            size = Size(usableWidth, 8.dp.toPx()),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
                         )
 
                         if (activeX > horizontalPaddingPx) {
                             drawRoundRect(
-                                color = accent.copy(alpha = 0.5f),
-                                topLeft = Offset(horizontalPaddingPx, centerY - 2.5.dp.toPx()),
-                                size = Size(activeX - horizontalPaddingPx, 5.dp.toPx()),
-                                cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+                                color = accent.copy(alpha = 0.55f),
+                                topLeft = Offset(horizontalPaddingPx, centerY - 4.dp.toPx()),
+                                size = Size(activeX - horizontalPaddingPx, 8.dp.toPx()),
+                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
                             )
                         }
 
@@ -3021,13 +3370,13 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                                     isDark -> Color(0xFF64748B)
                                     else -> Color(0xFF94A3B8)
                                 },
-                                radius = if (is1X || isSelected) 4.5.dp.toPx() else 3.dp.toPx(),
+                                radius = if (is1X || isSelected) 3.5.dp.toPx() else 2.2.dp.toPx(),
                                 center = Offset(dotX, centerY)
                             )
                         }
 
-                        val indicatorWidth = 5.dp.toPx()
-                        val indicatorHeight = 26.dp.toPx()
+                        val indicatorWidth = 3.5.dp.toPx()
+                        val indicatorHeight = 16.dp.toPx()
                         drawRoundRect(
                             color = accent,
                             topLeft = Offset(activeX - (indicatorWidth / 2f), centerY - (indicatorHeight / 2f)),
@@ -3050,17 +3399,37 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     Text("3.0x", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
-                Button(
-                    onClick = {
-                        manager.triggerHapticFeedback(true)
-                        onDismiss()
-                    },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = accent)
+                Spacer(modifier = Modifier.height(22.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                    if (abs(speed - 1.0f) > 0.01f) {
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(false)
+                                manager.resetPlaybackSpeed()
+                                speed = 1.0f
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                            border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush)
+                        ) {
+                            Text("Reset 1.0x", color = textColor, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            manager.triggerHapticFeedback(true)
+                            onDismiss()
+                        },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent)
+                    ) {
+                        Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

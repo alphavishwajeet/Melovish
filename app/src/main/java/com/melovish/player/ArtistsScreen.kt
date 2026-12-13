@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -18,6 +19,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -506,9 +508,14 @@ fun RootArtistActionModal(
 ) {
     val context = LocalContext.current
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
     val accentColor = manager.accentColor
     var artistToMergeSource by remember { mutableStateOf<ArtistItem?>(null) }
     var artistForCustomImage by remember { mutableStateOf<ArtistItem?>(null) }
+
+    BackHandler(enabled = artistToMergeSource != null) {
+        artistToMergeSource = null
+    }
 
     val modalScrollInterceptor = remember {
         object : NestedScrollConnection {
@@ -545,7 +552,7 @@ fun RootArtistActionModal(
                 .background(Color(0x77000000))
                 .nestedScroll(modalScrollInterceptor)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    onDismiss()
+                    artistToMergeSource = null
                 },
             contentAlignment = Alignment.BottomCenter
         ) {
@@ -572,8 +579,8 @@ fun RootArtistActionModal(
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = textColor,
                             unfocusedTextColor = textColor,
-                            focusedContainerColor = manager.getCurrentSurfaceColor(),
-                            unfocusedContainerColor = manager.getCurrentSurfaceColor(),
+                            focusedContainerColor = cardBg,
+                            unfocusedContainerColor = cardBg,
                             focusedBorderColor = accentColor,
                             unfocusedBorderColor = manager.getCurrentBorderColor(),
                             cursorColor = accentColor
@@ -591,7 +598,8 @@ fun RootArtistActionModal(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (manager.isDarkMode) Color(0x1AFFFFFF) else Color(0xFFF1F5F9))
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
                                     .clickable {
                                         ArtistDataManager.mergeArtists(src.name, targetArtist.name)
                                         manager.refreshArtistsInBackground()
@@ -610,12 +618,13 @@ fun RootArtistActionModal(
 
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
-                        onClick = onDismiss,
+                        onClick = { artistToMergeSource = null },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = if (manager.isDarkMode) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                        border = BorderStroke(1.2.dp, glassBorderBrush),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
+                        Text("Back", color = textColor, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -732,7 +741,8 @@ fun RootArtistActionModal(
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (manager.isDarkMode) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
@@ -1049,7 +1059,7 @@ fun ArtistsScreen(
                                 .clip(CircleShape)
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, CircleShape)
-                            .clickable { showSortMenu = true },
+                                .clickable { showSortMenu = true },
                             contentAlignment = Alignment.Center
                         ) {
                             SortListVector(tint = accentColor, modifier = Modifier.size(19.dp))
@@ -1441,13 +1451,18 @@ fun ArtistDetailScreen(
     gridState: LazyGridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() },
     onBack: () -> Unit,
     onSongMenuClick: (Song) -> Unit,
+    onSongClick: (Song, List<Song>) -> Unit = { song, list -> manager.playSong(song, list, artistItem.name) },
     onOpenGridSizeDialog: () -> Unit = {},
-    onOpenAddSongsDialog: () -> Unit = {}
+    onOpenAddSongsDialog: () -> Unit = {},
+    selectedSongIds: Set<Long> = emptySet(),
+    onSongLongClick: (Song) -> Unit = {},
+    onToggleSongSelection: (Song) -> Unit = {}
 ) {
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val isSelectionMode = selectedSongIds.isNotEmpty()
 
     var showSortMenu by remember { mutableStateOf(false) }
 
@@ -1527,7 +1542,7 @@ fun ArtistDetailScreen(
                                 .clip(CircleShape)
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, CircleShape)
-                            .clickable { showSortMenu = true },
+                                .clickable { showSortMenu = true },
                             contentAlignment = Alignment.Center
                         ) {
                             SortListVector(tint = accent, modifier = Modifier.size(18.dp))
@@ -1589,7 +1604,7 @@ fun ArtistDetailScreen(
                     GridViewMode.LIST -> {
                         LazyColumn(
                             state = listState,
-                            contentPadding = PaddingValues(bottom = 80.dp),
+                            contentPadding = PaddingValues(bottom = 120.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(
@@ -1601,7 +1616,13 @@ fun ArtistDetailScreen(
                                     song = song,
                                     manager = manager,
                                     isDark = isDark,
-                                    onPlay = { manager.playSong(song, sortedSongs, artistItem.name) },
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
                                     onMenuClick = { onSongMenuClick(song) }
                                 )
                             }
@@ -1611,7 +1632,7 @@ fun ArtistDetailScreen(
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(bottom = 80.dp),
+                            contentPadding = PaddingValues(bottom = 120.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize()
@@ -1625,7 +1646,13 @@ fun ArtistDetailScreen(
                                     song = song,
                                     manager = manager,
                                     isDark = isDark,
-                                    onPlay = { manager.playSong(song, sortedSongs, artistItem.name) },
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
                                     onMenuClick = { onSongMenuClick(song) }
                                 )
                             }
@@ -1635,7 +1662,7 @@ fun ArtistDetailScreen(
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(3),
-                            contentPadding = PaddingValues(bottom = 80.dp),
+                            contentPadding = PaddingValues(bottom = 120.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize()
@@ -1649,7 +1676,13 @@ fun ArtistDetailScreen(
                                     song = song,
                                     manager = manager,
                                     isDark = isDark,
-                                    onPlay = { manager.playSong(song, sortedSongs, artistItem.name) },
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
                                     onMenuClick = { onSongMenuClick(song) }
                                 )
                             }
@@ -1659,7 +1692,7 @@ fun ArtistDetailScreen(
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(4),
-                            contentPadding = PaddingValues(bottom = 80.dp),
+                            contentPadding = PaddingValues(bottom = 120.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxSize()
@@ -1673,7 +1706,13 @@ fun ArtistDetailScreen(
                                     song = song,
                                     manager = manager,
                                     isDark = isDark,
-                                    onPlay = { manager.playSong(song, sortedSongs, artistItem.name) },
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
                                     onMenuClick = { onSongMenuClick(song) }
                                 )
                             }
@@ -1683,7 +1722,7 @@ fun ArtistDetailScreen(
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(bottom = 80.dp),
+                            contentPadding = PaddingValues(bottom = 120.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize()
@@ -1697,7 +1736,13 @@ fun ArtistDetailScreen(
                                     song = song,
                                     manager = manager,
                                     isDark = isDark,
-                                    onPlay = { manager.playSong(song, sortedSongs, artistItem.name) },
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
                                     onMenuClick = { onSongMenuClick(song) }
                                 )
                             }
@@ -1773,7 +1818,13 @@ fun ArtistAddSongsDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Add Songs to $artistName", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = textColor)
-                    Button(onClick = onDismiss, shape = RoundedCornerShape(8.dp)) { Text("Done") }
+                    Button(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent)
+                    ) {
+                        Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -1804,8 +1855,9 @@ fun ArtistAddSongsDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
                                 .clickable {
                                     ArtistDataManager.addSongToArtist(artistName, song.id)
                                     manager.refreshArtistsInBackground()
@@ -1937,8 +1989,13 @@ fun CreateArtistDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isPicked) accentColor.copy(alpha = 0.15f) else if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isPicked) accentColor.copy(alpha = 0.15f) else cardBg)
+                                .border(
+                                    width = 1.2.dp,
+                                    brush = if (isPicked) Brush.linearGradient(listOf(accentColor, accentColor)) else glassBorderBrush,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
                                 .clickable {
                                     if (isPicked) selectedSongs.removeAll { it.id == song.id }
                                     else selectedSongs.add(song)

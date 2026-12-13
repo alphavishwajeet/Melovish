@@ -34,6 +34,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -158,6 +159,7 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.ArrayList
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -335,10 +337,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val scopedStorageDeleteLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.manager.onDeletePermissionGranted()
+        } else {
+            viewModel.manager.clearPendingDelete()
+            Toast.makeText(this, "Deletion cancelled", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         viewModel.manager.attachActivity(this)
         viewModel.manager.writeRequestLauncher = scopedStorageWriteLauncher
+        viewModel.manager.deleteRequestLauncher = scopedStorageDeleteLauncher
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
@@ -443,8 +457,8 @@ fun MelovishRootApp(manager: MusicManager) {
         if (hasPermission) manager.scanStorage() else launcher.launch(permission)
     }
 
-    var activeScreen by remember { mutableStateOf("home") }
-    var previousActiveScreen by remember { mutableStateOf("home") }
+    var activeScreen by remember { mutableStateOf(manager.defaultStartupTab) }
+    var previousActiveScreen by remember { mutableStateOf(manager.defaultStartupTab) }
 
     var selectedFolder by remember { mutableStateOf<String?>(null) }
     var selectedPlaylist by remember { mutableStateOf<Playlist?>(null) }
@@ -457,15 +471,75 @@ fun MelovishRootApp(manager: MusicManager) {
 
     var focusSearchTrigger by remember { mutableLongStateOf(0L) }
 
-    val handleSmartSongClick: (Song, List<Song>, String) -> Unit = { song, list, source ->
-        isMiniPlayerDismissed = false
-        if (manager.currentSong?.id == song.id) {
-            if (!manager.isPlaying) {
-                manager.togglePlayPause()
-            }
-            isPlayerExpanded = true
+    // =========================================================================
+    // 📌 GLOBAL MULTI-SELECT STATE
+    // =========================================================================
+    var selectedSongIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showBulkAddToPlaylistDialog by remember { mutableStateOf(false) }
+    var showBulkMoreMenu by remember { mutableStateOf(false) }
+
+    val startSongSelection: (Song) -> Unit = { song ->
+        manager.triggerHapticFeedback(true)
+        selectedSongIds = selectedSongIds + song.id
+    }
+
+    val toggleSongSelection: (Song) -> Unit = { song ->
+        manager.triggerHapticFeedback(false)
+        selectedSongIds = if (song.id in selectedSongIds) {
+            selectedSongIds - song.id
         } else {
-            manager.playSong(song, list, source)
+            selectedSongIds + song.id
+        }
+    }
+
+    val clearSongSelection: () -> Unit = {
+        selectedSongIds = emptySet()
+        showBulkMoreMenu = false
+        showBulkAddToPlaylistDialog = false
+    }
+
+    val selectedSongsList = remember(selectedSongIds, manager.allSongs.size) {
+        if (selectedSongIds.isEmpty()) emptyList()
+        else manager.allSongs.filter { it.id in selectedSongIds }
+    }
+
+    val currentSelectablePool: List<Song> = remember(
+        activeScreen,
+        selectedFolder,
+        selectedPlaylist,
+        selectedArtist,
+        selectedAlbum,
+        manager.allSongs.size,
+        manager.parsedArtistsList.size
+    ) {
+        when {
+            selectedArtist != null -> {
+                val artistName = selectedArtist!!.name
+                manager.parsedArtistsList.find { it.name.equals(artistName, ignoreCase = true) }?.songs ?: selectedArtist!!.songs
+            }
+            selectedAlbum != null -> manager.allSongs.filter { it.album.equals(selectedAlbum!!, ignoreCase = true) }
+            selectedPlaylist != null -> {
+                val idSet = selectedPlaylist!!.songIds.toHashSet()
+                manager.allSongs.filter { it.id in idSet }
+            }
+            selectedFolder != null -> manager.allSongs.filter { it.folderName == selectedFolder }
+            else -> manager.allSongs.toList()
+        }
+    }
+
+    val handleSmartSongClick: (Song, List<Song>, String) -> Unit = { song, list, source ->
+        if (selectedSongIds.isNotEmpty()) {
+            toggleSongSelection(song)
+        } else {
+            isMiniPlayerDismissed = false
+            if (manager.currentSong?.id == song.id) {
+                if (!manager.isPlaying) {
+                    manager.togglePlayPause()
+                }
+                isPlayerExpanded = true
+            } else {
+                manager.playSong(song, list, source)
+            }
         }
     }
 
@@ -500,7 +574,6 @@ fun MelovishRootApp(manager: MusicManager) {
     // 📌 HOISTED PERSISTENT SCROLL STATES & ISOLATED SECTION MEMORY
     // =========================================================================
 
-    // Top-Level Tab States
     val homeListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val libraryListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val libraryGridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
@@ -508,11 +581,9 @@ fun MelovishRootApp(manager: MusicManager) {
     val artistsGridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
     val searchListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
-    // Profile and Settings Screen States (Preserved upon return)
     val profileListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val settingsListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
-    // Independent Scroll States Keyed by Folder / Playlist / Artist / Album Name
     val folderListStates = remember { mutableMapOf<String, LazyListState>() }
     val folderGridStates = remember { mutableMapOf<String, LazyGridState>() }
     val playlistListStates = remember { mutableMapOf<String, LazyListState>() }
@@ -528,12 +599,13 @@ fun MelovishRootApp(manager: MusicManager) {
     val isMainTabScreen = activeScreen in listOf("home", "library", "artists", "search") &&
             selectedFolder == null && selectedPlaylist == null && selectedArtist == null && selectedAlbum == null
 
-    val isAnyRootModalOpen = showRootCreatePlaylistDialog || showRootManagePlaylistsDialog || showRootArrangePlaylistsDialog ||
-            rootCustomizingFolder != null || rootCustomizingPlaylist != null || rootSelectedArtistForActions != null ||
-            rootSelectedArtistSongForAction != null || showRootDarkSubStyleDialog || showRootLightSubStyleDialog ||
-            rootColorPickerMode != null || showRootCreateArtistDialog || showRootGridSizeDialog || showRootArtistAddSongsDialog ||
-            activePlaylistForAddSearch != null || isSettingsEqOpen || activeSongForMenu != null || activeTagEditSong != null || 
-            activeAddToPlaylistSong != null || activeSongInfo != null
+    val isAnyRootModalOpen = showBulkAddToPlaylistDialog || showRootCreatePlaylistDialog || showRootManagePlaylistsDialog ||
+            showRootArrangePlaylistsDialog || rootCustomizingFolder != null || rootCustomizingPlaylist != null ||
+            rootSelectedArtistForActions != null || rootSelectedArtistSongForAction != null ||
+            showRootDarkSubStyleDialog || showRootLightSubStyleDialog || rootColorPickerMode != null ||
+            showRootCreateArtistDialog || showRootGridSizeDialog || showRootArtistAddSongsDialog ||
+            activePlaylistForAddSearch != null || isSettingsEqOpen || activeSongForMenu != null ||
+            activeTagEditSong != null || activeAddToPlaylistSong != null || activeSongInfo != null
 
     val topBarNestedScrollConnection = remember(isMainTabScreen, isAnyRootModalOpen) {
         object : NestedScrollConnection {
@@ -556,12 +628,18 @@ fun MelovishRootApp(manager: MusicManager) {
         }
     }
 
-    val canGoBack = isAnyRootModalOpen || isPlayerExpanded || activeScreen == "settings" ||
-            activeScreen == "profile" || selectedArtist != null || selectedAlbum != null ||
-            selectedPlaylist != null || selectedFolder != null || activeScreen != "home"
+    val canGoBack = isAnyRootModalOpen || showBulkMoreMenu || isPlayerExpanded || selectedSongIds.isNotEmpty() ||
+            activeScreen == "settings" || activeScreen == "profile" || selectedArtist != null ||
+            selectedAlbum != null || selectedPlaylist != null || selectedFolder != null || activeScreen != "home"
 
     BackHandler(enabled = canGoBack) {
         when {
+            showBulkAddToPlaylistDialog -> showBulkAddToPlaylistDialog = false
+            showBulkMoreMenu -> showBulkMoreMenu = false
+            activeSongForMenu != null -> activeSongForMenu = null
+            activeTagEditSong != null -> activeTagEditSong = null
+            activeAddToPlaylistSong != null -> activeAddToPlaylistSong = null
+            activeSongInfo != null -> activeSongInfo = null
             activePlaylistForAddSearch != null -> activePlaylistForAddSearch = null
             showRootCreatePlaylistDialog -> showRootCreatePlaylistDialog = false
             showRootManagePlaylistsDialog -> showRootManagePlaylistsDialog = false
@@ -578,6 +656,7 @@ fun MelovishRootApp(manager: MusicManager) {
             showRootArtistAddSongsDialog -> showRootArtistAddSongsDialog = false
             isSettingsEqOpen -> isSettingsEqOpen = false
             isPlayerExpanded -> isPlayerExpanded = false
+            selectedSongIds.isNotEmpty() -> clearSongSelection()
             activeScreen == "settings" -> {
                 activeScreen = if (previousActiveScreen != "settings") previousActiveScreen else "home"
             }
@@ -630,10 +709,12 @@ fun MelovishRootApp(manager: MusicManager) {
                         TopBar(
                             manager = manager,
                             onProfileClick = {
+                                clearSongSelection()
                                 if (activeScreen != "profile") previousActiveScreen = activeScreen
                                 activeScreen = "profile"
                             },
                             onSettingsClick = {
+                                clearSongSelection()
                                 if (activeScreen != "settings") previousActiveScreen = activeScreen
                                 activeScreen = "settings"
                             }
@@ -662,8 +743,13 @@ fun MelovishRootApp(manager: MusicManager) {
                             manager = manager,
                             listState = profileListState,
                             onBackClick = {
+                                clearSongSelection()
                                 activeScreen = if (previousActiveScreen != "profile") previousActiveScreen else "home"
-                            }
+                            },
+                            onSongMenuClick = { song -> activeSongForMenu = song },
+                            selectedSongIds = selectedSongIds,
+                            onSongLongClick = startSongSelection,
+                            onToggleSongSelection = toggleSongSelection
                         )
                         selectedArtist != null -> {
                             val curArtist = selectedArtist!!
@@ -677,12 +763,19 @@ fun MelovishRootApp(manager: MusicManager) {
                                 isDark = isDark,
                                 listState = curListState,
                                 gridState = curGridState,
-                                onBack = { selectedArtist = null },
+                                onBack = {
+                                    clearSongSelection()
+                                    selectedArtist = null
+                                },
                                 onSongMenuClick = { song: Song ->
                                     rootSelectedArtistSongForAction = Pair(song, curArtist.name)
                                 },
+                                onSongClick = { song, songs -> handleSmartSongClick(song, songs, curArtist.name) },
                                 onOpenGridSizeDialog = { showRootGridSizeDialog = true },
-                                onOpenAddSongsDialog = { showRootArtistAddSongsDialog = true }
+                                onOpenAddSongsDialog = { showRootArtistAddSongsDialog = true },
+                                selectedSongIds = selectedSongIds,
+                                onSongLongClick = startSongSelection,
+                                onToggleSongSelection = toggleSongSelection
                             )
                         }
                         selectedAlbum != null -> {
@@ -701,9 +794,15 @@ fun MelovishRootApp(manager: MusicManager) {
                                 isDark = isDark,
                                 listState = curListState,
                                 gridState = curGridState,
-                                onBack = { selectedAlbum = null },
+                                onBack = {
+                                    clearSongSelection()
+                                    selectedAlbum = null
+                                },
                                 onSongMenuClick = { song: Song -> activeSongForMenu = song },
-                                onSongClick = { song -> handleSmartSongClick(song, albumSongs, "Album: $curAlbum") }
+                                onSongClick = { song -> handleSmartSongClick(song, albumSongs, "Album: $curAlbum") },
+                                selectedSongIds = selectedSongIds,
+                                onSongLongClick = startSongSelection,
+                                onToggleSongSelection = toggleSongSelection
                             )
                         }
                         selectedPlaylist != null -> {
@@ -718,12 +817,18 @@ fun MelovishRootApp(manager: MusicManager) {
                                 isDark = isDark,
                                 listState = curListState,
                                 gridState = curGridState,
-                                onBack = { selectedPlaylist = null },
+                                onBack = {
+                                    clearSongSelection()
+                                    selectedPlaylist = null
+                                },
                                 onSongMenuClick = { song: Song -> activeSongForMenu = song },
                                 onSongClick = { song, songs -> handleSmartSongClick(song, songs, curPlaylist.name) },
                                 onFolderClick = { folder: String -> selectedFolder = folder },
                                 onOpenGridSizeDialog = { showRootGridSizeDialog = true },
-                                onOpenAddSongsDialog = { activePlaylistForAddSearch = curPlaylist }
+                                onOpenAddSongsDialog = { activePlaylistForAddSearch = curPlaylist },
+                                selectedSongIds = selectedSongIds,
+                                onSongLongClick = startSongSelection,
+                                onToggleSongSelection = toggleSongSelection
                             )
                         }
                         selectedFolder != null -> {
@@ -738,10 +843,16 @@ fun MelovishRootApp(manager: MusicManager) {
                                 isDark = isDark,
                                 listState = curListState,
                                 gridState = curGridState,
-                                onBack = { selectedFolder = null },
+                                onBack = {
+                                    clearSongSelection()
+                                    selectedFolder = null
+                                },
                                 onSongMenuClick = { song: Song -> activeSongForMenu = song },
                                 onSongClick = { song, songs -> handleSmartSongClick(song, songs, curFolder) },
-                                onOpenGridSizeDialog = { showRootGridSizeDialog = true }
+                                onOpenGridSizeDialog = { showRootGridSizeDialog = true },
+                                selectedSongIds = selectedSongIds,
+                                onSongLongClick = startSongSelection,
+                                onToggleSongSelection = toggleSongSelection
                             )
                         }
                         activeScreen == "artists" -> ArtistsScreen(
@@ -758,7 +869,10 @@ fun MelovishRootApp(manager: MusicManager) {
                             listState = searchListState,
                             focusSearchTrigger = focusSearchTrigger,
                             onSongMenuClick = { song: Song -> activeSongForMenu = song },
-                            onSongClick = { song, songs -> handleSmartSongClick(song, songs, "Search Results") }
+                            onSongClick = { song, songs -> handleSmartSongClick(song, songs, "Search Results") },
+                            selectedSongIds = selectedSongIds,
+                            onSongLongClick = startSongSelection,
+                            onToggleSongSelection = toggleSongSelection
                         )
                         activeScreen == "library" -> LibraryScreen(
                             manager = manager,
@@ -782,16 +896,20 @@ fun MelovishRootApp(manager: MusicManager) {
                             onOpenManagePlaylists = { showRootManagePlaylistsDialog = true },
                             onOpenArrangePlaylists = { showRootArrangePlaylistsDialog = true },
                             onPlaylistLongClick = { pl: Playlist -> rootCustomizingPlaylist = pl },
-                            onOpenGridSizeDialog = { showRootGridSizeDialog = true }
+                            onOpenGridSizeDialog = { showRootGridSizeDialog = true },
+                            selectedSongIds = selectedSongIds,
+                            onSongLongClick = startSongSelection,
+                            onToggleSongSelection = toggleSongSelection
                         )
                     }
                 }
 
-                if (isMainTabScreen) {
+                if (isMainTabScreen && selectedSongIds.isEmpty()) {
                     BottomNavBar(
                         manager = manager,
                         activeTab = activeScreen,
                         onTabSelected = { tab, shouldFocusSearch ->
+                            clearSongSelection()
                             if (shouldFocusSearch) {
                                 focusSearchTrigger = System.currentTimeMillis()
                             }
@@ -812,7 +930,6 @@ fun MelovishRootApp(manager: MusicManager) {
                                     }
                                 }
                             } else {
-                                // Full exit to another tab: reset sub-screens & scroll state to start fresh from top
                                 when (activeScreen) {
                                     "library" -> {
                                         folderListStates.clear()
@@ -858,7 +975,206 @@ fun MelovishRootApp(manager: MusicManager) {
                 }
             }
 
-            if (manager.currentSong != null && !isPlayerExpanded && !isMiniPlayerDismissed && !isAnyRootModalOpen) {
+            // Frosted Multi-Select Batch Action Bar
+            AnimatedVisibility(
+                visible = selectedSongIds.isNotEmpty() && !isPlayerExpanded && !isAnyRootModalOpen,
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(tween(180)),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .zIndex(25f)
+            ) {
+                val barCardBg = manager.getCurrentSurfaceColor()
+                val barDialogBg = manager.getCurrentDialogColor()
+                val barBorder = manager.getGlassBorderBrush()
+                val barText = manager.getCurrentTextColor()
+                val accent = manager.accentColor
+                val allSelected = currentSelectablePool.isNotEmpty() && currentSelectablePool.all { it.id in selectedSongIds }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .shadow(18.dp, RoundedCornerShape(24.dp), spotColor = accent.copy(alpha = 0.35f))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(barDialogBg)
+                        .border(1.4.dp, barBorder, RoundedCornerShape(24.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(barCardBg)
+                                    .border(1.dp, barBorder, CircleShape)
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        clearSongSelection()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("✕", color = barText, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "${selectedSongIds.size} selected",
+                                color = barText,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (allSelected) accent.copy(alpha = 0.2f) else barCardBg)
+                                .border(1.dp, if (allSelected) Brush.linearGradient(listOf(accent, accent)) else barBorder, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    selectedSongIds = if (allSelected) {
+                                        emptySet()
+                                    } else {
+                                        currentSelectablePool.map { it.id }.toSet()
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = if (allSelected) "Deselect All" else "Select All",
+                                color = if (allSelected) accent else barText,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(accent)
+                                .clickable {
+                                    manager.triggerHapticFeedback(true)
+                                    manager.addSongsToQueue(selectedSongsList)
+                                    clearSongSelection()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Add to Queue", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(barCardBg)
+                                .border(1.2.dp, barBorder, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.playSongsNextInQueue(selectedSongsList)
+                                    clearSongSelection()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Play Next", color = barText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(barCardBg)
+                                .border(1.2.dp, barBorder, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    showBulkAddToPlaylistDialog = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("+ Playlist", color = barText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(barCardBg)
+                                    .border(1.2.dp, barBorder, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        showBulkMoreMenu = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("⋮", color = barText, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+
+                            GlassmorphicDropdownMenu(
+                                expanded = showBulkMoreMenu,
+                                onDismissRequest = { showBulkMoreMenu = false },
+                                manager = manager
+                            ) {
+                                GlassDropdownMenuItem(
+                                    text = "🔗 Share (${selectedSongsList.size})",
+                                    isSelected = false,
+                                    manager = manager,
+                                    onClick = {
+                                        showBulkMoreMenu = false
+                                        val uris = ArrayList<Uri>(selectedSongsList.map { it.uri })
+                                        if (uris.isNotEmpty()) {
+                                            val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                                type = "audio/*"
+                                                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                                            }
+                                            context.startActivity(Intent.createChooser(shareIntent, "Share ${uris.size} tracks"))
+                                        }
+                                        clearSongSelection()
+                                    }
+                                )
+                                GlassDropdownMenuItem(
+                                    text = "🙈 Hide Audio (${selectedSongsList.size})",
+                                    isSelected = false,
+                                    manager = manager,
+                                    onClick = {
+                                        showBulkMoreMenu = false
+                                        manager.hideAudioList(selectedSongsList.map { it.id })
+                                        clearSongSelection()
+                                    }
+                                )
+                                GlassDropdownMenuItem(
+                                    text = "🗑 Delete (${selectedSongsList.size})",
+                                    isSelected = false,
+                                    manager = manager,
+                                    onClick = {
+                                        showBulkMoreMenu = false
+                                        manager.requestDeleteSongs(selectedSongsList)
+                                        clearSongSelection()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (manager.currentSong != null && !isPlayerExpanded && !isMiniPlayerDismissed && !isAnyRootModalOpen && selectedSongIds.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -873,7 +1189,6 @@ fun MelovishRootApp(manager: MusicManager) {
                 }
             }
 
-            // Status Bar Overlay Header: Automatically hides during modals to eliminate the double blur / unblurred line
             if (!isAnyRootModalOpen) {
                 Box(
                     modifier = Modifier
@@ -911,7 +1226,35 @@ fun MelovishRootApp(manager: MusicManager) {
                 exit = slideOutVertically(targetOffsetY = { it }),
                 modifier = Modifier.zIndex(200f)
             ) {
-                FullPlayerSheet(manager = manager, onDismiss = { isPlayerExpanded = false })
+                FullPlayerSheet(
+                    manager = manager,
+                    onDismiss = { isPlayerExpanded = false },
+                    onGoToArtist = { artistName ->
+                        val matchingArtist = manager.parsedArtistsList.find { it.name.equals(artistName, ignoreCase = true) }
+                            ?: ArtistItem(
+                                name = artistName,
+                                songs = manager.allSongs.filter { it.artist.contains(artistName, ignoreCase = true) }.toImmutableList()
+                            )
+                        selectedFolder = null
+                        selectedPlaylist = null
+                        selectedAlbum = null
+                        selectedArtist = matchingArtist
+                    }
+                )
+            }
+
+            if (showBulkAddToPlaylistDialog && selectedSongsList.isNotEmpty()) {
+                Box(modifier = Modifier.zIndex(999f)) {
+                    AddMultipleToPlaylistDialog(
+                        manager = manager,
+                        songs = selectedSongsList,
+                        onDismiss = { showBulkAddToPlaylistDialog = false },
+                        onDone = {
+                            Toast.makeText(context, "Added ${selectedSongsList.size} tracks to playlist", Toast.LENGTH_SHORT).show()
+                            clearSongSelection()
+                        }
+                    )
+                }
             }
 
             if (isSettingsEqOpen) {
@@ -1099,7 +1442,10 @@ fun MelovishRootApp(manager: MusicManager) {
 
             if (rootCustomizingFolder != null) {
                 val folder = rootCustomizingFolder!!
-                var showRainbowWheelForFolder by remember { mutableStateOf(false) }
+                var showRainbowWheelForFolder by remember(folder) { mutableStateOf(false) }
+                BackHandler(enabled = showRainbowWheelForFolder) {
+                    showRainbowWheelForFolder = false
+                }
                 Box(modifier = Modifier.zIndex(999f)) {
                     if (!showRainbowWheelForFolder) {
                         FolderColorDialog(
@@ -1123,7 +1469,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                 manager.updateFolderColorOnly(folder, newColor.toArgb().toLong())
                                 rootCustomizingFolder = null
                             },
-                            onDismiss = { rootCustomizingFolder = null }
+                            onDismiss = { showRainbowWheelForFolder = false }
                         )
                     }
                 }
@@ -1131,7 +1477,10 @@ fun MelovishRootApp(manager: MusicManager) {
 
             if (rootCustomizingPlaylist != null) {
                 val pl = rootCustomizingPlaylist!!
-                var showRainbowWheelForPl by remember { mutableStateOf(false) }
+                var showRainbowWheelForPl by remember(pl.id) { mutableStateOf(false) }
+                BackHandler(enabled = showRainbowWheelForPl) {
+                    showRainbowWheelForPl = false
+                }
                 Box(modifier = Modifier.zIndex(999f)) {
                     if (!showRainbowWheelForPl) {
                         FavouritePlaylistLongPressDialog(
@@ -1150,7 +1499,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                 manager.updatePlaylistColorOnly(pl, newColor.toArgb().toLong())
                                 rootCustomizingPlaylist = null
                             },
-                            onDismiss = { rootCustomizingPlaylist = null }
+                            onDismiss = { showRainbowWheelForPl = false }
                         )
                     }
                 }
@@ -1170,7 +1519,13 @@ fun MelovishRootApp(manager: MusicManager) {
 
             if (rootSelectedArtistSongForAction != null) {
                 val (song, artistName) = rootSelectedArtistSongForAction!!
-                var showMoveTargetDialog by remember { mutableStateOf(false) }
+                var showMoveTargetDialog by remember(song.id) { mutableStateOf(false) }
+                val cardBg = manager.getCurrentSurfaceColor()
+                val glassBorderBrush = manager.getGlassBorderBrush()
+
+                BackHandler(enabled = showMoveTargetDialog) {
+                    showMoveTargetDialog = false
+                }
 
                 Box(modifier = Modifier.zIndex(999f)) {
                     if (!showMoveTargetDialog) {
@@ -1187,7 +1542,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                                     .background(manager.getCurrentDialogColor())
-                                    .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                                     .clickable(enabled = false) {}
                                     .padding(22.dp)
                             ) {
@@ -1245,7 +1600,8 @@ fun MelovishRootApp(manager: MusicManager) {
                                     Button(
                                         onClick = { rootSelectedArtistSongForAction = null },
                                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                        border = BorderStroke(1.2.dp, glassBorderBrush),
                                         shape = RoundedCornerShape(12.dp)
                                     ) {
                                         Text("Cancel", color = manager.getCurrentTextColor(), fontWeight = FontWeight.Bold)
@@ -1262,7 +1618,7 @@ fun MelovishRootApp(manager: MusicManager) {
                             modifier = Modifier
                                 .fillMaxSize()
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    rootSelectedArtistSongForAction = null
+                                    showMoveTargetDialog = false
                                 },
                             contentAlignment = Alignment.BottomCenter
                         ) {
@@ -1273,7 +1629,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                     .imePadding()
                                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                                     .background(manager.getCurrentDialogColor())
-                                    .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                                     .clickable(enabled = false) {}
                                     .padding(20.dp)
                             ) {
@@ -1288,8 +1644,8 @@ fun MelovishRootApp(manager: MusicManager) {
                                         colors = OutlinedTextFieldDefaults.colors(
                                             focusedTextColor = manager.getCurrentTextColor(),
                                             unfocusedTextColor = manager.getCurrentTextColor(),
-                                            focusedContainerColor = manager.getCurrentSurfaceColor(),
-                                            unfocusedContainerColor = manager.getCurrentSurfaceColor(),
+                                            focusedContainerColor = cardBg,
+                                            unfocusedContainerColor = cardBg,
                                             focusedBorderColor = manager.accentColor,
                                             cursorColor = manager.accentColor
                                         )
@@ -1306,7 +1662,8 @@ fun MelovishRootApp(manager: MusicManager) {
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(12.dp))
-                                                    .background(if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9))
+                                                    .background(cardBg)
+                                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
                                                     .clickable {
                                                         ArtistDataManager.moveSongToArtist(song, artistName, target.name)
                                                         manager.refreshArtistsInBackground()
@@ -1325,12 +1682,13 @@ fun MelovishRootApp(manager: MusicManager) {
 
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Button(
-                                        onClick = { rootSelectedArtistSongForAction = null },
+                                        onClick = { showMoveTargetDialog = false },
                                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                        border = BorderStroke(1.2.dp, glassBorderBrush),
                                         shape = RoundedCornerShape(12.dp)
                                     ) {
-                                        Text("Cancel", color = manager.getCurrentTextColor(), fontWeight = FontWeight.Bold)
+                                        Text("Back", color = manager.getCurrentTextColor(), fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -1349,6 +1707,10 @@ fun MelovishRootApp(manager: MusicManager) {
                         onDismiss = { activeSongForMenu = null },
                         onPlayNext = {
                             manager.playNextInQueue(s)
+                            activeSongForMenu = null
+                        },
+                        onAddToQueue = {
+                            manager.addSongsToQueue(listOf(s))
                             activeSongForMenu = null
                         },
                         onAddToPlaylist = {
@@ -1416,7 +1778,7 @@ fun MelovishRootApp(manager: MusicManager) {
 }
 
 // =========================================================================
-// 📌 HOME SCREEN (Zero-Allocation Memoized Lists)
+// 📌 HOME SCREEN (Zero-Allocation Memoized Lists + Multi-Select Support)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1433,7 +1795,10 @@ fun HomeScreen(
     onOpenManagePlaylists: () -> Unit,
     onOpenArrangePlaylists: () -> Unit,
     onPlaylistLongClick: (Playlist) -> Unit,
-    onOpenGridSizeDialog: () -> Unit
+    onOpenGridSizeDialog: () -> Unit,
+    selectedSongIds: Set<Long> = emptySet(),
+    onSongLongClick: (Song) -> Unit = {},
+    onToggleSongSelection: (Song) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isDark = manager.isDarkMode
@@ -1441,6 +1806,7 @@ fun HomeScreen(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val isSelectionMode = selectedSongIds.isNotEmpty()
 
     var showSortMenu by remember { mutableStateOf(false) }
 
@@ -1779,7 +2145,13 @@ fun HomeScreen(
                                 song = song,
                                 manager = manager,
                                 isDark = isDark,
-                                onPlay = { onSongClick(song, sortedSongs) },
+                                isSelected = song.id in selectedSongIds,
+                                isSelectionMode = isSelectionMode,
+                                onPlay = {
+                                    if (isSelectionMode) onToggleSongSelection(song)
+                                    else onSongClick(song, sortedSongs)
+                                },
+                                onLongClick = { onSongLongClick(song) },
                                 onMenuClick = { onSongMenuClick(song) }
                             )
                         }
@@ -1796,7 +2168,13 @@ fun HomeScreen(
                                             song = song,
                                             manager = manager,
                                             isDark = isDark,
-                                            onPlay = { onSongClick(song, sortedSongs) },
+                                            isSelected = song.id in selectedSongIds,
+                                            isSelectionMode = isSelectionMode,
+                                            onPlay = {
+                                                if (isSelectionMode) onToggleSongSelection(song)
+                                                else onSongClick(song, sortedSongs)
+                                            },
+                                            onLongClick = { onSongLongClick(song) },
                                             onMenuClick = { onSongMenuClick(song) }
                                         )
                                     }
@@ -1817,7 +2195,13 @@ fun HomeScreen(
                                             song = song,
                                             manager = manager,
                                             isDark = isDark,
-                                            onPlay = { onSongClick(song, sortedSongs) },
+                                            isSelected = song.id in selectedSongIds,
+                                            isSelectionMode = isSelectionMode,
+                                            onPlay = {
+                                                if (isSelectionMode) onToggleSongSelection(song)
+                                                else onSongClick(song, sortedSongs)
+                                            },
+                                            onLongClick = { onSongLongClick(song) },
                                             onMenuClick = { onSongMenuClick(song) }
                                         )
                                     }
@@ -1838,7 +2222,13 @@ fun HomeScreen(
                                             song = song,
                                             manager = manager,
                                             isDark = isDark,
-                                            onPlay = { onSongClick(song, sortedSongs) },
+                                            isSelected = song.id in selectedSongIds,
+                                            isSelectionMode = isSelectionMode,
+                                            onPlay = {
+                                                if (isSelectionMode) onToggleSongSelection(song)
+                                                else onSongClick(song, sortedSongs)
+                                            },
+                                            onLongClick = { onSongLongClick(song) },
                                             onMenuClick = { onSongMenuClick(song) }
                                         )
                                     }
@@ -1859,7 +2249,13 @@ fun HomeScreen(
                                             song = song,
                                             manager = manager,
                                             isDark = isDark,
-                                            onPlay = { onSongClick(song, sortedSongs) },
+                                            isSelected = song.id in selectedSongIds,
+                                            isSelectionMode = isSelectionMode,
+                                            onPlay = {
+                                                if (isSelectionMode) onToggleSongSelection(song)
+                                                else onSongClick(song, sortedSongs)
+                                            },
+                                            onLongClick = { onSongLongClick(song) },
                                             onMenuClick = { onSongMenuClick(song) }
                                         )
                                     }
@@ -1872,7 +2268,7 @@ fun HomeScreen(
             }
         }
 
-        if (manager.currentSong == null && !showSkeleton && sortedSongs.isNotEmpty()) {
+        if (manager.currentSong == null && !showSkeleton && sortedSongs.isNotEmpty() && !isSelectionMode) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -1974,7 +2370,7 @@ fun LibraryScreen(
                                 .clip(CircleShape)
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, CircleShape)
-                            .clickable { showFolderSortMenu = true },
+                                .clickable { showFolderSortMenu = true },
                             contentAlignment = Alignment.Center
                         ) {
                             SortListVector(tint = accent, modifier = Modifier.size(18.dp))
@@ -2221,6 +2617,7 @@ fun LibraryScreen(
 // 📌 PLAYLIST DETAIL SCREEN
 // =========================================================================
 
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun PlaylistDetailScreen(
@@ -2234,12 +2631,16 @@ fun PlaylistDetailScreen(
     listState: LazyListState,
     gridState: LazyGridState,
     onOpenGridSizeDialog: () -> Unit = {},
-    onOpenAddSongsDialog: () -> Unit = {}
+    onOpenAddSongsDialog: () -> Unit = {},
+    selectedSongIds: Set<Long> = emptySet(),
+    onSongLongClick: (Song) -> Unit = {},
+    onToggleSongSelection: (Song) -> Unit = {}
 ) {
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val isSelectionMode = selectedSongIds.isNotEmpty()
     var showSortMenu by remember { mutableStateOf(false) }
 
     val songLookup = remember(manager.allSongs.size) { manager.allSongs.associateBy { it.id } }
@@ -2388,7 +2789,19 @@ fun PlaylistDetailScreen(
                                 key = { it.id },
                                 contentType = { "playlist_song_row" }
                             ) { song ->
-                                UniversalSongRow(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song, sortedSongs) }, onMenuClick = { onSongMenuClick(song) })
+                                UniversalSongRow(
+                                    song = song,
+                                    manager = manager,
+                                    isDark = isDark,
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
+                                )
                             }
                         }
                     }
@@ -2406,7 +2819,19 @@ fun PlaylistDetailScreen(
                                 key = { it.id },
                                 contentType = { "playlist_song_card_2" }
                             ) { song ->
-                                SquareAlbumOverlayCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song, sortedSongs) }, onMenuClick = { onSongMenuClick(song) })
+                                SquareAlbumOverlayCard(
+                                    song = song,
+                                    manager = manager,
+                                    isDark = isDark,
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
+                                )
                             }
                         }
                     }
@@ -2424,7 +2849,19 @@ fun PlaylistDetailScreen(
                                 key = { it.id },
                                 contentType = { "playlist_song_card_3" }
                             ) { song ->
-                                SquareAlbumOverlayCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song, sortedSongs) }, onMenuClick = { onSongMenuClick(song) })
+                                SquareAlbumOverlayCard(
+                                    song = song,
+                                    manager = manager,
+                                    isDark = isDark,
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
+                                )
                             }
                         }
                     }
@@ -2442,7 +2879,19 @@ fun PlaylistDetailScreen(
                                 key = { it.id },
                                 contentType = { "playlist_song_card_4" }
                             ) { song ->
-                                SquareAlbumOverlayCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song, sortedSongs) }, onMenuClick = { onSongMenuClick(song) })
+                                SquareAlbumOverlayCard(
+                                    song = song,
+                                    manager = manager,
+                                    isDark = isDark,
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
+                                )
                             }
                         }
                     }
@@ -2460,7 +2909,19 @@ fun PlaylistDetailScreen(
                                 key = { it.id },
                                 contentType = { "playlist_song_card_hero" }
                             ) { song ->
-                                HeroAlbumCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song, sortedSongs) }, onMenuClick = { onSongMenuClick(song) })
+                                HeroAlbumCard(
+                                    song = song,
+                                    manager = manager,
+                                    isDark = isDark,
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
+                                )
                             }
                         }
                     }
@@ -2474,6 +2935,7 @@ fun PlaylistDetailScreen(
 // 📌 FOLDER SONGS SCREEN
 // =========================================================================
 
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun FolderSongsScreen(
@@ -2485,13 +2947,17 @@ fun FolderSongsScreen(
     onSongClick: (Song, List<Song>) -> Unit,
     listState: LazyListState,
     gridState: LazyGridState,
-    onOpenGridSizeDialog: () -> Unit = {}
+    onOpenGridSizeDialog: () -> Unit = {},
+    selectedSongIds: Set<Long> = emptySet(),
+    onSongLongClick: (Song) -> Unit = {},
+    onToggleSongSelection: (Song) -> Unit = {}
 ) {
     val rawSongs = remember(folderName, manager.allSongs.size) { manager.allSongs.filter { it.folderName == folderName } }
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val isSelectionMode = selectedSongIds.isNotEmpty()
     var showSortMenu by remember { mutableStateOf(false) }
 
     val sortedSongs: ImmutableList<Song> = remember(rawSongs, manager.folderInnerSortOrder) {
@@ -2621,7 +3087,19 @@ fun FolderSongsScreen(
                                 key = { it.id },
                                 contentType = { "folder_inner_row" }
                             ) { song ->
-                                UniversalSongRow(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song, sortedSongs) }, onMenuClick = { onSongMenuClick(song) })
+                                UniversalSongRow(
+                                    song = song,
+                                    manager = manager,
+                                    isDark = isDark,
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
+                                )
                             }
                         }
                     }
@@ -2639,7 +3117,19 @@ fun FolderSongsScreen(
                                 key = { it.id },
                                 contentType = { "folder_inner_card_2" }
                             ) { song ->
-                                SquareAlbumOverlayCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song, sortedSongs) }, onMenuClick = { onSongMenuClick(song) })
+                                SquareAlbumOverlayCard(
+                                    song = song,
+                                    manager = manager,
+                                    isDark = isDark,
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
+                                )
                             }
                         }
                     }
@@ -2657,7 +3147,19 @@ fun FolderSongsScreen(
                                 key = { it.id },
                                 contentType = { "folder_inner_card_3" }
                             ) { song ->
-                                SquareAlbumOverlayCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song, sortedSongs) }, onMenuClick = { onSongMenuClick(song) })
+                                SquareAlbumOverlayCard(
+                                    song = song,
+                                    manager = manager,
+                                    isDark = isDark,
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
+                                )
                             }
                         }
                     }
@@ -2675,7 +3177,19 @@ fun FolderSongsScreen(
                                 key = { it.id },
                                 contentType = { "folder_inner_card_4" }
                             ) { song ->
-                                SquareAlbumOverlayCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song, sortedSongs) }, onMenuClick = { onSongMenuClick(song) })
+                                SquareAlbumOverlayCard(
+                                    song = song,
+                                    manager = manager,
+                                    isDark = isDark,
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
+                                )
                             }
                         }
                     }
@@ -2693,7 +3207,19 @@ fun FolderSongsScreen(
                                 key = { it.id },
                                 contentType = { "folder_inner_card_hero" }
                             ) { song ->
-                                HeroAlbumCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song, sortedSongs) }, onMenuClick = { onSongMenuClick(song) })
+                                HeroAlbumCard(
+                                    song = song,
+                                    manager = manager,
+                                    isDark = isDark,
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onPlay = {
+                                        if (isSelectionMode) onToggleSongSelection(song)
+                                        else onSongClick(song, sortedSongs)
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
+                                )
                             }
                         }
                     }
@@ -2716,6 +3242,7 @@ fun ManagePlaylistsDialog(
     onDismiss: () -> Unit
 ) {
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
     val accent = manager.accentColor
     val density = LocalDensity.current
     val listState = rememberLazyListState()
@@ -2891,14 +3418,10 @@ fun ManagePlaylistsDialog(
                                         alpha = if (isBeingDragged) 0.20f else 1f
                                     }
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (isBeingDragged) accent.copy(alpha = 0.12f)
-                                        else if (isDark) Color(0x1AFFFFFF)
-                                        else Color(0xFFF1F5F9)
-                                    )
+                                    .background(if (isBeingDragged) accent.copy(alpha = 0.12f) else cardBg)
                                     .border(
-                                        width = if (isBeingDragged) 1.5.dp else 0.dp,
-                                        color = if (isBeingDragged) accent else Color.Transparent,
+                                        width = if (isBeingDragged) 1.5.dp else 1.2.dp,
+                                        brush = if (isBeingDragged) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
                                         shape = RoundedCornerShape(14.dp)
                                     )
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -3059,7 +3582,8 @@ fun ManagePlaylistsDialog(
                         onDismiss()
                     },
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Done", color = textColor, fontWeight = FontWeight.Bold)
@@ -3076,19 +3600,18 @@ fun ManagePlaylistsDialog(
 @Composable
 fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
-    
-    // Sorted alphabetically A-Z
-    val folders: ImmutableList<String> = remember(manager.allSongs.size) { 
+
+    val folders: ImmutableList<String> = remember(manager.allSongs.size) {
         manager.allSongs
             .map { it.folderName }
             .distinct()
             .sortedBy { it.lowercase(Locale.getDefault()) }
-            .toImmutableList() 
+            .toImmutableList()
     }
-    
+
     var selectedFolderToPin by remember { mutableStateOf<String?>(null) }
-    val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
     val accent = manager.accentColor
 
     val density = LocalDensity.current
@@ -3144,8 +3667,8 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = textColor,
                         unfocusedTextColor = textColor,
-                        focusedContainerColor = manager.getCurrentSurfaceColor(),
-                        unfocusedContainerColor = manager.getCurrentSurfaceColor(),
+                        focusedContainerColor = cardBg,
+                        unfocusedContainerColor = cardBg,
                         focusedBorderColor = accent,
                         unfocusedBorderColor = manager.getCurrentBorderColor(),
                         cursorColor = accent,
@@ -3167,7 +3690,12 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSel) accent else if (isDark) Color(0x33FFFFFF) else Color(0xFFF1F5F9))
+                                .background(if (isSel) accent else cardBg)
+                                .border(
+                                    width = 1.2.dp,
+                                    brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
                                 .clickable {
                                     selectedFolderToPin = folder
                                     name = folder
@@ -3271,13 +3799,17 @@ fun ShimmerSkeletonGridItem(aspectRatio: Float = 1f, isDark: Boolean, isHero: Bo
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun SquareAlbumOverlayCard(
     song: Song,
     manager: MusicManager,
     isDark: Boolean,
+    isSelected: Boolean = false,
+    isSelectionMode: Boolean = false,
     onPlay: () -> Unit,
+    onLongClick: () -> Unit = {},
     onMenuClick: () -> Unit
 ) {
     val isPlayingThis = manager.currentSong?.id == song.id
@@ -3295,11 +3827,14 @@ fun SquareAlbumOverlayCard(
             .clip(RoundedCornerShape(18.dp))
             .background(Color(0xFF1E293B))
             .border(
-                width = if (isPlayingThis) 2.dp else 1.2.dp,
-                brush = if (isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                width = if (isSelected || isPlayingThis) 2.2.dp else 1.2.dp,
+                brush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
                 shape = RoundedCornerShape(18.dp)
             )
-            .clickable { onPlay() }
+            .combinedClickable(
+                onClick = { onPlay() },
+                onLongClick = { onLongClick() }
+            )
     ) {
         if (albumArtBitmap != null) {
             Image(
@@ -3311,6 +3846,23 @@ fun SquareAlbumOverlayCard(
         } else {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("🎵", fontSize = 36.sp)
+            }
+        }
+
+        if (isSelectionMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(7.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) accent else Color(0x88000000))
+                    .border(1.5.dp, if (isSelected) Color.White else Color.White.copy(alpha = 0.7f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Text("✓", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                }
             }
         }
 
@@ -3333,7 +3885,7 @@ fun SquareAlbumOverlayCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = song.title,
-                        color = if (isPlayingThis) accent else Color.White,
+                        color = if (isPlayingThis || isSelected) accent else Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -3347,21 +3899,27 @@ fun SquareAlbumOverlayCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Box(modifier = Modifier.clickable { onMenuClick() }.padding(start = 4.dp)) {
-                    Text("⋮", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                if (!isSelectionMode) {
+                    Box(modifier = Modifier.clickable { onMenuClick() }.padding(start = 4.dp)) {
+                        Text("⋮", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun HeroAlbumCard(
     song: Song,
     manager: MusicManager,
     isDark: Boolean,
+    isSelected: Boolean = false,
+    isSelectionMode: Boolean = false,
     onPlay: () -> Unit,
+    onLongClick: () -> Unit = {},
     onMenuClick: () -> Unit
 ) {
     val isPlayingThis = manager.currentSong?.id == song.id
@@ -3379,11 +3937,14 @@ fun HeroAlbumCard(
             .clip(RoundedCornerShape(20.dp))
             .background(Color(0xFF1E293B))
             .border(
-                width = if (isPlayingThis) 2.5.dp else 1.2.dp,
-                brush = if (isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                width = if (isSelected || isPlayingThis) 2.5.dp else 1.2.dp,
+                brush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
                 shape = RoundedCornerShape(20.dp)
             )
-            .clickable { onPlay() }
+            .combinedClickable(
+                onClick = { onPlay() },
+                onLongClick = { onLongClick() }
+            )
     ) {
         if (albumArtBitmap != null) {
             Image(
@@ -3395,6 +3956,23 @@ fun HeroAlbumCard(
         } else {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("🎵", fontSize = 48.sp)
+            }
+        }
+
+        if (isSelectionMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) accent else Color(0x88000000))
+                    .border(1.5.dp, if (isSelected) Color.White else Color.White.copy(alpha = 0.7f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                }
             }
         }
 
@@ -3416,15 +3994,17 @@ fun HeroAlbumCard(
             ) {
                 Text(
                     text = song.title,
-                    color = if (isPlayingThis) accent else Color.White,
+                    color = if (isPlayingThis || isSelected) accent else Color.White,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Box(modifier = Modifier.clickable { onMenuClick() }.padding(start = 6.dp)) {
-                    Text("⋮", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                if (!isSelectionMode) {
+                    Box(modifier = Modifier.clickable { onMenuClick() }.padding(start = 6.dp)) {
+                        Text("⋮", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                    }
                 }
             }
         }
@@ -3489,6 +4069,7 @@ fun GridSizeDialog(
 ) {
     val manager = MusicManager.activeInstance
     val textColor = manager?.getCurrentTextColor() ?: if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val cardBg = manager?.getCurrentSurfaceColor() ?: if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)
     val dialogBg = manager?.getCurrentDialogColor() ?: if (isDark) Color(0xDD1E293B) else Color(0xEEFFFFFF)
     val glassBorderBrush = manager?.getGlassBorderBrush() ?: Brush.verticalGradient(listOf(Color.White.copy(0.6f), Color.White.copy(0.15f)))
 
@@ -3557,7 +4138,8 @@ fun GridSizeDialog(
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
@@ -3593,6 +4175,7 @@ fun FolderColorDialog(
     onDismiss: () -> Unit
 ) {
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
     val presetColors = remember {
         listOf(
             Color(0xFFF59E0B), Color(0xFF00B4D8), Color(0xFF10B981), Color(0xFF39FF14), Color(0xFFFF2A85),
@@ -3637,7 +4220,8 @@ fun FolderColorDialog(
                     modifier = Modifier
                         .size(68.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (isDark) Color(0x14FFFFFF) else Color(0xFFF8FAFC)),
+                        .background(cardBg)
+                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     GlassmorphicFolderIcon(folderColor = currentColor, modifier = Modifier.size(52.dp))
@@ -3696,7 +4280,8 @@ fun FolderColorDialog(
                 Spacer(modifier = Modifier.height(18.dp))
                 Button(
                     onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().height(48.dp)
                 ) {
@@ -3716,6 +4301,7 @@ fun FavouritePlaylistLongPressDialog(
     onDismiss: () -> Unit
 ) {
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
     val dialogBg = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
 
@@ -3757,7 +4343,11 @@ fun FavouritePlaylistLongPressDialog(
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 Box(
-                    modifier = Modifier.size(68.dp).clip(RoundedCornerShape(16.dp)).background(if (isDark) Color(0x14FFFFFF) else Color(0xFFF8FAFC)),
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(cardBg)
+                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     GlassmorphicFolderIcon(folderColor = Color(playlist.iconColorHex), modifier = Modifier.size(52.dp))
@@ -3825,7 +4415,8 @@ fun FavouritePlaylistLongPressDialog(
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(
                     onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().height(48.dp)
                 ) {
@@ -3851,7 +4442,6 @@ fun FolderColourPickerDialog(
     var value by remember { mutableFloatStateOf(if (hsv[2] == 0f) 1f else hsv[2]) }
     val currentColor = remember(hue, sat, value) { Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))) }
 
-    val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
     val dialogBg = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
@@ -3946,6 +4536,7 @@ fun FolderColourPickerDialog(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LibraryFolderSquareCard(
     folderName: String,
@@ -4054,11 +4645,15 @@ fun SearchScreen(
     listState: LazyListState,
     focusSearchTrigger: Long = 0L,
     onSongMenuClick: (Song) -> Unit,
-    onSongClick: (Song, List<Song>) -> Unit = { song, list -> manager.playSong(song, list, "Search Results") }
+    onSongClick: (Song, List<Song>) -> Unit = { song, list -> manager.playSong(song, list, "Search Results") },
+    selectedSongIds: Set<Long> = emptySet(),
+    onSongLongClick: (Song) -> Unit = {},
+    onToggleSongSelection: (Song) -> Unit = {}
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val prefs = remember { context.getSharedPreferences("melovish_search_prefs_v1", Context.MODE_PRIVATE) }
+    val isSelectionMode = selectedSongIds.isNotEmpty()
 
     val searchHistory = remember {
         mutableStateListOf<String>().apply {
@@ -4217,7 +4812,7 @@ fun SearchScreen(
                                     Row(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9))
+                                            .background(cardBg)
                                             .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
@@ -4270,10 +4865,17 @@ fun SearchScreen(
                         song = song,
                         manager = manager,
                         isDark = isDark,
+                        isSelected = song.id in selectedSongIds,
+                        isSelectionMode = isSelectionMode,
                         onPlay = {
-                            addQueryToHistory(query)
-                            onSongClick(song, filtered)
+                            if (isSelectionMode) {
+                                onToggleSongSelection(song)
+                            } else {
+                                addQueryToHistory(query)
+                                onSongClick(song, filtered)
+                            }
                         },
+                        onLongClick = { onSongLongClick(song) },
                         onMenuClick = { onSongMenuClick(song) }
                     )
                 }
@@ -4293,8 +4895,8 @@ fun PlaylistAddSearchDialog(
     onDismiss: () -> Unit,
     onNavigateToFolder: (String) -> Unit
 ) {
-    val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
     val accent = manager.accentColor
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -4304,8 +4906,7 @@ fun PlaylistAddSearchDialog(
         if (q.isEmpty()) manager.allSongs.toImmutableList()
         else manager.allSongs.filter { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) }.toImmutableList()
     }
-    
-    // Alphabetically Sorted A-Z
+
     val folders: ImmutableList<String> = remember(manager.allSongs.size) {
         manager.allSongs
             .map { it.folderName }
@@ -4331,7 +4932,7 @@ fun PlaylistAddSearchDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.85f) // Matches reference image height
+                .fillMaxHeight(0.85f)
                 .imePadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(dialogSurface)
@@ -4342,8 +4943,8 @@ fun PlaylistAddSearchDialog(
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Add Songs to ${playlist.name}", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = textColor)
-                    Button(onClick = onDismiss, shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.buttonColors(containerColor = accent)) { 
-                        Text("Done", color = Color.White, fontWeight = FontWeight.Bold) 
+                    Button(onClick = onDismiss, shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.buttonColors(containerColor = accent)) {
+                        Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -4368,8 +4969,8 @@ fun PlaylistAddSearchDialog(
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = textColor,
                                 unfocusedTextColor = textColor,
-                                focusedContainerColor = manager.getCurrentSurfaceColor(),
-                                unfocusedContainerColor = manager.getCurrentSurfaceColor(),
+                                focusedContainerColor = cardBg,
+                                unfocusedContainerColor = cardBg,
                                 focusedBorderColor = accent,
                                 cursorColor = accent
                             )
@@ -4383,9 +4984,15 @@ fun PlaylistAddSearchDialog(
                             ) { s ->
                                 val isAdded = s.id in playlist.songIds
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9)).clickable {
-                                        if (isAdded) manager.removeSongFromPlaylist(s.id, playlist) else manager.addSongToPlaylist(s.id, playlist)
-                                    }.padding(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(cardBg)
+                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            if (isAdded) manager.removeSongFromPlaylist(s.id, playlist) else manager.addSongToPlaylist(s.id, playlist)
+                                        }
+                                        .padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -4398,7 +5005,6 @@ fun PlaylistAddSearchDialog(
                         }
                     }
                     1 -> {
-                        // "By Folder" Tab: Uses uniform GlassmorphicFolderIcon and A-Z ordering
                         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(
                                 items = folders,
@@ -4411,9 +5017,10 @@ fun PlaylistAddSearchDialog(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9))
-                                        .padding(12.dp), 
-                                    horizontalArrangement = Arrangement.SpaceBetween, 
+                                        .background(cardBg)
+                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                        .padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Row(
@@ -4431,7 +5038,7 @@ fun PlaylistAddSearchDialog(
                                         onClick = {
                                             val folderSongIds = manager.allSongs.filter { it.folderName == folder }.map { it.id }
                                             folderSongIds.forEach { manager.addSongToPlaylist(it, playlist) }
-                                        }, 
+                                        },
                                         shape = RoundedCornerShape(8.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = accent)
                                     ) {
@@ -4458,9 +5065,10 @@ fun PlaylistAddSearchDialog(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9))
-                                        .padding(12.dp), 
-                                    horizontalArrangement = Arrangement.SpaceBetween, 
+                                        .background(cardBg)
+                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                        .padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
@@ -4469,7 +5077,7 @@ fun PlaylistAddSearchDialog(
                                         Text(pl.name, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                     Button(
-                                        onClick = { pl.songIds.forEach { manager.addSongToPlaylist(it, playlist) } }, 
+                                        onClick = { pl.songIds.forEach { manager.addSongToPlaylist(it, playlist) } },
                                         shape = RoundedCornerShape(8.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = accent)
                                     ) {
@@ -4502,9 +5110,13 @@ fun FilteredSongsScreen(
     listState: LazyListState,
     gridState: LazyGridState,
     currentViewMode: GridViewMode = GridViewMode.LIST,
-    extraHeaderActions: (@Composable () -> Unit)? = null
+    extraHeaderActions: (@Composable () -> Unit)? = null,
+    selectedSongIds: Set<Long> = emptySet(),
+    onSongLongClick: (Song) -> Unit = {},
+    onToggleSongSelection: (Song) -> Unit = {}
 ) {
     val textColor = manager.getCurrentTextColor()
+    val isSelectionMode = selectedSongIds.isNotEmpty()
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
@@ -4547,7 +5159,13 @@ fun FilteredSongsScreen(
                                 song = song,
                                 manager = manager,
                                 isDark = isDark,
-                                onPlay = { onSongClick(song) },
+                                isSelected = song.id in selectedSongIds,
+                                isSelectionMode = isSelectionMode,
+                                onPlay = {
+                                    if (isSelectionMode) onToggleSongSelection(song)
+                                    else onSongClick(song)
+                                },
+                                onLongClick = { onSongLongClick(song) },
                                 onMenuClick = { onSongMenuClick(song) }
                             )
                         }
@@ -4563,7 +5181,19 @@ fun FilteredSongsScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(items = songs, key = { it.id }) { song ->
-                            SquareAlbumOverlayCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song) }, onMenuClick = { onSongMenuClick(song) })
+                            SquareAlbumOverlayCard(
+                                song = song,
+                                manager = manager,
+                                isDark = isDark,
+                                isSelected = song.id in selectedSongIds,
+                                isSelectionMode = isSelectionMode,
+                                onPlay = {
+                                    if (isSelectionMode) onToggleSongSelection(song)
+                                    else onSongClick(song)
+                                },
+                                onLongClick = { onSongLongClick(song) },
+                                onMenuClick = { onSongMenuClick(song) }
+                            )
                         }
                     }
                 }
@@ -4577,7 +5207,19 @@ fun FilteredSongsScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(items = songs, key = { it.id }) { song ->
-                            SquareAlbumOverlayCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song) }, onMenuClick = { onSongMenuClick(song) })
+                            SquareAlbumOverlayCard(
+                                song = song,
+                                manager = manager,
+                                isDark = isDark,
+                                isSelected = song.id in selectedSongIds,
+                                isSelectionMode = isSelectionMode,
+                                onPlay = {
+                                    if (isSelectionMode) onToggleSongSelection(song)
+                                    else onSongClick(song)
+                                },
+                                onLongClick = { onSongLongClick(song) },
+                                onMenuClick = { onSongMenuClick(song) }
+                            )
                         }
                     }
                 }
@@ -4591,7 +5233,19 @@ fun FilteredSongsScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(items = songs, key = { it.id }) { song ->
-                            SquareAlbumOverlayCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song) }, onMenuClick = { onSongMenuClick(song) })
+                            SquareAlbumOverlayCard(
+                                song = song,
+                                manager = manager,
+                                isDark = isDark,
+                                isSelected = song.id in selectedSongIds,
+                                isSelectionMode = isSelectionMode,
+                                onPlay = {
+                                    if (isSelectionMode) onToggleSongSelection(song)
+                                    else onSongClick(song)
+                                },
+                                onLongClick = { onSongLongClick(song) },
+                                onMenuClick = { onSongMenuClick(song) }
+                            )
                         }
                     }
                 }
@@ -4605,7 +5259,19 @@ fun FilteredSongsScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(items = songs, key = { it.id }) { song ->
-                            HeroAlbumCard(song = song, manager = manager, isDark = isDark, onPlay = { onSongClick(song) }, onMenuClick = { onSongMenuClick(song) })
+                            HeroAlbumCard(
+                                song = song,
+                                manager = manager,
+                                isDark = isDark,
+                                isSelected = song.id in selectedSongIds,
+                                isSelectionMode = isSelectionMode,
+                                onPlay = {
+                                    if (isSelectionMode) onToggleSongSelection(song)
+                                    else onSongClick(song)
+                                },
+                                onLongClick = { onSongLongClick(song) },
+                                onMenuClick = { onSongMenuClick(song) }
+                            )
                         }
                     }
                 }
@@ -4625,6 +5291,7 @@ fun SongItemActionModal(
     isDark: Boolean,
     onDismiss: () -> Unit,
     onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit = {},
     onAddToPlaylist: () -> Unit,
     onGoToAlbum: () -> Unit,
     onGoToArtist: () -> Unit,
@@ -4635,6 +5302,7 @@ fun SongItemActionModal(
     onDelete: () -> Unit
 ) {
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
     val dialogSurface = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
 
@@ -4670,6 +5338,7 @@ fun SongItemActionModal(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 ModalActionRow("▶≡", "Play next", textColor) { onPlayNext() }
+                ModalActionRow("≡♪", "Add to queue", textColor) { onAddToQueue() }
                 ModalActionRow("≡+", "Add to playlist", textColor) { onAddToPlaylist() }
                 ModalActionRow("◎", "Go to album", textColor) { onGoToAlbum() }
                 ModalActionRow("👤", "Go to artist", textColor) { onGoToArtist() }
@@ -4683,7 +5352,8 @@ fun SongItemActionModal(
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
@@ -4708,6 +5378,7 @@ fun ModalActionRow(icon: String, title: String, color: Color, onClick: () -> Uni
 @Composable
 fun SongInfoDialog(manager: MusicManager, song: Song, isDark: Boolean, onDismiss: () -> Unit) {
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
     val dialogSurface = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
 
@@ -4744,7 +5415,8 @@ fun SongInfoDialog(manager: MusicManager, song: Song, isDark: Boolean, onDismiss
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0x22FFFFFF) else Color(0xFFF1F5F9)),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
@@ -4986,15 +5658,29 @@ fun TopBar(manager: MusicManager, onProfileClick: () -> Unit, onSettingsClick: (
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
-fun UniversalSongRow(song: Song, manager: MusicManager, isDark: Boolean, onPlay: () -> Unit, onMenuClick: () -> Unit) {
+fun UniversalSongRow(
+    song: Song,
+    manager: MusicManager,
+    isDark: Boolean,
+    isSelected: Boolean = false,
+    isSelectionMode: Boolean = false,
+    onPlay: () -> Unit,
+    onLongClick: () -> Unit = {},
+    onMenuClick: () -> Unit
+) {
     val isPlayingThis = manager.currentSong?.id == song.id
     val accent = manager.accentColor
 
-    val textColor = if (isPlayingThis) accent else manager.getCurrentTextColor()
-    val cardBg = if (isPlayingThis) accent.copy(alpha = 0.12f) else manager.getCurrentSurfaceColor()
-    val glassBorderBrush = if (isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush()
+    val textColor = if (isSelected || isPlayingThis) accent else manager.getCurrentTextColor()
+    val cardBg = when {
+        isSelected -> accent.copy(alpha = 0.20f)
+        isPlayingThis -> accent.copy(alpha = 0.12f)
+        else -> manager.getCurrentSurfaceColor()
+    }
+    val glassBorderBrush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush()
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
     LaunchedEffect(song.id) {
         if (albumArtBitmap == null) albumArtBitmap = manager.loadAlbumArtAsync(song)
@@ -5006,7 +5692,10 @@ fun UniversalSongRow(song: Song, manager: MusicManager, isDark: Boolean, onPlay:
             .clip(RoundedCornerShape(16.dp))
             .background(cardBg)
             .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-            .clickable { onPlay() }
+            .combinedClickable(
+                onClick = { onPlay() },
+                onLongClick = { onLongClick() }
+            )
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -5030,20 +5719,36 @@ fun UniversalSongRow(song: Song, manager: MusicManager, isDark: Boolean, onPlay:
         }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = song.title, color = textColor, fontSize = 14.sp, fontWeight = if (isPlayingThis) FontWeight.ExtraBold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text = song.title, color = textColor, fontSize = 14.sp, fontWeight = if (isPlayingThis || isSelected) FontWeight.ExtraBold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(text = "${formatFileSize(song.size)} • ${if (song.artist.isNotBlank()) song.artist else "Unknown"}", color = Color(0xFF64748B), fontSize = 11.sp, maxLines = 1)
         }
 
-        if (isPlayingThis) {
-            LiveAudioWaveEqualizer(isAnimating = manager.isPlaying, accentColor = accent)
+        if (isSelectionMode) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) accent else Color.Transparent)
+                    .border(1.6.dp, if (isSelected) accent else Color(0xFF64748B), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                }
+            }
         } else {
-            Text(formatTime(song.duration), color = Color(0xFF94A3B8), fontSize = 12.sp)
-        }
+            if (isPlayingThis) {
+                LiveAudioWaveEqualizer(isAnimating = manager.isPlaying, accentColor = accent)
+            } else {
+                Text(formatTime(song.duration), color = Color(0xFF94A3B8), fontSize = 12.sp)
+            }
 
-        Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
-        Box(modifier = Modifier.size(36.dp).clip(CircleShape).clickable { onMenuClick() }, contentAlignment = Alignment.Center) {
-            Text("⋮", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+            Box(modifier = Modifier.size(36.dp).clip(CircleShape).clickable { onMenuClick() }, contentAlignment = Alignment.Center) {
+                Text("⋮", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+            }
         }
     }
 }

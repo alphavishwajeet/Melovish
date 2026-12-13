@@ -7,10 +7,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,13 +69,18 @@ import java.util.Locale
 fun ProfileScreen(
     manager: MusicManager,
     listState: LazyListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() },
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    onSongMenuClick: (Song) -> Unit = {},
+    selectedSongIds: Set<Long> = emptySet(),
+    onSongLongClick: (Song) -> Unit = {},
+    onToggleSongSelection: (Song) -> Unit = {}
 ) {
     val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val isSelectionMode = selectedSongIds.isNotEmpty()
 
     var isEditMode by remember { mutableStateOf(false) }
     var editName by remember { mutableStateOf(manager.profileName) }
@@ -88,7 +95,7 @@ fun ProfileScreen(
     val lessPlayedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val historySubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
-    BackHandler(enabled = viewingAllType != null || showBigPicturePreview) {
+    BackHandler(enabled = !isSelectionMode && (viewingAllType != null || showBigPicturePreview)) {
         if (showBigPicturePreview) {
             showBigPicturePreview = false
         } else {
@@ -202,7 +209,7 @@ fun ProfileScreen(
                 LazyColumn(
                     state = activeSubListState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 80.dp),
+                    contentPadding = PaddingValues(bottom = 120.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     itemsIndexed(
@@ -219,9 +226,17 @@ fun ProfileScreen(
                             rank = if (isMostPlayedView || isLessPlayedView) index + 1 else null,
                             customEmoji = if (isLessPlayedView) "🧊" else "🔥",
                             customCountColor = if (isLessPlayedView) Color(0xFF38BDF8) else Color(0xFFEF4444),
+                            isSelected = song.id in selectedSongIds,
+                            isSelectionMode = isSelectionMode,
                             onClick = {
-                                manager.playSong(song, fullList, pageTitle)
-                            }
+                                if (isSelectionMode) {
+                                    onToggleSongSelection(song)
+                                } else {
+                                    manager.playSong(song, fullList, pageTitle)
+                                }
+                            },
+                            onLongClick = { onSongLongClick(song) },
+                            onMenuClick = { onSongMenuClick(song) }
                         )
                     }
                 }
@@ -237,7 +252,7 @@ fun ProfileScreen(
                 .fillMaxSize()
                 .blur(animatedProfileBlur)
                 .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 80.dp),
+            contentPadding = PaddingValues(bottom = 120.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item(key = "profile_top_bar", contentType = "header") {
@@ -409,7 +424,8 @@ fun ProfileScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     viewingAllType = "most_played"
@@ -438,7 +454,17 @@ fun ProfileScreen(
                                     rank = index + 1,
                                     customEmoji = "🔥",
                                     customCountColor = Color(0xFFEF4444),
-                                    onClick = { manager.playSong(song, mostPlayed, "Most Played") }
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            onToggleSongSelection(song)
+                                        } else {
+                                            manager.playSong(song, mostPlayed, "Most Played")
+                                        }
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
                                 )
                             }
                         }
@@ -467,7 +493,8 @@ fun ProfileScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     viewingAllType = "less_played"
@@ -496,7 +523,17 @@ fun ProfileScreen(
                                     rank = index + 1,
                                     customEmoji = "🧊",
                                     customCountColor = Color(0xFF38BDF8),
-                                    onClick = { manager.playSong(song, lessPlayed, "Least Played") }
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            onToggleSongSelection(song)
+                                        } else {
+                                            manager.playSong(song, lessPlayed, "Least Played")
+                                        }
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
                                 )
                             }
                         }
@@ -525,7 +562,8 @@ fun ProfileScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (isDark) Color(0x1AFFFFFF) else Color(0xFFF1F5F9))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     viewingAllType = "history"
@@ -551,7 +589,17 @@ fun ProfileScreen(
                                     isDark = isDark,
                                     accent = accent,
                                     showPlayCount = false,
-                                    onClick = { manager.playSong(song, historyList, "History") }
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            onToggleSongSelection(song)
+                                        } else {
+                                            manager.playSong(song, historyList, "History")
+                                        }
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
                                 )
                             }
                         }
@@ -599,6 +647,7 @@ fun ProfileScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun ProfileSongRow(
@@ -610,12 +659,20 @@ fun ProfileSongRow(
     rank: Int? = null,
     customEmoji: String = "🔥",
     customCountColor: Color = Color(0xFFEF4444),
-    onClick: () -> Unit
+    isSelected: Boolean = false,
+    isSelectionMode: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+    onMenuClick: (() -> Unit)? = null
 ) {
     val isPlayingThis = manager.currentSong?.id == song.id
-    val textColor = if (isPlayingThis) accent else manager.getCurrentTextColor()
-    val cardBg = if (isPlayingThis) accent.copy(alpha = 0.12f) else manager.getCurrentSurfaceColor()
-    val glassBorderBrush = if (isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush()
+    val textColor = if (isSelected || isPlayingThis) accent else manager.getCurrentTextColor()
+    val cardBg = when {
+        isSelected -> accent.copy(alpha = 0.20f)
+        isPlayingThis -> accent.copy(alpha = 0.12f)
+        else -> manager.getCurrentSurfaceColor()
+    }
+    val glassBorderBrush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush()
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
 
     LaunchedEffect(song.id) {
@@ -630,10 +687,16 @@ fun ProfileSongRow(
             .clip(RoundedCornerShape(14.dp))
             .background(cardBg)
             .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
-            .clickable {
-                manager.triggerHapticFeedback(false)
-                onClick()
-            }
+            .combinedClickable(
+                onClick = {
+                    manager.triggerHapticFeedback(false)
+                    onClick()
+                },
+                onLongClick = {
+                    manager.triggerHapticFeedback(true)
+                    onLongClick()
+                }
+            )
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -673,7 +736,7 @@ fun ProfileSongRow(
                 text = song.title,
                 color = textColor,
                 fontSize = 14.sp,
-                fontWeight = if (isPlayingThis) FontWeight.ExtraBold else FontWeight.SemiBold,
+                fontWeight = if (isPlayingThis || isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -688,26 +751,57 @@ fun ProfileSongRow(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        if (isPlayingThis) {
-            LiveAudioWaveEqualizer(isAnimating = manager.isPlaying, accentColor = accent)
-        } else if (showPlayCount) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(customEmoji, fontSize = 12.sp)
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "${song.playCount}",
-                    color = customCountColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
+        if (isSelectionMode) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) accent else Color.Transparent)
+                    .border(1.6.dp, if (isSelected) accent else Color(0xFF64748B), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                }
             }
         } else {
-            Text(
-                text = formatTime(song.duration),
-                color = Color(0xFF64748B),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
+            if (isPlayingThis) {
+                LiveAudioWaveEqualizer(isAnimating = manager.isPlaying, accentColor = accent)
+            } else if (showPlayCount) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(customEmoji, fontSize = 12.sp)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "${song.playCount}",
+                        color = customCountColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            } else {
+                Text(
+                    text = formatTime(song.duration),
+                    color = Color(0xFF64748B),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            if (onMenuClick != null) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            manager.triggerHapticFeedback(false)
+                            onMenuClick()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("⋮", color = manager.getCurrentTextColor(), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                }
+            }
         }
     }
 }
