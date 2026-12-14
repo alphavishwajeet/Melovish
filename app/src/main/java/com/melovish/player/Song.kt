@@ -66,7 +66,8 @@ enum class SongSortOrder {
     OLDEST,
     ARTIST,
     DURATION,
-    FILE_SIZE
+    FILE_SIZE,
+    MOST_PLAYED
 }
 
 enum class FolderSortOrder {

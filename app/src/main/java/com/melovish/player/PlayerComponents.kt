@@ -2,10 +2,7 @@ package com.melovish.player
 
 import android.content.Intent
 import android.graphics.Bitmap
-import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -18,8 +15,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -42,6 +44,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,11 +55,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -75,8 +78,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -120,12 +121,14 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
@@ -138,10 +141,337 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.pow
 import kotlin.math.roundToInt
+
+// =========================================================================
+// 📌 OPTION 1: SORT-AWARE FLOATING FAST SCROLLER (TRUE OVERLAY, 120Hz)
+// =========================================================================
+
+private fun formatTimestampMonthYear(rawDate: String): String {
+    val parsed = rawDate.toLongOrNull() ?: return "Recent"
+    if (parsed <= 0L) return "Recent"
+    val millis = if (parsed < 10_000_000_000L) parsed * 1000L else parsed
+    return try {
+        SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date(millis))
+    } catch (_: Exception) {
+        "Recent"
+    }
+}
+
+fun songFastScrollLabel(song: Song, sortOrder: SongSortOrder): String {
+    return when (sortOrder) {
+        SongSortOrder.A_TO_Z, SongSortOrder.Z_TO_A -> {
+            val ch = song.title.trimStart().firstOrNull()?.uppercaseChar() ?: '#'
+            if (ch in 'A'..'Z') ch.toString() else "#"
+        }
+        SongSortOrder.ARTIST -> {
+            val src = song.artist.ifBlank { "Unknown" }
+            val ch = src.trimStart().firstOrNull()?.uppercaseChar() ?: '#'
+            if (ch in 'A'..'Z') ch.toString() else "#"
+        }
+        SongSortOrder.DURATION -> formatTime(song.duration)
+        SongSortOrder.FILE_SIZE -> formatFileSize(song.size)
+        SongSortOrder.MOST_PLAYED -> if (song.playCount == 1) "1 play" else "${song.playCount} plays"
+        SongSortOrder.NEWEST, SongSortOrder.OLDEST -> formatTimestampMonthYear(song.releaseDate)
+    }
+}
+
+fun folderFastScrollLabel(folderName: String, songs: List<Song>, sortOrder: FolderSortOrder): String {
+    return when (sortOrder) {
+        FolderSortOrder.A_TO_Z, FolderSortOrder.Z_TO_A -> {
+            val ch = folderName.trimStart().firstOrNull()?.uppercaseChar() ?: '#'
+            if (ch in 'A'..'Z') ch.toString() else "#"
+        }
+        FolderSortOrder.MOST_SONGS -> if (songs.size == 1) "1 song" else "${songs.size} songs"
+        FolderSortOrder.LARGEST_SIZE -> formatFileSize(songs.sumOf { it.size })
+        FolderSortOrder.MOST_PLAYED -> {
+            val plays = songs.sumOf { it.playCount }
+            if (plays == 1) "1 play" else "$plays plays"
+        }
+        FolderSortOrder.LATEST -> {
+            val newest = songs.maxByOrNull { it.id }?.releaseDate ?: ""
+            formatTimestampMonthYear(newest)
+        }
+        FolderSortOrder.OLDEST -> {
+            val oldest = songs.minByOrNull { it.id }?.releaseDate ?: ""
+            formatTimestampMonthYear(oldest)
+        }
+    }
+}
+
+fun artistFastScrollLabel(artist: ArtistItem, sortOrder: ArtistSortOrder): String {
+    return when (sortOrder) {
+        ArtistSortOrder.NAME_A_TO_Z, ArtistSortOrder.NAME_Z_TO_A -> {
+            val ch = artist.name.trimStart().firstOrNull()?.uppercaseChar() ?: '#'
+            if (ch in 'A'..'Z') ch.toString() else "#"
+        }
+        ArtistSortOrder.MOST_TRACKS, ArtistSortOrder.FEWEST_TRACKS -> {
+            if (artist.songs.size == 1) "1 track" else "${artist.songs.size} tracks"
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+fun MelovishFastScroller(
+    listState: LazyListState,
+    itemCount: Int,
+    manager: MusicManager,
+    labelForIndex: (Int) -> String,
+    modifier: Modifier = Modifier,
+    headerItemCount: Int = 0,
+    minItemsToShow: Int = 25,
+    bottomPadding: Dp = 96.dp,
+    topPadding: Dp = 8.dp
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val visibleCount by remember(listState) {
+        derivedStateOf { listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1) }
+    }
+    MelovishFastScrollerCore(
+        firstVisibleItemIndex = listState.firstVisibleItemIndex,
+        visibleItemsCount = visibleCount,
+        isScrollInProgress = listState.isScrollInProgress,
+        itemCount = itemCount,
+        headerItemCount = headerItemCount,
+        minItemsToShow = minItemsToShow,
+        bottomPadding = bottomPadding,
+        topPadding = topPadding,
+        manager = manager,
+        labelForIndex = labelForIndex,
+        onScrollToIndex = { targetIdx ->
+            coroutineScope.launch {
+                try { listState.scrollToItem(targetIdx) } catch (_: Exception) {}
+            }
+        },
+        modifier = modifier
+    )
+}
+
+@UnstableApi
+@Composable
+fun MelovishFastScroller(
+    gridState: LazyGridState,
+    itemCount: Int,
+    manager: MusicManager,
+    labelForIndex: (Int) -> String,
+    modifier: Modifier = Modifier,
+    minItemsToShow: Int = 25,
+    bottomPadding: Dp = 96.dp,
+    topPadding: Dp = 8.dp
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val visibleCount by remember(gridState) {
+        derivedStateOf { gridState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1) }
+    }
+    MelovishFastScrollerCore(
+        firstVisibleItemIndex = gridState.firstVisibleItemIndex,
+        visibleItemsCount = visibleCount,
+        isScrollInProgress = gridState.isScrollInProgress,
+        itemCount = itemCount,
+        headerItemCount = 0,
+        minItemsToShow = minItemsToShow,
+        bottomPadding = bottomPadding,
+        topPadding = topPadding,
+        manager = manager,
+        labelForIndex = labelForIndex,
+        onScrollToIndex = { targetIdx ->
+            coroutineScope.launch {
+                try { gridState.scrollToItem(targetIdx) } catch (_: Exception) {}
+            }
+        },
+        modifier = modifier
+    )
+}
+
+@UnstableApi
+@Composable
+private fun MelovishFastScrollerCore(
+    firstVisibleItemIndex: Int,
+    visibleItemsCount: Int,
+    isScrollInProgress: Boolean,
+    itemCount: Int,
+    headerItemCount: Int,
+    minItemsToShow: Int,
+    bottomPadding: Dp,
+    topPadding: Dp,
+    manager: MusicManager,
+    labelForIndex: (Int) -> String,
+    onScrollToIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (itemCount < minItemsToShow) return
+
+    val density = LocalDensity.current
+    val accentColor = manager.accentColor
+    val dialogBg = manager.getCurrentDialogColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
+
+    var isDragging by remember { mutableStateOf(false) }
+    var isThumbVisible by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var trackHeightPx by remember { mutableFloatStateOf(0f) }
+    var lastHapticLabel by remember { mutableStateOf("") }
+
+    val latestOnScroll by rememberUpdatedState(onScrollToIndex)
+    val latestLabelProvider by rememberUpdatedState(labelForIndex)
+
+    LaunchedEffect(isScrollInProgress, isDragging) {
+        if (isScrollInProgress || isDragging) {
+            isThumbVisible = true
+        } else {
+            delay(1200L)
+            isThumbVisible = false
+        }
+    }
+
+    val thumbAlpha by animateFloatAsState(
+        targetValue = if (isThumbVisible || isDragging) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isThumbVisible || isDragging) 140 else 280),
+        label = "fastScrollerAlpha"
+    )
+
+    val thumbWidth by animateDpAsState(
+        targetValue = if (isDragging) 8.dp else 5.5.dp,
+        animationSpec = spring(stiffness = 650f, dampingRatio = 0.85f),
+        label = "fastScrollerThumbWidth"
+    )
+
+    val scrollableSpan = (itemCount - visibleItemsCount.coerceAtLeast(1)).coerceAtLeast(1)
+    val adjustedFirst = (firstVisibleItemIndex - headerItemCount).coerceIn(0, scrollableSpan)
+    val listFraction = (adjustedFirst.toFloat() / scrollableSpan.toFloat()).coerceIn(0f, 1f)
+    val activeFraction = if (isDragging) dragFraction else listFraction
+
+    val targetItemIndex = (activeFraction * (itemCount - 1).coerceAtLeast(0))
+        .roundToInt()
+        .coerceIn(0, (itemCount - 1).coerceAtLeast(0))
+
+    val activeLabel = if (isDragging && itemCount > 0) latestLabelProvider(targetItemIndex) else ""
+
+    LaunchedEffect(activeLabel, isDragging) {
+        if (isDragging && activeLabel.isNotBlank() && activeLabel != lastHapticLabel) {
+            lastHapticLabel = activeLabel
+            manager.triggerHapticFeedback(false)
+        } else if (!isDragging) {
+            lastHapticLabel = ""
+        }
+    }
+
+    val thumbHeightDp = 46.dp
+    val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
+    val usableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+    val thumbTopOffsetPx = (activeFraction * usableTrackPx).roundToInt()
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(top = topPadding, bottom = bottomPadding)
+            .zIndex(15f)
+    ) {
+        AnimatedVisibility(
+            visible = isDragging && activeLabel.isNotBlank(),
+            enter = fadeIn(tween(100)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset {
+                    IntOffset(
+                        x = with(density) { (-38).dp.roundToPx() },
+                        y = thumbTopOffsetPx
+                    )
+                }
+        ) {
+            val isSingleChar = activeLabel.length <= 1
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 46.dp, minHeight = 46.dp)
+                    .shadow(14.dp, RoundedCornerShape(23.dp), spotColor = accentColor.copy(alpha = 0.45f))
+                    .clip(RoundedCornerShape(23.dp))
+                    .background(dialogBg)
+                    .border(1.4.dp, glassBorderBrush, RoundedCornerShape(23.dp))
+                    .padding(horizontal = if (isSingleChar) 0.dp else 16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = activeLabel,
+                    color = accentColor,
+                    fontSize = if (isSingleChar) 20.sp else 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(28.dp)
+                .onSizeChanged { trackHeightPx = it.height.toFloat() }
+                .pointerInput(itemCount, headerItemCount) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        isDragging = true
+                        isThumbVisible = true
+                        val thumbHalf = thumbHeightPx / 2f
+                        val usable = (size.height - thumbHeightPx).coerceAtLeast(1f)
+                        var lastScrolledIdx = -1
+
+                        fun scrubToY(yPos: Float) {
+                            val frac = ((yPos - thumbHalf) / usable).coerceIn(0f, 1f)
+                            dragFraction = frac
+                            val idx = (frac * (itemCount - 1).coerceAtLeast(0))
+                                .roundToInt()
+                                .coerceIn(0, (itemCount - 1).coerceAtLeast(0))
+                            if (idx != lastScrolledIdx) {
+                                lastScrolledIdx = idx
+                                latestOnScroll(headerItemCount + idx)
+                            }
+                        }
+
+                        scrubToY(down.position.y)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (change.pressed) {
+                                change.consume()
+                                scrubToY(change.position.y)
+                            } else {
+                                break
+                            }
+                        }
+                        isDragging = false
+                    }
+                }
+        ) {
+            if (thumbAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 4.dp)
+                        .offset { IntOffset(0, thumbTopOffsetPx) }
+                        .width(thumbWidth)
+                        .height(thumbHeightDp)
+                        .graphicsLayer { alpha = thumbAlpha }
+                        .shadow(if (isDragging) 10.dp else 4.dp, CircleShape, spotColor = accentColor)
+                        .clip(CircleShape)
+                        .background(if (isDragging) accentColor else dialogBg.copy(alpha = 0.88f))
+                        .border(
+                            width = 1.dp,
+                            brush = if (isDragging) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.3f))) else glassBorderBrush,
+                            shape = CircleShape
+                        )
+                )
+            }
+        }
+    }
+}
 
 // =========================================================================
 // 📌 SEAMLESS FROSTED GLASS DROPDOWN MENU (Slider Controlled, Single Corner)
@@ -445,119 +775,6 @@ suspend fun extractMaterialYouPaletteAsync(bitmap: Bitmap?, isDarkMode: Boolean,
     }
 }
 
-// 100% Mathematically Centered Progress Bar
-@Composable
-fun IsolatedScrubberLeaf(
-    currentPositionMs: Long,
-    durationMs: Long,
-    accentColor: Color,
-    textColor: Color,
-    isDark: Boolean,
-    onSeek: (Long) -> Unit
-) {
-    var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
-
-    val maxDuration = durationMs.coerceAtLeast(1L)
-    val playbackFraction = (currentPositionMs.toFloat() / maxDuration.toFloat()).coerceIn(0f, 1f)
-    val currentFraction = if (isDragging) dragFraction else playbackFraction
-    val displayPos = if (isDragging) (dragFraction * maxDuration).toLong() else currentPositionMs
-    val inactiveTrackColor = if (isDark) Color(0xFF475569) else Color(0xFFD1D5DB)
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(32.dp)
-                .pointerInput(maxDuration) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        isDragging = true
-                        val thumbRadiusPx = 5.dp.toPx()
-                        val trackStart = thumbRadiusPx
-                        val trackEnd = size.width - thumbRadiusPx
-                        val trackWidth = (trackEnd - trackStart).coerceAtLeast(1f)
-
-                        dragFraction = ((down.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
-
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (change.pressed) {
-                                change.consume()
-                                dragFraction = ((change.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
-                            } else {
-                                isDragging = false
-                                onSeek((dragFraction * maxDuration).toLong())
-                                break
-                            }
-                        }
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(32.dp)
-            ) {
-                val centerY = size.height / 2f
-                val strokeWidthPx = 3.dp.toPx()
-                val thumbRadiusPx = 5.dp.toPx()
-
-                val trackStart = thumbRadiusPx
-                val trackEnd = size.width - thumbRadiusPx
-                val trackWidth = (trackEnd - trackStart).coerceAtLeast(1f)
-                val thumbX = trackStart + currentFraction * trackWidth
-
-                drawLine(
-                    color = inactiveTrackColor,
-                    start = Offset(trackStart, centerY),
-                    end = Offset(trackEnd, centerY),
-                    strokeWidth = strokeWidthPx,
-                    cap = StrokeCap.Round
-                )
-
-                if (thumbX > trackStart) {
-                    drawLine(
-                        color = accentColor,
-                        start = Offset(trackStart, centerY),
-                        end = Offset(thumbX, centerY),
-                        strokeWidth = strokeWidthPx,
-                        cap = StrokeCap.Round
-                    )
-                }
-
-                drawCircle(
-                    color = accentColor,
-                    radius = thumbRadiusPx,
-                    center = Offset(thumbX, centerY)
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = formatTime(displayPos),
-                color = textColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = formatTime(durationMs),
-                color = textColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-    }
-}
-
 // Vector Heart Icon
 @Composable
 fun HeartIconVector(isFavorite: Boolean, defaultTint: Color, modifier: Modifier = Modifier) {
@@ -698,7 +915,7 @@ fun ReorderDragHandle(tint: Color, modifier: Modifier = Modifier) {
     }
 }
 
-// Full Player Sheet with Restored Bold Center Controls, Dynamic Material You & Optional Blurred Art Backdrop
+// Full Player Sheet with Waveform/Classic 3D Liquid Glass Scrubber, Reactive Glow, A-B Loop & Material You
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -711,7 +928,6 @@ fun FullPlayerSheet(
     val isDark = manager.isDarkMode
     val userAccent = manager.accentColor
     val monoColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val coroutineScope = rememberCoroutineScope()
 
     val currentQueue = remember(manager.playbackQueue.size, manager.playbackQueue.toList()) {
         if (manager.playbackQueue.isNotEmpty()) manager.playbackQueue.toList()
@@ -741,6 +957,25 @@ fun FullPlayerSheet(
     var showTagEditorDialog by remember { mutableStateOf(false) }
     var showLyricsDialog by remember { mutableStateOf(false) }
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
+    var showAbLoopControls by remember { mutableStateOf(false) }
+
+    // Phase 2: Zero-Permission Reactive Glow Audio Telemetry
+    var liveBassEnergy by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(manager.isPlaying, manager.isReactiveGlowEnabled) {
+        if (manager.isPlaying && manager.isReactiveGlowEnabled) {
+            while (true) {
+                liveBassEnergy = AudioEffectsManager.visualizerProcessor.bassEnergy.coerceIn(0f, 1f)
+                delay(33L)
+            }
+        } else {
+            liveBassEnergy = 0f
+        }
+    }
+    val smoothGlowEnergy by animateFloatAsState(
+        targetValue = liveBassEnergy,
+        animationSpec = tween(durationMillis = 85, easing = LinearEasing),
+        label = "reactiveGlowEnergy"
+    )
 
     LaunchedEffect(manager.currentSong?.id, currentQueue) {
         val targetIdx = currentQueue.indexOfFirst { it.id == manager.currentSong?.id }
@@ -847,6 +1082,7 @@ fun FullPlayerSheet(
     val animSurface by animateColorAsState(targetPalette.surface, tween(300, easing = FastOutSlowInEasing), label = "surface")
     val animTextPrimary by animateColorAsState(targetPalette.textPrimary, tween(300, easing = FastOutSlowInEasing), label = "textPrimary")
     val animTextSecondary by animateColorAsState(targetPalette.textSecondary, tween(300, easing = FastOutSlowInEasing), label = "textSecondary")
+    val glowTint by animateColorAsState(targetPalette.primaryAccent, tween(300), label = "glowTint")
 
     BackHandler(enabled = showQueueSheet || showMenuModal || showSpeedDialog || showSleepDialog || showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog) {
         when {
@@ -953,6 +1189,8 @@ fun FullPlayerSheet(
                     }
                 }
 
+                val isCurrentActiveTrack = pageSong.id == manager.currentSong?.id
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1028,6 +1266,7 @@ fun FullPlayerSheet(
                         )
                     }
 
+                    // Album Art + Zero-Permission Reactive Glow Halo
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1035,10 +1274,48 @@ fun FullPlayerSheet(
                             .padding(vertical = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
+                        if (isCurrentActiveTrack && manager.isReactiveGlowEnabled && smoothGlowEnergy > 0.02f) {
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .aspectRatio(1f)
+                                    .graphicsLayer {
+                                        val s = 1.05f + (smoothGlowEnergy * 0.16f)
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                            ) {
+                                val r = size.minDimension * 0.54f
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            glowTint.copy(alpha = (0.38f * smoothGlowEnergy).coerceIn(0f, 0.48f)),
+                                            userAccent.copy(alpha = (0.20f * smoothGlowEnergy).coerceIn(0f, 0.28f)),
+                                            Color.Transparent
+                                        ),
+                                        center = center,
+                                        radius = r
+                                    ),
+                                    radius = r,
+                                    center = center
+                                )
+                            }
+                        }
+
+                        val artPulseScale = if (isCurrentActiveTrack && manager.isReactiveGlowEnabled) {
+                            1f + (smoothGlowEnergy * 0.018f)
+                        } else {
+                            1f
+                        }
+
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .aspectRatio(1f)
+                                .graphicsLayer {
+                                    scaleX = artPulseScale
+                                    scaleY = artPulseScale
+                                }
                                 .shadow(20.dp, RoundedCornerShape(32.dp), spotColor = userAccent)
                                 .clip(RoundedCornerShape(32.dp))
                                 .background(animSurface)
@@ -1154,21 +1431,114 @@ fun FullPlayerSheet(
                             }
                         }
 
-                        val isCurrentActiveTrack = pageSong.id == manager.currentSong?.id
                         val displayedPos = if (isCurrentActiveTrack) manager.currentPosition else 0L
                         val displayedDuration = pageSong.duration.coerceAtLeast(1L)
 
-                        IsolatedScrubberLeaf(
+                        MelovishPlayerScrubber(
+                            song = pageSong,
                             currentPositionMs = displayedPos,
                             durationMs = displayedDuration,
                             accentColor = userAccent,
                             textColor = animTextSecondary,
                             isDark = isDark,
+                            isWaveformEnabled = manager.isWaveformSeekbarEnabled,
+                            loopStartMs = if (isCurrentActiveTrack) manager.abLoopStartMs else null,
+                            loopEndMs = if (isCurrentActiveTrack) manager.abLoopEndMs else null,
+                            isAbLoopActive = isCurrentActiveTrack && manager.isAbLoopActive,
                             onSeek = {
                                 manager.triggerHapticFeedback(false)
                                 manager.seekTo(it)
                             }
                         )
+
+                        // Phase 2: A-B Section Loop Compact Control Bar
+                        AnimatedVisibility(
+                            visible = isCurrentActiveTrack && (showAbLoopControls || manager.abLoopStartMs != null || manager.isAbLoopActive),
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(manager.getCurrentSurfaceColor())
+                                    .border(1.dp, manager.getGlassBorderBrush(), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (manager.abLoopStartMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
+                                        .border(1.dp, if (manager.abLoopStartMs != null) userAccent else animTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            manager.setAbLoopPointA()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = manager.abLoopStartMs?.let { "A ${formatTime(it)}" } ?: "Set A",
+                                        color = if (manager.abLoopStartMs != null) userAccent else animTextPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (manager.abLoopEndMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
+                                        .border(1.dp, if (manager.abLoopEndMs != null) userAccent else animTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            manager.setAbLoopPointB()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = manager.abLoopEndMs?.let { "B ${formatTime(it)}" } ?: "Set B",
+                                        color = if (manager.abLoopEndMs != null) userAccent else animTextPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (manager.isAbLoopActive) userAccent else Color.Transparent)
+                                        .border(1.dp, if (manager.isAbLoopActive) userAccent else animTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            manager.toggleAbLoopActive()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = if (manager.isAbLoopActive) "Loop ON" else "Loop OFF",
+                                        color = if (manager.isAbLoopActive) Color.White else animTextPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                Text(
+                                    text = "✕",
+                                    color = Color(0xFFEF4444),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Black,
+                                    modifier = Modifier
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            manager.clearAbLoop()
+                                            showAbLoopControls = false
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -1340,6 +1710,7 @@ fun FullPlayerSheet(
         if (showMenuModal) {
             val menuCardBg = manager.getCurrentSurfaceColor()
             val menuGlassBorder = manager.getGlassBorderBrush()
+            val isBlacklisted = activeSong.id in manager.shuffleBlacklistedSongIds
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1360,7 +1731,10 @@ fun FullPlayerSheet(
                         .clickable(enabled = false) {}
                         .padding(22.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Text(
                             text = "${activeSong.title} - ${if (activeSong.artist.isNotBlank()) activeSong.artist else "Unknown"}",
                             fontSize = 17.sp,
@@ -1377,6 +1751,15 @@ fun FullPlayerSheet(
                             onDismiss()
                             onGoToArtist(artistName)
                         }
+                        MenuRow("🔁", if (showAbLoopControls || manager.abLoopStartMs != null) "Hide A-B Section Loop" else "A-B Section Loop", isDark) {
+                            showMenuModal = false
+                            if (showAbLoopControls || manager.abLoopStartMs != null) {
+                                manager.clearAbLoop()
+                                showAbLoopControls = false
+                            } else {
+                                showAbLoopControls = true
+                            }
+                        }
                         MenuRow("📜", "Lyrics", isDark) { showMenuModal = false; showLyricsDialog = true }
                         MenuRow("🔗", "Share", isDark) {
                             showMenuModal = false
@@ -1390,6 +1773,14 @@ fun FullPlayerSheet(
                         MenuRow("🏷", "Tag Editor", isDark) { showMenuModal = false; showTagEditorDialog = true }
                         MenuRow("➕", "Add to Playlist", isDark) { showMenuModal = false; showAddToPlaylistDialog = true }
                         MenuRow("⏱️", "Playback Speed", isDark) { showMenuModal = false; showSpeedDialog = true }
+                        MenuRow(
+                            if (isBlacklisted) "✅" else "🚫",
+                            if (isBlacklisted) "Include in Shuffle" else "Exclude from Shuffle",
+                            isDark
+                        ) {
+                            showMenuModal = false
+                            manager.toggleShuffleBlacklistSong(activeSong.id)
+                        }
 
                         MenuRow("🗑", "Delete from Device", isDark, isDanger = true) {
                             showMenuModal = false
@@ -1402,7 +1793,7 @@ fun FullPlayerSheet(
                             onClick = { showMenuModal = false },
                             modifier = Modifier.fillMaxWidth().height(48.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = menuCardBg),
-                            border = androidx.compose.foundation.BorderStroke(1.2.dp, menuGlassBorder),
+                            border = BorderStroke(1.2.dp, menuGlassBorder),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text("Cancel", color = manager.getCurrentTextColor(), fontWeight = FontWeight.Bold)
@@ -1446,7 +1837,7 @@ fun FullPlayerSheet(
         if (showAddToPlaylistDialog) AddToPlaylistDialog(manager = manager, song = activeSong, onDismiss = { showAddToPlaylistDialog = false })
     }
 }
-
+// --- END OF PART 1 (Append Part 2 directly below this line) ---
 // Queue Sheet with 120Hz Floating Drag, Symmetrical 3-Zone Edge Auto-Scroll & Virtual Hover Swapping
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
@@ -1643,7 +2034,7 @@ fun QueueSheet(
                         onClick = onDismiss,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = manager.getCurrentSurfaceColor()),
-                        border = androidx.compose.foundation.BorderStroke(1.2.dp, manager.getGlassBorderBrush())
+                        border = BorderStroke(1.2.dp, manager.getGlassBorderBrush())
                     ) {
                         Text("Close", color = manager.getCurrentTextColor(), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
@@ -1929,7 +2320,7 @@ fun QueueSheet(
                         .fillMaxWidth()
                         .height(50.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = manager.getCurrentSurfaceColor()),
-                    border = androidx.compose.foundation.BorderStroke(1.2.dp, manager.getGlassBorderBrush()),
+                    border = BorderStroke(1.2.dp, manager.getGlassBorderBrush()),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text(
@@ -2048,7 +2439,11 @@ fun MelovishPillSlider(
     }
 }
 
-// Equalizer Sheet with Frosted Glass Styling & Persistent Scroll Memory
+// =========================================================================
+// 📌 PHASE 3: BASIC ↔ PRO STUDIO EQUALIZER SHEET (10-Band, Parametric, Limiter)
+// =========================================================================
+
+@UnstableApi
 @Composable
 fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
     val isDark = manager.isDarkMode
@@ -2057,6 +2452,26 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
     val eqListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+
+    val isProMode = AudioEffectsManager.isProEqModeActive
+    var selectedParametricIdx by remember { mutableIntStateOf(0) }
+
+    // Live Peak LED telemetry for Pro Studio Mode
+    var livePeak by remember { mutableFloatStateOf(0f) }
+    var liveClip by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isProMode, manager.isEqEnabled, manager.isPlaying) {
+        if (isProMode && manager.isEqEnabled && manager.isPlaying) {
+            while (true) {
+                livePeak = AudioEffectsManager.proEqProcessor.peakLinear.coerceIn(0f, 1.2f)
+                liveClip = AudioEffectsManager.proEqProcessor.isClipping
+                delay(45L)
+            }
+        } else {
+            livePeak = 0f
+            liveClip = false
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -2072,12 +2487,12 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.88f)
+                .fillMaxHeight(0.90f)
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
-                .padding(22.dp)
+                .padding(20.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
@@ -2086,8 +2501,19 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Equalizer", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = textColor)
-                        Text(if (manager.isEqEnabled) manager.selectedEqPreset else "Off (Original Audio)", fontSize = 12.sp, color = accent, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isProMode) "Pro Studio EQ" else "Equalizer",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = textColor
+                        )
+                        val subtitle = when {
+                            !manager.isEqEnabled -> "Off (Original Audio)"
+                            isProMode && AudioEffectsManager.proEqSubMode == ProEqMode.PARAMETRIC -> "5-Band Parametric DSP"
+                            isProMode -> "${AudioEffectsManager.selectedProPreset} (10-Band DSP)"
+                            else -> manager.selectedEqPreset
+                        }
+                        Text(subtitle, fontSize = 12.sp, color = accent, fontWeight = FontWeight.Bold)
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2113,88 +2539,564 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                     }
                 }
 
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Mode Switcher: Basic (5-Band HW) vs Pro Studio (32-Bit Biquad DSP)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cardBg)
+                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(false to "Basic (5-Band)", true to "Pro Studio (DSP)").forEach { (proFlag, label) ->
+                        val isSel = isProMode == proFlag
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSel) accent else Color.Transparent)
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.setProEqModeActive(proFlag)
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isSel) Color.White else textColor,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(14.dp))
 
                 LazyColumn(
                     state = eqListState,
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    item {
-                        Text("Sound Presets", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(manager.eqPresetNames, key = { it }) { preset ->
-                                val isSel = manager.selectedEqPreset == preset && manager.isEqEnabled
+                    if (isProMode) {
+                        // 1. Live Frequency Response Curve + Peak LED
+                        item(key = "pro_curve_card") {
+                            val preampDb = AudioEffectsManager.proEqPreampDb
+                            val curveRefreshKey = listOf(
+                                AudioEffectsManager.proEqSubMode,
+                                preampDb,
+                                AudioEffectsManager.graphic10GainsDb.toList(),
+                                AudioEffectsManager.parametricBands.toList()
+                            )
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                    .padding(14.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Frequency Curve (20Hz–20kHz)", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        val ledColor = when {
+                                            liveClip -> Color(0xFFEF4444)
+                                            livePeak > 0.72f -> Color(0xFFF59E0B)
+                                            livePeak > 0.05f -> Color(0xFF10B981)
+                                            else -> Color(0xFF64748B)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(ledColor)
+                                        )
+                                        Text(
+                                            text = if (liveClip) "CLIP" else "PEAK",
+                                            color = if (liveClip) Color(0xFFEF4444) else Color(0xFF64748B),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(110.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isDark) Color(0x44000000) else Color(0x18000000))
+                                ) {
+                                    val unusedKey = curveRefreshKey.hashCode()
+                                    val w = size.width
+                                    val h = size.height
+                                    val midY = h / 2f
+                                    val gridColor = if (isDark) Color(0x28FFFFFF) else Color(0x22000000)
+
+                                    // 0 dB center & +/- 9 dB guide lines
+                                    drawLine(gridColor, Offset(0f, midY), Offset(w, midY), 1.dp.toPx())
+                                    drawLine(gridColor, Offset(0f, h * 0.25f), Offset(w, h * 0.25f), 0.7.dp.toPx())
+                                    drawLine(gridColor, Offset(0f, h * 0.75f), Offset(w, h * 0.75f), 0.7.dp.toPx())
+
+                                    val logMin = log10(20.0)
+                                    val logMax = log10(20000.0)
+                                    val samples = 64
+                                    val curvePath = Path()
+                                    val fillPath = Path()
+
+                                    for (s in 0..samples) {
+                                        val frac = s.toFloat() / samples.toFloat()
+                                        val freq = 10.0.pow(logMin + frac * (logMax - logMin)).toFloat()
+                                        val db = if (manager.isEqEnabled) {
+                                            AudioEffectsManager.proEqProcessor.computeFrequencyResponseDb(freq, preampDb)
+                                        } else {
+                                            0f
+                                        }
+                                        val x = frac * w
+                                        val y = (midY - (db / 18f) * (h * 0.45f)).coerceIn(4f, h - 4f)
+                                        if (s == 0) {
+                                            curvePath.moveTo(x, y)
+                                            fillPath.moveTo(x, midY)
+                                            fillPath.lineTo(x, y)
+                                        } else {
+                                            curvePath.lineTo(x, y)
+                                            fillPath.lineTo(x, y)
+                                        }
+                                    }
+                                    fillPath.lineTo(w, midY)
+                                    fillPath.close()
+
+                                    val activeCol = if (manager.isEqEnabled) accent else Color.Gray
+                                    drawPath(
+                                        path = fillPath,
+                                        brush = Brush.verticalGradient(
+                                            listOf(activeCol.copy(alpha = 0.30f), Color.Transparent)
+                                        )
+                                    )
+                                    drawPath(
+                                        path = curvePath,
+                                        color = activeCol,
+                                        style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    )
+                                    if (unusedKey == Int.MIN_VALUE) {
+                                        drawCircle(Color.Transparent, 0f)
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. Pro Sub-Mode Selector: 10-Band Graphic vs Parametric
+                        item(key = "pro_submode_row") {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ProEqMode.values().forEach { sub ->
+                                    val isSel = AudioEffectsManager.proEqSubMode == sub
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isSel) accent.copy(alpha = 0.18f) else cardBg)
+                                            .border(
+                                                1.2.dp,
+                                                if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                AudioEffectsManager.setProEqSubMode(sub)
+                                            }
+                                            .padding(vertical = 9.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = sub.label,
+                                            color = if (isSel) accent else textColor,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (AudioEffectsManager.proEqSubMode == ProEqMode.GRAPHIC_10) {
+                            // 10-Band Presets
+                            item(key = "pro_10_presets") {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(AudioEffectsManager.pro10BandPresets.keys.toList(), key = { it }) { preset ->
+                                        val isSel = AudioEffectsManager.selectedProPreset == preset && manager.isEqEnabled
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (isSel) accent else cardBg)
+                                                .border(
+                                                    1.2.dp,
+                                                    if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                    RoundedCornerShape(12.dp)
+                                                )
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    AudioEffectsManager.applyPro10Preset(preset)
+                                                }
+                                                .padding(horizontal = 13.dp, vertical = 7.dp)
+                                        ) {
+                                            Text(preset, color = if (isSel) Color.White else textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 10-Band Vertical Faders
+                            item(key = "pro_10_faders") {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isSel) accent else cardBg)
-                                        .border(
-                                            width = 1.2.dp,
-                                            brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                                            shape = RoundedCornerShape(12.dp)
-                                        )
-                                        .clickable {
-                                            manager.triggerHapticFeedback(false)
-                                            manager.applyEqPreset(preset)
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                        .fillMaxWidth()
+                                        .height(210.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(cardBg)
+                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                        .padding(horizontal = 6.dp, vertical = 10.dp)
                                 ) {
-                                    Text(
-                                        text = preset,
-                                        color = if (isSel) Color.White else textColor,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        Text("Frequency Response (-15dB to +15dB)", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(210.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                for (i in 0 until manager.eqBandsCount) {
-                                    val freq = manager.eqCenterFreqs[i] ?: (60 * (i + 1) * (i + 1))
-                                    val freqLabel = if (freq >= 1000) "${freq / 1000}k" else "$freq"
-                                    val level = if (manager.isEqEnabled) (manager.eqBandLevels[i] ?: 0) else 0
-                                    val levelDb = level / 100
-
-                                    VerticalBandFader(
-                                        level = level,
-                                        minLevel = manager.eqMinLevel,
-                                        maxLevel = manager.eqMaxLevel,
-                                        dbLabel = if (levelDb > 0) "+$levelDb" else "$levelDb",
-                                        freqLabel = freqLabel,
-                                        accentColor = if (manager.isEqEnabled) accent else Color.Gray,
-                                        isDark = isDark,
-                                        onLevelChange = { newLevel ->
-                                            manager.triggerHapticFeedback(false)
-                                            manager.setEqBandLevel(i, newLevel)
+                                    Row(
+                                        modifier = Modifier.fillMaxSize(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        for (i in 0 until 10) {
+                                            val gainDb = if (manager.isEqEnabled) AudioEffectsManager.graphic10GainsDb[i] else 0f
+                                            val intDb = gainDb.roundToInt()
+                                            VerticalBandFader(
+                                                level = (gainDb * 100f).roundToInt(),
+                                                minLevel = -1500,
+                                                maxLevel = 1500,
+                                                dbLabel = if (intDb > 0) "+$intDb" else "$intDb",
+                                                freqLabel = ProEqualizerAudioProcessor.GRAPHIC_10_LABELS[i],
+                                                accentColor = if (manager.isEqEnabled) accent else Color.Gray,
+                                                isDark = isDark,
+                                                modifier = Modifier.weight(1f),
+                                                onLevelChange = { newMb ->
+                                                    val newDb = (newMb / 100f).coerceIn(-15f, 15f)
+                                                    if (newDb.roundToInt() != intDb) manager.triggerHapticFeedback(false)
+                                                    AudioEffectsManager.setProGraphicBand(i, newDb)
+                                                }
+                                            )
                                         }
+                                    }
+                                }
+                            }
+                        } else {
+                            // Parametric 5-Band Editor
+                            item(key = "pro_parametric_editor") {
+                                val safeBandIdx = selectedParametricIdx.coerceIn(0, 4)
+                                val activeBand = AudioEffectsManager.parametricBands[safeBandIdx]
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(cardBg)
+                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Select Parametric Band", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = "Reset All",
+                                            color = accent,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.clickable {
+                                                manager.triggerHapticFeedback(true)
+                                                AudioEffectsManager.resetParametricBands()
+                                            }
+                                        )
+                                    }
+
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        AudioEffectsManager.parametricBands.forEachIndexed { idx, band ->
+                                            val isSel = idx == safeBandIdx
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(if (isSel) accent else cardBg)
+                                                    .border(
+                                                        1.dp,
+                                                        if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                        RoundedCornerShape(10.dp)
+                                                    )
+                                                    .clickable {
+                                                        manager.triggerHapticFeedback(false)
+                                                        selectedParametricIdx = idx
+                                                    }
+                                                    .padding(vertical = 7.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "B${idx + 1}",
+                                                    color = if (isSel) Color.White else if (band.enabled) textColor else Color(0xFF64748B),
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Filter Type Chips
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(BiquadFilterType.values()) { fType ->
+                                            val isSel = activeBand.type == fType
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(if (isSel) accent.copy(alpha = 0.22f) else cardBg)
+                                                    .border(
+                                                        1.dp,
+                                                        if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                        RoundedCornerShape(8.dp)
+                                                    )
+                                                    .clickable {
+                                                        manager.triggerHapticFeedback(false)
+                                                        AudioEffectsManager.updateParametricBand(activeBand.copy(type = fType))
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Text(fType.label, color = if (isSel) accent else textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+
+                                    // Frequency (Logarithmic 20Hz..20kHz)
+                                    val freqNorm = ((log10(activeBand.freqHz.coerceIn(20f, 20000f).toDouble()) - log10(20.0)) / (log10(20000.0) - log10(20.0))).toFloat().coerceIn(0f, 1f)
+                                    val freqDisplay = if (activeBand.freqHz >= 1000f) {
+                                        String.format(Locale.US, "%.1f kHz", activeBand.freqHz / 1000f)
+                                    } else {
+                                        "${activeBand.freqHz.roundToInt()} Hz"
+                                    }
+                                    Column {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("Frequency", color = Color(0xFF64748B), fontSize = 12.sp)
+                                            Text(freqDisplay, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        MelovishPillSlider(
+                                            value = freqNorm,
+                                            valueRange = 0f..1f,
+                                            onValueChange = { norm ->
+                                                val newFreq = 10.0.pow(log10(20.0) + norm * (log10(20000.0) - log10(20.0))).toFloat()
+                                                AudioEffectsManager.updateParametricBand(activeBand.copy(freqHz = newFreq))
+                                            },
+                                            accent = accent,
+                                            isDark = isDark,
+                                            enabled = manager.isEqEnabled,
+                                            dotCount = 10
+                                        )
+                                    }
+
+                                    // Gain (-15dB..+15dB)
+                                    Column {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("Gain", color = Color(0xFF64748B), fontSize = 12.sp)
+                                            Text(
+                                                String.format(Locale.US, "%+.1f dB", activeBand.gainDb),
+                                                color = accent,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        MelovishPillSlider(
+                                            value = activeBand.gainDb,
+                                            valueRange = -15f..15f,
+                                            onValueChange = { g ->
+                                                val snapped = (g * 2f).roundToInt() / 2f
+                                                AudioEffectsManager.updateParametricBand(activeBand.copy(gainDb = snapped))
+                                            },
+                                            accent = accent,
+                                            isDark = isDark,
+                                            enabled = manager.isEqEnabled,
+                                            dotCount = 10
+                                        )
+                                    }
+
+                                    // Q-Factor (0.3..10.0)
+                                    Column {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("Q-Factor (Bandwidth)", color = Color(0xFF64748B), fontSize = 12.sp)
+                                            Text(
+                                                String.format(Locale.US, "%.2f", activeBand.q),
+                                                color = accent,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        MelovishPillSlider(
+                                            value = activeBand.q,
+                                            valueRange = 0.3f..10f,
+                                            onValueChange = { qVal ->
+                                                AudioEffectsManager.updateParametricBand(activeBand.copy(q = qVal))
+                                            },
+                                            accent = accent,
+                                            isDark = isDark,
+                                            enabled = manager.isEqEnabled,
+                                            dotCount = 10
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. Preamp Gain & Soft-Knee Limiter Guard
+                        item(key = "pro_preamp_limiter") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Preamp Gain", color = textColor, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            String.format(Locale.US, "%+.1f dB", AudioEffectsManager.proEqPreampDb),
+                                            color = accent,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    MelovishPillSlider(
+                                        value = AudioEffectsManager.proEqPreampDb,
+                                        valueRange = -12f..12f,
+                                        onValueChange = { db ->
+                                            val snapped = (db * 2f).roundToInt() / 2f
+                                            if (snapped != AudioEffectsManager.proEqPreampDb) {
+                                                if (snapped == 0f) manager.triggerHapticFeedback(true)
+                                                AudioEffectsManager.setProPreampDb(snapped)
+                                            }
+                                        },
+                                        accent = accent,
+                                        isDark = isDark,
+                                        enabled = manager.isEqEnabled,
+                                        dotCount = 8
                                     )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Soft-Knee Limiter", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                        Text("Prevents harsh distortion on heavy bass & preamp boosts.", color = Color(0xFF64748B), fontSize = 11.sp)
+                                    }
+                                    Switch(
+                                        checked = AudioEffectsManager.isProLimiterEnabled,
+                                        onCheckedChange = {
+                                            manager.triggerHapticFeedback(false)
+                                            AudioEffectsManager.setProLimiter(it)
+                                        },
+                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        // BASIC 5-BAND HARDWARE MODE
+                        item(key = "basic_presets") {
+                            Text("Sound Presets", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(manager.eqPresetNames, key = { it }) { preset ->
+                                    val isSel = manager.selectedEqPreset == preset && manager.isEqEnabled
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isSel) accent else cardBg)
+                                            .border(
+                                                width = 1.2.dp,
+                                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                manager.applyEqPreset(preset)
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = preset,
+                                            color = if (isSel) Color.White else textColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "basic_faders") {
+                            Text("Frequency Response (-15dB to +15dB)", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(210.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    for (i in 0 until manager.eqBandsCount) {
+                                        val freq = manager.eqCenterFreqs[i] ?: (60 * (i + 1) * (i + 1))
+                                        val freqLabel = if (freq >= 1000) "${freq / 1000}k" else "$freq"
+                                        val level = if (manager.isEqEnabled) (manager.eqBandLevels[i] ?: 0) else 0
+                                        val levelDb = level / 100
+
+                                        VerticalBandFader(
+                                            level = level,
+                                            minLevel = manager.eqMinLevel,
+                                            maxLevel = manager.eqMaxLevel,
+                                            dbLabel = if (levelDb > 0) "+$levelDb" else "$levelDb",
+                                            freqLabel = freqLabel,
+                                            accentColor = if (manager.isEqEnabled) accent else Color.Gray,
+                                            isDark = isDark,
+                                            onLevelChange = { newLevel ->
+                                                manager.triggerHapticFeedback(false)
+                                                manager.setEqBandLevel(i, newLevel)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    item {
+                    // Shared Effects: Bass Boost, 3D Surround, Remove Vocals, Stop Bass
+                    item(key = "shared_bass_virt") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2243,7 +3145,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         }
                     }
 
-                    item {
+                    item(key = "shared_vocals_stopbass") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2305,7 +3207,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                    border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
@@ -2315,7 +3217,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
     }
 }
 
-// Vertical Line Mixer Slider for Frequency Bands
+// Vertical Line Mixer Slider for Frequency Bands (Supports 5-Band & 10-Band)
 @Composable
 fun VerticalBandFader(
     level: Int,
@@ -2325,6 +3227,7 @@ fun VerticalBandFader(
     freqLabel: String,
     accentColor: Color,
     isDark: Boolean,
+    modifier: Modifier = Modifier.width(42.dp),
     onLevelChange: (Int) -> Unit
 ) {
     val totalRange = (maxLevel - minLevel).coerceAtLeast(1)
@@ -2332,20 +3235,21 @@ fun VerticalBandFader(
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.width(42.dp)
+        modifier = modifier
     ) {
         Text(
             text = dbLabel,
-            fontSize = 10.sp,
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.Bold,
-            color = accentColor
+            color = accentColor,
+            maxLines = 1
         )
 
         Spacer(modifier = Modifier.height(4.dp))
 
         Box(
             modifier = Modifier
-                .width(36.dp)
+                .fillMaxWidth()
                 .height(140.dp)
                 .pointerInput(minLevel, maxLevel) {
                     awaitEachGesture {
@@ -2397,7 +3301,7 @@ fun VerticalBandFader(
 
                 drawCircle(
                     color = accentColor,
-                    radius = 6.dp.toPx(),
+                    radius = 5.5.dp.toPx(),
                     center = Offset(centerX, knobY)
                 )
             }
@@ -2407,10 +3311,11 @@ fun VerticalBandFader(
 
         Text(
             text = freqLabel,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            maxLines = 1
         )
     }
 }
@@ -2584,7 +3489,7 @@ fun MiniPlayerDock(
     }
 }
 
-// Sleep Timer Dialog with Frosted Glass Surface
+// Sleep Timer Dialog with Phase 2 Shake-to-Extend Controls
 @UnstableApi
 @Composable
 fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
@@ -2616,7 +3521,11 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                 .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
                         Text("Sleep Timer", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -2644,7 +3553,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
                 Text("Presets", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2668,7 +3577,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2686,7 +3595,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     Text("End of current track", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
                 Text("Custom Timer", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2735,12 +3644,72 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                // Phase 2: Shake-to-Extend Section
+                Spacer(modifier = Modifier.height(16.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(cardBg)
+                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                        .padding(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("📳 Shake to Extend", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("Shake phone while timer runs to add +${manager.shakeExtendMinutes}m.", color = Color(0xFF64748B), fontSize = 11.5.sp)
+                        }
+                        Switch(
+                            checked = manager.isShakeToExtendEnabled,
+                            onCheckedChange = {
+                                manager.triggerHapticFeedback(false)
+                                manager.toggleShakeToExtend(it)
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
+                        )
+                    }
+
+                    AnimatedVisibility(visible = manager.isShakeToExtendEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(5, 10, 15, 20).forEach { mins ->
+                                val isSel = manager.shakeExtendMinutes == mins
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (isSel) accent else Color.Transparent)
+                                        .border(
+                                            1.dp,
+                                            if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                            RoundedCornerShape(9.dp)
+                                        )
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            manager.setShakeExtendDuration(mins)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("+${mins}m", color = if (isSel) Color.White else textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                    border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
@@ -2966,7 +3935,7 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
                     },
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                    border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(if (isEditMode) "Cancel Edit" else "Close", color = textColor, fontWeight = FontWeight.Bold)
@@ -3116,7 +4085,7 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                    border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
@@ -3265,7 +4234,7 @@ fun AddMultipleToPlaylistDialog(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                    border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
@@ -3445,7 +4414,7 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                             modifier = Modifier.weight(1f).height(48.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                            border = androidx.compose.foundation.BorderStroke(1.2.dp, glassBorderBrush)
+                            border = BorderStroke(1.2.dp, glassBorderBrush)
                         ) {
                             Text("Reset 1.0x", color = textColor, fontWeight = FontWeight.Bold)
                         }

@@ -5,9 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -39,15 +36,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -113,8 +107,6 @@ fun SettingsScreen(
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
 
-    var showCircularPicker by remember { mutableStateOf(false) }
-    var isPickingDarkHue by remember { mutableStateOf(false) }
     var activeSubScreen by remember { mutableStateOf<String?>(null) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -218,21 +210,31 @@ fun SettingsScreen(
         }
     }
 
-    BackHandler(enabled = activeSubScreen != null || showCircularPicker) {
-        when {
-            showCircularPicker -> showCircularPicker = false
-            else -> activeSubScreen = null
+    BackHandler(enabled = activeSubScreen != null) {
+        activeSubScreen = null
+    }
+
+    when (activeSubScreen) {
+        "hide_folders" -> {
+            ManageHiddenFoldersFullScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+            return
         }
-    }
-
-    if (activeSubScreen == "hide_folders") {
-        ManageHiddenFoldersFullScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
-        return
-    }
-
-    if (activeSubScreen == "hide_audio") {
-        ManageHiddenAudioFullScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
-        return
+        "hide_audio" -> {
+            ManageHiddenAudioFullScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+            return
+        }
+        "shuffle_blacklist" -> {
+            ManageShuffleBlacklistFullScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+            return
+        }
+        "artist_rules" -> {
+            ArtistRulesScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+            return
+        }
+        "bulk_renamer" -> {
+            BulkRenamerStudioScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+            return
+        }
     }
 
     val avatarPath = manager.profileImagePath
@@ -516,6 +518,34 @@ fun SettingsScreen(
                     ) {
                         manager.triggerHapticFeedback(false)
                         manager.toggleAlwaysPlay(it)
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    SettingSwitchRow(
+                        icon = "〰️",
+                        title = "Waveform Seekbar",
+                        subtitle = "Real audio waveform with 3D liquid glass playhead.",
+                        checked = manager.isWaveformSeekbarEnabled,
+                        textColor = textColor,
+                        accentColor = accent
+                    ) {
+                        manager.triggerHapticFeedback(false)
+                        manager.toggleWaveformSeekbar(it)
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    SettingSwitchRow(
+                        icon = "💫",
+                        title = "Reactive Album Glow",
+                        subtitle = "Beat-synced ambient halo behind album art.",
+                        checked = manager.isReactiveGlowEnabled,
+                        textColor = textColor,
+                        accentColor = accent
+                    ) {
+                        manager.triggerHapticFeedback(false)
+                        manager.toggleReactiveGlow(it)
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -934,7 +964,12 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Equalizer", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Text(if (manager.isEqEnabled) manager.selectedEqPreset else "Off", color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            val eqSub = when {
+                                !manager.isEqEnabled -> "Off"
+                                AudioEffectsManager.isProEqModeActive -> "Pro Studio DSP"
+                                else -> manager.selectedEqPreset
+                            }
+                            Text(eqSub, color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -973,8 +1008,8 @@ fun SettingsScreen(
                     isDark = isDark
                 )
             }
-
-            // 6. Frosted Glass Styling Section
+            // --- END OF PART 1 (Append Part 2 directly below this line) ---
+                        // 6. Frosted Glass Styling Section
             item(key = "frosted_glass_section", contentType = "frosted_glass_card") {
                 Column(
                     modifier = Modifier
@@ -1191,7 +1226,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 8. Content Manager Section
+            // 8. Content Manager Section (Includes Shuffle Blacklist, Artist Rules & Bulk Renamer Studio)
             item(key = "content_manager_section", contentType = "content_manager_card") {
                 Column(
                     modifier = Modifier
@@ -1202,7 +1237,7 @@ fun SettingsScreen(
                         .padding(18.dp)
                 ) {
                     Text("Content Manager", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Manage what music appears in your library.", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Text("Manage what music appears in your library and how it is organized.", color = Color(0xFF64748B), fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1402,6 +1437,94 @@ fun SettingsScreen(
                             Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Phase 2: Shuffle Blacklist
+                    val blFoldersCount = manager.shuffleBlacklistedFolders.size
+                    val blSongsCount = manager.shuffleBlacklistedSongIds.size
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Shuffle Blacklist", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (blFoldersCount == 0 && blSongsCount == 0) {
+                                    "Skip specific folders or songs during Shuffle."
+                                } else {
+                                    "$blFoldersCount folder(s), $blSongsCount song(s) skipped in Shuffle."
+                                },
+                                color = Color(0xFF64748B),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(false)
+                                activeSubScreen = "shuffle_blacklist"
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                            border = BorderStroke(1.2.dp, glassBorderBrush),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Phase 4: Artist Grouping Rules
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Artist Grouping Rules", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Min ${ArtistDataManager.minSongsForArtist} track(s) • ${ArtistDataManager.splitDelimiters.size} delimiters",
+                                color = Color(0xFF64748B),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(false)
+                                activeSubScreen = "artist_rules"
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                            border = BorderStroke(1.2.dp, glassBorderBrush),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Phase 4: Bulk Renamer Studio
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Bulk Song Renamer", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Auto-clean junk tags, format titles & batch rename files.", color = Color(0xFF64748B), fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(false)
+                                activeSubScreen = "bulk_renamer"
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
 
@@ -1416,7 +1539,7 @@ fun SettingsScreen(
                         .padding(18.dp)
                 ) {
                     Text("Backup & Restore", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Save or restore playlists, artist merges, play counts, and theme settings.", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Text("Save or restore playlists, artist merges & rules, blacklists, play counts, and theme settings.", color = Color(0xFF64748B), fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1448,31 +1571,6 @@ fun SettingsScreen(
                 }
             }
         }
-    }
-
-    if (showCircularPicker) {
-        val initialPickerColor = if (isPickingDarkHue) {
-            manager.customDarkFrostedHueColor
-        } else {
-            if (manager.lightThemeSubStyle == LightThemeSubStyle.CUSTOM) manager.customFrostedHueColor else accent
-        }
-
-        CircularColorPickerDialog(
-            manager = manager,
-            title = if (isPickingDarkHue) "Select Dark Mode Tint" else "Select Accent Color",
-            currentColor = initialPickerColor,
-            onColorSelected = { col ->
-                manager.triggerHapticFeedback(true)
-                if (isPickingDarkHue) {
-                    manager.setCustomDarkFrostedHue(col)
-                    manager.setTheme("Dark")
-                } else {
-                    manager.updateAccent(col)
-                }
-                showCircularPicker = false
-            },
-            onDismiss = { showCircularPicker = false }
-        )
     }
 }
 
@@ -1998,6 +2096,232 @@ fun ManageHiddenAudioFullScreen(
                         }
                     }
                     Text("✓", color = Color(0xFFE91E63), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 📌 PHASE 2: SHUFFLE BLACKLIST MANAGER SCREEN (Folders + Individual Songs)
+// =========================================================================
+
+@UnstableApi
+@Composable
+fun ManageShuffleBlacklistFullScreen(
+    manager: MusicManager,
+    isDark: Boolean,
+    onBack: () -> Unit
+) {
+    val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
+    val accent = manager.accentColor
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+
+    val allFolders = remember(manager.allSongs.size) {
+        manager.allSongs.map { it.folderName }.distinct().sorted()
+    }
+    val blFolders = allFolders.filter { it in manager.shuffleBlacklistedFolders }
+    val activeFolders = allFolders.filter { it !in manager.shuffleBlacklistedFolders }
+
+    val filteredSongs = remember(query, manager.allSongs.size) {
+        val q = query.trim()
+        if (q.isEmpty()) manager.allSongs.toList()
+        else manager.allSongs.filter { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) }
+    }
+    val blSongs = filteredSongs.filter { it.id in manager.shuffleBlacklistedSongIds }
+    val activeSongs = filteredSongs.filter { it.id !in manager.shuffleBlacklistedSongIds }
+
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            GlassBackButton(
+                isDark = isDark,
+                onClick = {
+                    manager.triggerHapticFeedback(false)
+                    onBack()
+                }
+            )
+            Spacer(modifier = Modifier.width(14.dp))
+            Column {
+                Text("Shuffle Blacklist", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Excluded items stay in library but skip during Shuffle", color = Color(0xFF64748B), fontSize = 11.5.sp)
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(cardBg)
+                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(0 to "Folders (${blFolders.size})", 1 to "Songs (${manager.shuffleBlacklistedSongIds.size})").forEach { (idx, label) ->
+                val isSel = selectedTab == idx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSel) accent else Color.Transparent)
+                        .clickable {
+                            manager.triggerHapticFeedback(false)
+                            selectedTab = idx
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(label, color = if (isSel) Color.White else textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (selectedTab == 1) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search songs...", color = Color(0xFF94A3B8)) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = textColor,
+                    unfocusedTextColor = textColor,
+                    focusedContainerColor = cardBg,
+                    unfocusedContainerColor = cardBg,
+                    focusedBorderColor = accent,
+                    unfocusedBorderColor = manager.getCurrentBorderColor(),
+                    cursorColor = accent
+                ),
+                singleLine = true
+            )
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 100.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (selectedTab == 0) {
+                if (blFolders.isNotEmpty()) {
+                    item {
+                        Text("Skipped in Shuffle (${blFolders.size}) — Tap to Include", color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    items(blFolders, key = { "bl_f_$it" }) { folder ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isDark) Color(0x1AE53935) else Color.White)
+                                .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(16.dp))
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleShuffleBlacklistFolder(folder)
+                                }
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                GlassmorphicFolderIcon(folderColor = manager.getFolderColor(folder), modifier = Modifier.size(38.dp))
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(folder, color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    Text("Excluded from Shuffle", color = Color(0xFFE57373), fontSize = 11.5.sp)
+                                }
+                            }
+                            Text("🚫", fontSize = 18.sp)
+                        }
+                    }
+                }
+
+                item {
+                    Text("Included in Shuffle (${activeFolders.size}) — Tap to Skip", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                }
+                items(activeFolders, key = { "ok_f_$it" }) { folder ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                            .clickable {
+                                manager.triggerHapticFeedback(false)
+                                manager.toggleShuffleBlacklistFolder(folder)
+                            }
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            GlassmorphicFolderIcon(folderColor = manager.getFolderColor(folder), modifier = Modifier.size(38.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(folder, color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Text("✓", color = accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else {
+                if (blSongs.isNotEmpty()) {
+                    item {
+                        Text("Skipped in Shuffle (${blSongs.size}) — Tap to Include", color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    items(blSongs, key = { "bl_s_${it.id}" }) { song ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isDark) Color(0x1AE53935) else Color.White)
+                                .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(16.dp))
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleShuffleBlacklistSong(song.id)
+                                }
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(song.title, color = textColor, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${song.folderName} • Excluded from Shuffle", color = Color(0xFFE57373), fontSize = 11.5.sp, maxLines = 1)
+                            }
+                            Text("🚫", fontSize = 18.sp)
+                        }
+                    }
+                }
+
+                item {
+                    Text("Included in Shuffle (${activeSongs.size}) — Tap to Skip", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                }
+                items(activeSongs, key = { "ok_s_${it.id}" }) { song ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                            .clickable {
+                                manager.triggerHapticFeedback(false)
+                                manager.toggleShuffleBlacklistSong(song.id)
+                            }
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(song.title, color = textColor, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${formatFileSize(song.size)} • ${if (song.artist.isNotBlank()) song.artist else "Unknown"}", color = Color(0xFF64748B), fontSize = 11.5.sp, maxLines = 1)
+                        }
+                        Text("✓", color = accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

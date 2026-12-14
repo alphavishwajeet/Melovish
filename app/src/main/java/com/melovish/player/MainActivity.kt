@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.Display
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -67,7 +66,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -76,7 +74,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -86,8 +83,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -144,7 +139,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1704,6 +1698,7 @@ fun MelovishRootApp(manager: MusicManager) {
                         manager = manager,
                         song = s,
                         isDark = isDark,
+                        isShuffleBlacklisted = s.id in manager.shuffleBlacklistedSongIds,
                         onDismiss = { activeSongForMenu = null },
                         onPlayNext = {
                             manager.playNextInQueue(s)
@@ -1747,6 +1742,11 @@ fun MelovishRootApp(manager: MusicManager) {
                             manager.setAsRingtone(s)
                             activeSongForMenu = null
                         },
+                        onToggleShuffleBlacklist = {
+                            manager.triggerHapticFeedback(false)
+                            manager.toggleShuffleBlacklistSong(s.id)
+                            activeSongForMenu = null
+                        },
                         onDelete = {
                             manager.deleteSongFromDevice(s)
                             activeSongForMenu = null
@@ -1778,7 +1778,7 @@ fun MelovishRootApp(manager: MusicManager) {
 }
 
 // =========================================================================
-// 📌 HOME SCREEN (Zero-Allocation Memoized Lists + Multi-Select Support)
+// 📌 HOME SCREEN (Zero-Allocation Memoized Lists + Multi-Select + Fast Scroller)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1800,7 +1800,6 @@ fun HomeScreen(
     onSongLongClick: (Song) -> Unit = {},
     onToggleSongSelection: (Song) -> Unit = {}
 ) {
-    val context = LocalContext.current
     val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
@@ -2032,7 +2031,8 @@ fun HomeScreen(
                                     Pair("Oldest First", SongSortOrder.OLDEST),
                                     Pair("By Artist", SongSortOrder.ARTIST),
                                     Pair("By File Size", SongSortOrder.FILE_SIZE),
-                                    Pair("By Duration", SongSortOrder.DURATION)
+                                    Pair("By Duration", SongSortOrder.DURATION),
+                                    Pair("Most Played", SongSortOrder.MOST_PLAYED)
                                 ).forEach { (label, order) ->
                                     GlassDropdownMenuItem(
                                         text = label,
@@ -2268,6 +2268,31 @@ fun HomeScreen(
             }
         }
 
+        if (!showSkeleton && sortedSongs.size >= 25) {
+            val fastScrollRowCount = when (manager.homeViewMode) {
+                GridViewMode.LIST -> sortedSongs.size
+                GridViewMode.GRID_2, GridViewMode.HERO_GRID -> chunkedGrid2.size
+                GridViewMode.GRID_3 -> chunkedGrid3.size
+                GridViewMode.GRID_4 -> chunkedGrid4.size
+            }
+            MelovishFastScroller(
+                listState = listState,
+                itemCount = fastScrollRowCount,
+                headerItemCount = 3,
+                minItemsToShow = 1,
+                manager = manager,
+                labelForIndex = { rowIdx ->
+                    val song = when (manager.homeViewMode) {
+                        GridViewMode.LIST -> sortedSongs[rowIdx]
+                        GridViewMode.GRID_2, GridViewMode.HERO_GRID -> chunkedGrid2[rowIdx].first()
+                        GridViewMode.GRID_3 -> chunkedGrid3[rowIdx].first()
+                        GridViewMode.GRID_4 -> chunkedGrid4[rowIdx].first()
+                    }
+                    songFastScrollLabel(song, manager.currentSortOrder)
+                }
+            )
+        }
+
         if (manager.currentSong == null && !showSkeleton && sortedSongs.isNotEmpty() && !isSelectionMode) {
             Box(
                 modifier = Modifier
@@ -2307,7 +2332,7 @@ fun HomeScreen(
 }
 
 // =========================================================================
-// 📌 LIBRARY SCREEN (With Persistent Scroll Position across List & Grids)
+// 📌 LIBRARY SCREEN (With Persistent Scroll Position + Option 1 Fast Scroller)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2611,8 +2636,35 @@ fun LibraryScreen(
                 }
             }
         }
+
+        if (sortedFolders.isNotEmpty()) {
+            if (manager.libraryFoldersViewMode == GridViewMode.LIST) {
+                MelovishFastScroller(
+                    listState = listState,
+                    itemCount = sortedFolders.size,
+                    manager = manager,
+                    topPadding = 56.dp,
+                    labelForIndex = { idx ->
+                        val fName = sortedFolders[idx]
+                        folderFastScrollLabel(fName, folderMap[fName] ?: emptyList(), manager.currentFolderSortOrder)
+                    }
+                )
+            } else {
+                MelovishFastScroller(
+                    gridState = gridState,
+                    itemCount = sortedFolders.size,
+                    manager = manager,
+                    topPadding = 56.dp,
+                    labelForIndex = { idx ->
+                        val fName = sortedFolders[idx]
+                        folderFastScrollLabel(fName, folderMap[fName] ?: emptyList(), manager.currentFolderSortOrder)
+                    }
+                )
+            }
+        }
     }
 }
+// --- END OF PART 1 (Append Part 2 directly below this line) ---
 // =========================================================================
 // 📌 PLAYLIST DETAIL SCREEN
 // =========================================================================
@@ -2657,6 +2709,9 @@ fun PlaylistDetailScreen(
             SongSortOrder.NEWEST -> rawSongsInPlaylist.sortedByDescending { it.id }
             SongSortOrder.OLDEST -> rawSongsInPlaylist.sortedBy { it.id }
             SongSortOrder.ARTIST -> rawSongsInPlaylist.sortedBy { it.artist.lowercase(Locale.getDefault()) }
+            SongSortOrder.MOST_PLAYED -> rawSongsInPlaylist.sortedWith(
+                compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
+            )
         }.toImmutableList()
     }
 
@@ -2681,7 +2736,6 @@ fun PlaylistDetailScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    // 1. [+] Add Songs Button (Shifted to Far Left)
                     Box(
                         modifier = Modifier
                             .size(36.dp)
@@ -2696,7 +2750,6 @@ fun PlaylistDetailScreen(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    // 2. View Options Button (Grid Mode Switcher)
                     Box(
                         modifier = Modifier
                             .size(36.dp)
@@ -2714,7 +2767,6 @@ fun PlaylistDetailScreen(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    // 3. Sort Options Button (Dropdown Menu)
                     Box {
                         Box(
                             modifier = Modifier
@@ -2738,7 +2790,8 @@ fun PlaylistDetailScreen(
                                 Pair("Z to A", SongSortOrder.Z_TO_A),
                                 Pair("Duration", SongSortOrder.DURATION),
                                 Pair("File Size", SongSortOrder.FILE_SIZE),
-                                Pair("Newest First", SongSortOrder.NEWEST)
+                                Pair("Newest First", SongSortOrder.NEWEST),
+                                Pair("Most Played", SongSortOrder.MOST_PLAYED)
                             ).forEach { (label, order) ->
                                 GlassDropdownMenuItem(
                                     text = label,
@@ -2755,7 +2808,6 @@ fun PlaylistDetailScreen(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    // 4. Shuffle Button (Far Right)
                     Box(
                         modifier = Modifier
                             .size(36.dp)
@@ -2928,6 +2980,30 @@ fun PlaylistDetailScreen(
                 }
             }
         }
+
+        if (sortedSongs.isNotEmpty()) {
+            if (manager.playlistInnerViewMode == GridViewMode.LIST) {
+                MelovishFastScroller(
+                    listState = listState,
+                    itemCount = sortedSongs.size,
+                    manager = manager,
+                    topPadding = 64.dp,
+                    labelForIndex = { idx ->
+                        songFastScrollLabel(sortedSongs[idx], manager.playlistInnerSortOrder)
+                    }
+                )
+            } else {
+                MelovishFastScroller(
+                    gridState = gridState,
+                    itemCount = sortedSongs.size,
+                    manager = manager,
+                    topPadding = 64.dp,
+                    labelForIndex = { idx ->
+                        songFastScrollLabel(sortedSongs[idx], manager.playlistInnerSortOrder)
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -2969,6 +3045,9 @@ fun FolderSongsScreen(
             SongSortOrder.NEWEST -> rawSongs.sortedByDescending { it.id }
             SongSortOrder.OLDEST -> rawSongs.sortedBy { it.id }
             SongSortOrder.ARTIST -> rawSongs.sortedBy { it.artist.lowercase(Locale.getDefault()) }
+            SongSortOrder.MOST_PLAYED -> rawSongs.sortedWith(
+                compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
+            )
         }.toImmutableList()
     }
 
@@ -3033,7 +3112,8 @@ fun FolderSongsScreen(
                                 Pair("Z to A", SongSortOrder.Z_TO_A),
                                 Pair("Duration", SongSortOrder.DURATION),
                                 Pair("File Size", SongSortOrder.FILE_SIZE),
-                                Pair("Newest First", SongSortOrder.NEWEST)
+                                Pair("Newest First", SongSortOrder.NEWEST),
+                                Pair("Most Played", SongSortOrder.MOST_PLAYED)
                             ).forEach { (label, order) ->
                                 GlassDropdownMenuItem(
                                     text = label,
@@ -3224,6 +3304,30 @@ fun FolderSongsScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (sortedSongs.isNotEmpty()) {
+            if (manager.folderInnerViewMode == GridViewMode.LIST) {
+                MelovishFastScroller(
+                    listState = listState,
+                    itemCount = sortedSongs.size,
+                    manager = manager,
+                    topPadding = 64.dp,
+                    labelForIndex = { idx ->
+                        songFastScrollLabel(sortedSongs[idx], manager.folderInnerSortOrder)
+                    }
+                )
+            } else {
+                MelovishFastScroller(
+                    gridState = gridState,
+                    itemCount = sortedSongs.size,
+                    manager = manager,
+                    topPadding = 64.dp,
+                    labelForIndex = { idx ->
+                        songFastScrollLabel(sortedSongs[idx], manager.folderInnerSortOrder)
+                    }
+                )
             }
         }
     }
@@ -4176,6 +4280,7 @@ fun FolderColorDialog(
 ) {
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
+    val isFolderBlacklisted = folderName in manager.shuffleBlacklistedFolders
     val presetColors = remember {
         listOf(
             Color(0xFFF59E0B), Color(0xFF00B4D8), Color(0xFF10B981), Color(0xFF39FF14), Color(0xFFFF2A85),
@@ -4208,7 +4313,7 @@ fun FolderColorDialog(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = "Folder Color: $folderName",
+                    text = "Folder: $folderName",
                     color = textColor,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -4277,7 +4382,30 @@ fun FolderColorDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Phase 2: Quick Shuffle Blacklist Toggle for Folder
+                Button(
+                    onClick = {
+                        manager.triggerHapticFeedback(false)
+                        manager.toggleShuffleBlacklistFolder(folderName)
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isFolderBlacklisted) Color(0x2210B981) else Color(0x22EF4444)
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                ) {
+                    Text(
+                        text = if (isFolderBlacklisted) "✅ Include Folder in Shuffle" else "🚫 Exclude Folder from Shuffle",
+                        color = if (isFolderBlacklisted) Color(0xFF10B981) else Color(0xFFEF4444),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
                 Button(
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
@@ -4885,7 +5013,7 @@ fun SearchScreen(
 }
 
 // =========================================================================
-// 📌 PLAYLIST ADD SEARCH DIALOG (Matches Exact Reference Height, Icons & Sorting)
+// 📌 PLAYLIST ADD SEARCH DIALOG
 // =========================================================================
 
 @Composable
@@ -5289,6 +5417,7 @@ fun SongItemActionModal(
     manager: MusicManager,
     song: Song,
     isDark: Boolean,
+    isShuffleBlacklisted: Boolean = false,
     onDismiss: () -> Unit,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit = {},
@@ -5299,6 +5428,7 @@ fun SongItemActionModal(
     onTagEditor: () -> Unit,
     onDetails: () -> Unit,
     onSetRingtone: () -> Unit,
+    onToggleShuffleBlacklist: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     val textColor = manager.getCurrentTextColor()
@@ -5326,7 +5456,10 @@ fun SongItemActionModal(
                 .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
                     text = "${song.title} - ${if (song.artist.isNotBlank()) song.artist else "Unknown"}",
                     fontSize = 17.sp,
@@ -5346,6 +5479,11 @@ fun SongItemActionModal(
                 ModalActionRow("🏷", "Tag editor", textColor) { onTagEditor() }
                 ModalActionRow("ℹ️", "Details", textColor) { onDetails() }
                 ModalActionRow("🔔", "Set as ringtone", textColor) { onSetRingtone() }
+                ModalActionRow(
+                    if (isShuffleBlacklisted) "✅" else "🚫",
+                    if (isShuffleBlacklisted) "Include in shuffle" else "Exclude from shuffle",
+                    textColor
+                ) { onToggleShuffleBlacklist() }
                 ModalActionRow("🗑", "Delete from device", Color(0xFFEF4444)) { onDelete() }
 
                 Spacer(modifier = Modifier.height(10.dp))
