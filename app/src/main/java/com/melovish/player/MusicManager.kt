@@ -2609,6 +2609,9 @@ class MusicManager(val context: Context) {
         currentSectionName = section
         saveLastQueueState(section, effectiveQueue)
         saveSongPosition(song.id, initialPositionMs)
+        if (isWaveformSeekbarEnabled) {
+            WaveformCacheEngine.prefetchQueue(context, effectiveQueue, targetIndex)
+        }
 
         if (isSameQueue && targetIndex in 0 until player.mediaItemCount) {
             player.seekTo(targetIndex, initialPositionMs)
@@ -2821,6 +2824,12 @@ class MusicManager(val context: Context) {
             duration = playbackQueue.first().duration
             player.seekTo(0, 0L)
         }
+        if (isWaveformSeekbarEnabled) {
+            val activeIdx = playbackQueue.indexOfFirst { it.id == currentSong?.id }
+            if (activeIdx != -1) {
+                WaveformCacheEngine.prefetchQueue(context, playbackQueue.toList(), activeIdx)
+            }
+        }
         updateNotification()
     }
 
@@ -2839,6 +2848,12 @@ class MusicManager(val context: Context) {
                 duration = playbackQueue[prevIdx].duration
             }
             player.seekToPreviousMediaItem()
+        }
+        if (isWaveformSeekbarEnabled) {
+            val activeIdx = playbackQueue.indexOfFirst { it.id == currentSong?.id }
+            if (activeIdx != -1) {
+                WaveformCacheEngine.prefetchQueue(context, playbackQueue.toList(), activeIdx)
+            }
         }
         updateNotification()
     }
