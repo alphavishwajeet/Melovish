@@ -887,7 +887,7 @@ object AudioEffectsManager {
         proEqProcessor.enabled = isProEqModeActive && masterEqEnabled
     }
 
-    fun setProEqSubMode(newMode: ProEqMode) {
+    fun updateProEqSubMode(newMode: ProEqMode) {
         proEqSubMode = newMode
         proEqProcessor.mode = newMode
         prefs?.edit()?.putString("pro_eq_submode", newMode.name)?.apply()

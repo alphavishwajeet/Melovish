@@ -2713,7 +2713,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                             )
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
-                                                AudioEffectsManager.setProEqSubMode(sub)
+                                                AudioEffectsManager.updateProEqSubMode(sub)
                                             }
                                             .padding(vertical = 9.dp),
                                         contentAlignment = Alignment.Center
