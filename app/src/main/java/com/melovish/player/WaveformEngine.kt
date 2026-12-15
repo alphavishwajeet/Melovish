@@ -263,30 +263,44 @@ fun MelovishPlayerScrubber(
     val displayPos = if (isDragging) (dragFraction * maxDuration).toLong() else currentPositionMs
     val inactiveTrackColor = if (isDark) Color(0x5594A3B8) else Color(0x6664748B)
 
-    // Apple-style 3D Rounded-Rectangular Liquid Glass Playhead morphs smoothly on touch
+    // 3D Liquid Glass Playhead:
+    // - Classic Line Bar: Horizontal capsule (24x11 dp rest -> 30x15 dp drag)
+    // - Waveform Bar: Vertical capsule (9x28 dp rest -> 13x36 dp drag)
+    val targetPlayheadW = if (isWaveformEnabled) {
+        if (isDragging) 13.dp else 9.dp
+    } else {
+        if (isDragging) 30.dp else 24.dp
+    }
+    val targetPlayheadH = if (isWaveformEnabled) {
+        if (isDragging) 36.dp else 28.dp
+    } else {
+        if (isDragging) 15.dp else 11.dp
+    }
+
     val playheadWidth by animateDpAsState(
-        targetValue = if (isDragging) 14.dp else 9.dp,
+        targetValue = targetPlayheadW,
         animationSpec = spring(stiffness = 600f, dampingRatio = 0.78f),
         label = "glassPlayheadW"
     )
     val playheadHeight by animateDpAsState(
-        targetValue = if (isDragging) 30.dp else 22.dp,
+        targetValue = targetPlayheadH,
         animationSpec = spring(stiffness = 600f, dampingRatio = 0.78f),
         label = "glassPlayheadH"
     )
 
     val scrubberHeight = if (isWaveformEnabled) 44.dp else 34.dp
+    val trackPadDp = if (isWaveformEnabled) 8.dp else 14.dp
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(scrubberHeight)
-                .pointerInput(maxDuration) {
+                .pointerInput(maxDuration, isWaveformEnabled) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         isDragging = true
-                        val padPx = 8.dp.toPx()
+                        val padPx = trackPadDp.toPx()
                         val trackStart = padPx
                         val trackEnd = size.width - padPx
                         val trackWidth = (trackEnd - trackStart).coerceAtLeast(1f)
@@ -315,7 +329,7 @@ fun MelovishPlayerScrubber(
                     .height(scrubberHeight)
             ) {
                 val centerY = size.height / 2f
-                val padPx = 8.dp.toPx()
+                val padPx = trackPadDp.toPx()
                 val trackStart = padPx
                 val trackEnd = size.width - padPx
                 val trackWidth = (trackEnd - trackStart).coerceAtLeast(1f)
@@ -336,7 +350,7 @@ fun MelovishPlayerScrubber(
                     )
                 }
 
-                // 2. Waveform Bars OR Classic Bar
+                // 2. Waveform Bars OR Classic Line Bar
                 if (isWaveformEnabled) {
                     val bars = waveformBars
                     val count = bars?.size ?: WaveformCacheEngine.BAR_COUNT
@@ -401,12 +415,13 @@ fun MelovishPlayerScrubber(
                     drawCircle(color = accentColor, radius = 3.2.dp.toPx(), center = Offset(bx, 3.5.dp.toPx()))
                 }
 
-                // 4. Apple-Style 3D Rounded-Rectangular Liquid Glass Playhead
+                // 4. 3D Liquid Glass Playhead (Horizontal in Line mode, Vertical in Waveform mode)
                 val pw = playheadWidth.toPx()
                 val ph = playheadHeight.toPx()
                 val pxLeft = thumbX - (pw / 2f)
                 val pyTop = centerY - (ph / 2f)
-                val corner = CornerRadius(pw / 2f, pw / 2f)
+                val pillRadius = minOf(pw, ph) / 2f
+                val corner = CornerRadius(pillRadius, pillRadius)
 
                 // Soft ambient shadow underneath glass pill
                 drawRoundRect(
@@ -441,14 +456,24 @@ fun MelovishPlayerScrubber(
                     cornerRadius = corner
                 )
 
-                // Inner specular highlight streak on top-left edge
-                drawLine(
-                    color = Color.White.copy(alpha = 0.72f),
-                    start = Offset(pxLeft + pw * 0.32f, pyTop + 3.dp.toPx()),
-                    end = Offset(pxLeft + pw * 0.32f, pyTop + ph * 0.48f),
-                    strokeWidth = 1.4.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
+                // Inner specular highlight streak (vertical for waveform, horizontal for classic line)
+                if (isWaveformEnabled) {
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.72f),
+                        start = Offset(pxLeft + pw * 0.32f, pyTop + 3.5.dp.toPx()),
+                        end = Offset(pxLeft + pw * 0.32f, pyTop + ph * 0.48f),
+                        strokeWidth = 1.4.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                } else {
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.78f),
+                        start = Offset(pxLeft + pw * 0.22f, pyTop + ph * 0.28f),
+                        end = Offset(pxLeft + pw * 0.78f, pyTop + ph * 0.28f),
+                        strokeWidth = 1.4.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
 
                 // Crisp 3D glass rim border
                 drawRoundRect(
