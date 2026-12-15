@@ -1120,30 +1120,6 @@ fun FullPlayerSheet(
                 }
             }
     ) {
-        if (manager.isBlurredPlayerArtEnabled && albumArtBitmap != null) {
-            Image(
-                bitmap = albumArtBitmap!!.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(46.dp)
-                    .graphicsLayer { alpha = if (isDark) 0.34f else 0.24f }
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                animBgTop.copy(alpha = if (isDark) 0.62f else 0.72f),
-                                animBgBottom.copy(alpha = if (isDark) 0.80f else 0.84f)
-                            )
-                        )
-                    )
-            )
-        }
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1154,7 +1130,7 @@ fun FullPlayerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(statusBarTopPadding)
-                    .background(if (manager.isBlurredPlayerArtEnabled) Color.Transparent else animBgTop)
+                    .background(animBgTop)
             )
 
             HorizontalPager(

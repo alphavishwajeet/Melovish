@@ -1676,7 +1676,7 @@ fun ArtistsScreen(
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
                                             )
-                                        } else if (albumArtBitmap != null && artist.name != "Others") {
+                                        } else if (albumArtBitmap != null) {
                                             Image(
                                                 bitmap = albumArtBitmap!!.asImageBitmap(),
                                                 contentDescription = artist.name,

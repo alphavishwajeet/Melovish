@@ -181,35 +181,6 @@ fun SettingsScreen(
         )
     }
 
-    val durationPresets = remember { listOf(5, 15, 30, 60) }
-    val isMinDurationEnabled = manager.minDurationFilterSeconds > 0
-    var rememberedMinDuration by remember {
-        mutableIntStateOf(
-            manager.prefs.getInt("saved_min_duration_sec", 15).coerceIn(1, 180)
-        )
-    }
-    var isCustomDurationSelected by remember {
-        mutableStateOf(
-            manager.minDurationFilterSeconds > 0 && manager.minDurationFilterSeconds !in durationPresets
-        )
-    }
-    var customSliderSeconds by remember {
-        mutableIntStateOf(
-            (if (manager.minDurationFilterSeconds > 0) manager.minDurationFilterSeconds else rememberedMinDuration).coerceIn(1, 180)
-        )
-    }
-
-    LaunchedEffect(customSliderSeconds, isCustomDurationSelected, isMinDurationEnabled) {
-        if (isMinDurationEnabled && isCustomDurationSelected && customSliderSeconds != manager.minDurationFilterSeconds) {
-            delay(250L)
-            rememberedMinDuration = customSliderSeconds
-            manager.managerScope.launch(Dispatchers.IO) {
-                manager.prefs.edit().putInt("saved_min_duration_sec", customSliderSeconds).apply()
-            }
-            manager.setMinDurationFilter(customSliderSeconds)
-        }
-    }
-
     BackHandler(enabled = activeSubScreen != null) {
         activeSubScreen = null
     }
@@ -523,6 +494,23 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     SettingSwitchRow(
+                        icon = "🎨",
+                        title = "Colourful Player",
+                        subtitle = "Player background adapts to album art.",
+                        checked = manager.isColorfulPlayer,
+                        textColor = textColor,
+                        accentColor = accent
+                    ) {
+                        manager.triggerHapticFeedback(false)
+                        manager.isColorfulPlayer = it
+                        manager.managerScope.launch(Dispatchers.IO) {
+                            manager.prefs.edit().putBoolean("colorful_player", it).apply()
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    SettingSwitchRow(
                         icon = "〰️",
                         title = "Waveform Seekbar",
                         subtitle = "Real audio waveform with 3D liquid glass playhead.",
@@ -546,37 +534,6 @@ fun SettingsScreen(
                     ) {
                         manager.triggerHapticFeedback(false)
                         manager.toggleReactiveGlow(it)
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    SettingSwitchRow(
-                        icon = "🎨",
-                        title = "Colourful Player",
-                        subtitle = "Player background adapts to album art.",
-                        checked = manager.isColorfulPlayer,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.isColorfulPlayer = it
-                        manager.managerScope.launch(Dispatchers.IO) {
-                            manager.prefs.edit().putBoolean("colorful_player", it).apply()
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    SettingSwitchRow(
-                        icon = "🌫️",
-                        title = "Blurred Album Art Backdrop",
-                        subtitle = "Soft blurred cover art behind the full player.",
-                        checked = manager.isBlurredPlayerArtEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.toggleBlurredPlayerArt(it)
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -1008,8 +965,8 @@ fun SettingsScreen(
                     isDark = isDark
                 )
             }
-            // --- END OF PART 1 (Append Part 2 directly below this line) ---
-                        // 6. Frosted Glass Styling Section
+
+            // 6. Frosted Glass Styling Section
             item(key = "frosted_glass_section", contentType = "frosted_glass_card") {
                 Column(
                     modifier = Modifier
@@ -1226,8 +1183,11 @@ fun SettingsScreen(
                 }
             }
 
-            // 8. Content Manager Section (Includes Shuffle Blacklist, Artist Rules & Bulk Renamer Studio)
+            // 8. Content Manager Section
             item(key = "content_manager_section", contentType = "content_manager_card") {
+                val actionButtonModifier = Modifier.width(92.dp).height(40.dp)
+                val actionButtonPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1240,164 +1200,12 @@ fun SettingsScreen(
                     Text("Manage what music appears in your library and how it is organized.", color = Color(0xFF64748B), fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Minimum Track Duration", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = if (isMinDurationEnabled) {
-                                        "Hiding tracks shorter than ${if (isCustomDurationSelected) customSliderSeconds else manager.minDurationFilterSeconds}s."
-                                    } else {
-                                        "Hide short voice notes, notifications, and clips."
-                                    },
-                                    color = Color(0xFF64748B),
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Switch(
-                                checked = isMinDurationEnabled,
-                                onCheckedChange = { enabled ->
-                                    manager.triggerHapticFeedback(false)
-                                    if (enabled) {
-                                        val target = rememberedMinDuration.coerceIn(1, 180)
-                                        isCustomDurationSelected = target !in durationPresets
-                                        customSliderSeconds = target
-                                        manager.setMinDurationFilter(target)
-                                    } else {
-                                        if (manager.minDurationFilterSeconds > 0) {
-                                            rememberedMinDuration = manager.minDurationFilterSeconds
-                                            manager.managerScope.launch(Dispatchers.IO) {
-                                                manager.prefs.edit().putInt("saved_min_duration_sec", rememberedMinDuration).apply()
-                                            }
-                                        }
-                                        manager.setMinDurationFilter(0)
-                                    }
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = accent
-                                )
-                            )
-                        }
-
-                        AnimatedVisibility(
-                            visible = isMinDurationEnabled,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    durationPresets.forEach { secs ->
-                                        val isSel = !isCustomDurationSelected && manager.minDurationFilterSeconds == secs
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(38.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (isSel) accent.copy(alpha = 0.16f) else cardBg)
-                                                .border(
-                                                    width = if (isSel) 1.5.dp else 1.2.dp,
-                                                    brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                                                    shape = RoundedCornerShape(10.dp)
-                                                )
-                                                .clickable {
-                                                    manager.triggerHapticFeedback(false)
-                                                    isCustomDurationSelected = false
-                                                    rememberedMinDuration = secs
-                                                    customSliderSeconds = secs
-                                                    manager.managerScope.launch(Dispatchers.IO) {
-                                                        manager.prefs.edit().putInt("saved_min_duration_sec", secs).apply()
-                                                    }
-                                                    manager.setMinDurationFilter(secs)
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = "${secs}s",
-                                                color = if (isSel) accent else textColor,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1.35f)
-                                            .height(38.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (isCustomDurationSelected) accent.copy(alpha = 0.16f) else cardBg)
-                                            .border(
-                                                width = if (isCustomDurationSelected) 1.5.dp else 1.2.dp,
-                                                brush = if (isCustomDurationSelected) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                                                shape = RoundedCornerShape(10.dp)
-                                            )
-                                            .clickable {
-                                                manager.triggerHapticFeedback(false)
-                                                isCustomDurationSelected = true
-                                                customSliderSeconds = manager.minDurationFilterSeconds.coerceIn(1, 180)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "Custom",
-                                            color = if (isCustomDurationSelected) accent else textColor,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = if (isCustomDurationSelected) FontWeight.Bold else FontWeight.Medium,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-
-                                AnimatedVisibility(
-                                    visible = isCustomDurationSelected,
-                                    enter = expandVertically() + fadeIn(),
-                                    exit = shrinkVertically() + fadeOut()
-                                ) {
-                                    Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp, start = 4.dp, end = 4.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text("Custom Duration", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                            Text("${customSliderSeconds}s", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        MelovishPillSlider(
-                                            value = customSliderSeconds.toFloat(),
-                                            valueRange = 1f..180f,
-                                            onValueChange = { rawVal ->
-                                                val rounded = rawVal.roundToInt().coerceIn(1, 180)
-                                                if (rounded != customSliderSeconds) {
-                                                    if (rounded % 5 == 0) manager.triggerHapticFeedback(false)
-                                                    customSliderSeconds = rounded
-                                                }
-                                            },
-                                            accent = accent,
-                                            isDark = isDark,
-                                            dotCount = 12
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text("Hide Folders", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             Text("Exclude specific folders from library.", color = Color(0xFF64748B), fontSize = 12.sp)
                         }
@@ -1406,6 +1214,8 @@ fun SettingsScreen(
                                 manager.triggerHapticFeedback(false)
                                 activeSubScreen = "hide_folders"
                             },
+                            modifier = actionButtonModifier,
+                            contentPadding = actionButtonPadding,
                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                             border = BorderStroke(1.2.dp, glassBorderBrush),
                             shape = RoundedCornerShape(10.dp)
@@ -1421,7 +1231,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text("Hide Audio", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             Text("Hide specific audio files from library.", color = Color(0xFF64748B), fontSize = 12.sp)
                         }
@@ -1430,6 +1240,8 @@ fun SettingsScreen(
                                 manager.triggerHapticFeedback(false)
                                 activeSubScreen = "hide_audio"
                             },
+                            modifier = actionButtonModifier,
+                            contentPadding = actionButtonPadding,
                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                             border = BorderStroke(1.2.dp, glassBorderBrush),
                             shape = RoundedCornerShape(10.dp)
@@ -1440,7 +1252,6 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Phase 2: Shuffle Blacklist
                     val blFoldersCount = manager.shuffleBlacklistedFolders.size
                     val blSongsCount = manager.shuffleBlacklistedSongIds.size
                     Row(
@@ -1448,7 +1259,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text("Shuffle Blacklist", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             Text(
                                 text = if (blFoldersCount == 0 && blSongsCount == 0) {
@@ -1465,6 +1276,8 @@ fun SettingsScreen(
                                 manager.triggerHapticFeedback(false)
                                 activeSubScreen = "shuffle_blacklist"
                             },
+                            modifier = actionButtonModifier,
+                            contentPadding = actionButtonPadding,
                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                             border = BorderStroke(1.2.dp, glassBorderBrush),
                             shape = RoundedCornerShape(10.dp)
@@ -1475,13 +1288,12 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Phase 4: Artist Grouping Rules
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text("Artist Grouping Rules", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             Text(
                                 text = "Min ${ArtistDataManager.minSongsForArtist} track(s) • ${ArtistDataManager.splitDelimiters.size} delimiters",
@@ -1494,6 +1306,8 @@ fun SettingsScreen(
                                 manager.triggerHapticFeedback(false)
                                 activeSubScreen = "artist_rules"
                             },
+                            modifier = actionButtonModifier,
+                            contentPadding = actionButtonPadding,
                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                             border = BorderStroke(1.2.dp, glassBorderBrush),
                             shape = RoundedCornerShape(10.dp)
@@ -1504,21 +1318,22 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Phase 4: Bulk Renamer Studio
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text("Bulk Song Renamer", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Auto-clean junk tags, format titles & batch rename files.", color = Color(0xFF64748B), fontSize = 12.sp)
+                            Text("Auto clean, format titles and batch rename", color = Color(0xFF64748B), fontSize = 12.sp)
                         }
                         Button(
                             onClick = {
                                 manager.triggerHapticFeedback(false)
                                 activeSubScreen = "bulk_renamer"
                             },
+                            modifier = actionButtonModifier,
+                            contentPadding = actionButtonPadding,
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                             shape = RoundedCornerShape(10.dp)
                         ) {
@@ -1962,6 +1777,36 @@ fun ManageHiddenAudioFullScreen(
     val accent = manager.accentColor
     var query by remember { mutableStateOf("") }
 
+    // Minimum Track Duration filter controls (moved here from main Settings)
+    val durationPresets = remember { listOf(5, 15, 30, 60) }
+    val isMinDurationEnabled = manager.minDurationFilterSeconds > 0
+    var rememberedMinDuration by remember {
+        mutableIntStateOf(
+            manager.prefs.getInt("saved_min_duration_sec", 15).coerceIn(1, 180)
+        )
+    }
+    var isCustomDurationSelected by remember {
+        mutableStateOf(
+            manager.minDurationFilterSeconds > 0 && manager.minDurationFilterSeconds !in durationPresets
+        )
+    }
+    var customSliderSeconds by remember {
+        mutableIntStateOf(
+            (if (manager.minDurationFilterSeconds > 0) manager.minDurationFilterSeconds else rememberedMinDuration).coerceIn(1, 180)
+        )
+    }
+
+    LaunchedEffect(customSliderSeconds, isCustomDurationSelected, isMinDurationEnabled) {
+        if (isMinDurationEnabled && isCustomDurationSelected && customSliderSeconds != manager.minDurationFilterSeconds) {
+            delay(250L)
+            rememberedMinDuration = customSliderSeconds
+            manager.managerScope.launch(Dispatchers.IO) {
+                manager.prefs.edit().putInt("saved_min_duration_sec", customSliderSeconds).apply()
+            }
+            manager.setMinDurationFilter(customSliderSeconds)
+        }
+    }
+
     val rawSongs = manager.rawStorageSongs
     val hiddenSongs = rawSongs.filter { it.id in manager.hiddenAudioIds }
     val visibleSongs = rawSongs.filter { it.id !in manager.hiddenAudioIds }
@@ -2023,6 +1868,166 @@ fun ManageHiddenAudioFullScreen(
             contentPadding = PaddingValues(top = 8.dp, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Top Card: Minimum Track Duration Filter
+            item(key = "hide_audio_min_duration_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(cardBg)
+                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                        .padding(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Minimum Track Duration", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (isMinDurationEnabled) {
+                                    "Hiding tracks shorter than ${if (isCustomDurationSelected) customSliderSeconds else manager.minDurationFilterSeconds}s."
+                                } else {
+                                    "Hide short voice notes, notifications, and clips."
+                                },
+                                color = Color(0xFF64748B),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = isMinDurationEnabled,
+                            onCheckedChange = { enabled ->
+                                manager.triggerHapticFeedback(false)
+                                if (enabled) {
+                                    val target = rememberedMinDuration.coerceIn(1, 180)
+                                    isCustomDurationSelected = target !in durationPresets
+                                    customSliderSeconds = target
+                                    manager.setMinDurationFilter(target)
+                                } else {
+                                    if (manager.minDurationFilterSeconds > 0) {
+                                        rememberedMinDuration = manager.minDurationFilterSeconds
+                                        manager.managerScope.launch(Dispatchers.IO) {
+                                            manager.prefs.edit().putInt("saved_min_duration_sec", rememberedMinDuration).apply()
+                                        }
+                                    }
+                                    manager.setMinDurationFilter(0)
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = accent
+                            )
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = isMinDurationEnabled,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                durationPresets.forEach { secs ->
+                                    val isSel = !isCustomDurationSelected && manager.minDurationFilterSeconds == secs
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(38.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isSel) accent.copy(alpha = 0.16f) else cardBg)
+                                            .border(
+                                                width = if (isSel) 1.5.dp else 1.2.dp,
+                                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                isCustomDurationSelected = false
+                                                rememberedMinDuration = secs
+                                                customSliderSeconds = secs
+                                                manager.managerScope.launch(Dispatchers.IO) {
+                                                    manager.prefs.edit().putInt("saved_min_duration_sec", secs).apply()
+                                                }
+                                                manager.setMinDurationFilter(secs)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "${secs}s",
+                                            color = if (isSel) accent else textColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1.35f)
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isCustomDurationSelected) accent.copy(alpha = 0.16f) else cardBg)
+                                        .border(
+                                            width = if (isCustomDurationSelected) 1.5.dp else 1.2.dp,
+                                            brush = if (isCustomDurationSelected) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            isCustomDurationSelected = true
+                                            customSliderSeconds = manager.minDurationFilterSeconds.coerceIn(1, 180)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Custom",
+                                        color = if (isCustomDurationSelected) accent else textColor,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isCustomDurationSelected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = isCustomDurationSelected,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp, start = 4.dp, end = 4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Custom Duration", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        Text("${customSliderSeconds}s", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    MelovishPillSlider(
+                                        value = customSliderSeconds.toFloat(),
+                                        valueRange = 1f..180f,
+                                        onValueChange = { rawVal ->
+                                            val rounded = rawVal.roundToInt().coerceIn(1, 180)
+                                            if (rounded != customSliderSeconds) {
+                                                if (rounded % 5 == 0) manager.triggerHapticFeedback(false)
+                                                customSliderSeconds = rounded
+                                            }
+                                        },
+                                        accent = accent,
+                                        isDark = isDark,
+                                        dotCount = 12
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (filteredHidden.isNotEmpty()) {
                 item {
                     Text(
@@ -2030,7 +2035,7 @@ fun ManageHiddenAudioFullScreen(
                         color = Color(0xFFE53935),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
                     )
                 }
 
@@ -2068,7 +2073,7 @@ fun ManageHiddenAudioFullScreen(
                     color = textColor,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
                 )
             }
 
@@ -2103,7 +2108,7 @@ fun ManageHiddenAudioFullScreen(
 }
 
 // =========================================================================
-// 📌 PHASE 2: SHUFFLE BLACKLIST MANAGER SCREEN (Folders + Individual Songs)
+// 📌 SHUFFLE BLACKLIST MANAGER SCREEN (Folders + Individual Songs)
 // =========================================================================
 
 @UnstableApi

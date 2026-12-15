@@ -49,7 +49,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 // =========================================================================
-// 📌 REAL AUDIO WAVEFORM EXTRACTOR & DISK CACHE (filesDir/waveforms/{id}.wf)
+// 📌 REAL AUDIO WAVEFORM EXTRACTOR & DISK CACHE (filesDir/waveforms_v2/{id}.wf)
 // =========================================================================
 
 object WaveformCacheEngine {
@@ -58,31 +58,50 @@ object WaveformCacheEngine {
 
     fun getCachedInstant(songId: Long): FloatArray? = memoryCache[songId]
 
-    suspend fun getOrExtractWaveform(context: Context, song: Song): FloatArray = withContext(Dispatchers.IO) {
-        memoryCache[song.id]?.let { return@withContext it }
+    fun buildPreviewBars(songId: Long): FloatArray = buildDeterministicFallback(songId)
 
-        val dir = File(context.filesDir, "waveforms").apply { if (!exists()) mkdirs() }
+    private fun hasValidDynamicRange(bars: FloatArray): Boolean {
+        if (bars.size != BAR_COUNT) return false
+        var minV = 1f
+        var maxV = 0f
+        for (v in bars) {
+            if (v < minV) minV = v
+            if (v > maxV) maxV = v
+        }
+        return (maxV - minV) >= 0.08f && maxV >= 0.25f
+    }
+
+    suspend fun getOrExtractWaveform(context: Context, song: Song): FloatArray = withContext(Dispatchers.IO) {
+        memoryCache[song.id]?.let {
+            if (hasValidDynamicRange(it)) return@withContext it
+        }
+
+        val dir = File(context.filesDir, "waveforms_v2").apply { if (!exists()) mkdirs() }
         val cacheFile = File(dir, "${song.id}.wf")
 
         if (cacheFile.exists() && cacheFile.length().toInt() == BAR_COUNT) {
             try {
                 val bytes = cacheFile.readBytes()
                 val amplitudes = FloatArray(BAR_COUNT) { i ->
-                    ((bytes[i].toInt() and 0xFF) / 100f).coerceIn(0.08f, 1.0f)
+                    ((bytes[i].toInt() and 0xFF) / 100f).coerceIn(0.12f, 1.0f)
                 }
-                memoryCache[song.id] = amplitudes
-                return@withContext amplitudes
+                if (hasValidDynamicRange(amplitudes)) {
+                    memoryCache[song.id] = amplitudes
+                    return@withContext amplitudes
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
             }
         }
 
-        val extracted = extractWaveformFromAudio(context, song) ?: buildDeterministicFallback(song.id)
+        val extracted = extractWaveformFromAudio(context, song)?.takeIf { hasValidDynamicRange(it) }
+            ?: buildDeterministicFallback(song.id)
+
         memoryCache[song.id] = extracted
 
         try {
             val outBytes = ByteArray(BAR_COUNT) { i ->
-                (extracted[i] * 100f).toInt().coerceIn(8, 100).toByte()
+                (extracted[i] * 100f).toInt().coerceIn(12, 100).toByte()
             }
             cacheFile.writeBytes(outBytes)
         } catch (e: Exception) {
@@ -138,7 +157,7 @@ object WaveformCacheEngine {
             val stepUs = durationUs / BAR_COUNT
             var validSamplesCount = 0
 
-            // Fast burst-sampling at 96 evenly-spaced timestamps across the track
+            // Reliable burst-sampling at 96 evenly-spaced timestamps across the track
             for (bucket in 0 until BAR_COUNT) {
                 val targetUs = (bucket * stepUs).coerceIn(0L, (durationUs - 10_000L).coerceAtLeast(0L))
                 extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
@@ -147,62 +166,85 @@ object WaveformCacheEngine {
                 var sumSq = 0.0
                 var sampleCount = 0
                 var attempts = 0
+                var inputDone = false
 
-                while (sampleCount < 512 && attempts < 8) {
-                    attempts++
-                    val inIdx = codec.dequeueInputBuffer(8_000L)
-                    if (inIdx >= 0) {
-                        val inBuf = codec.getInputBuffer(inIdx)
-                        if (inBuf != null) {
-                            val readSize = extractor.readSampleData(inBuf, 0)
-                            if (readSize < 0) {
-                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                break
-                            } else {
-                                codec.queueInputBuffer(inIdx, 0, readSize, extractor.sampleTime, 0)
-                                extractor.advance()
+                while (sampleCount < 512 && attempts < 24) {
+                    if (!inputDone) {
+                        val inIdx = codec.dequeueInputBuffer(15_000L)
+                        if (inIdx >= 0) {
+                            val inBuf = codec.getInputBuffer(inIdx)
+                            if (inBuf != null) {
+                                val readSize = extractor.readSampleData(inBuf, 0)
+                                if (readSize < 0) {
+                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    inputDone = true
+                                } else {
+                                    codec.queueInputBuffer(inIdx, 0, readSize, extractor.sampleTime, 0)
+                                    extractor.advance()
+                                }
                             }
                         }
                     }
 
-                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 8_000L)
-                    if (outIdx >= 0) {
-                        val outBuf = codec.getOutputBuffer(outIdx)
-                        if (outBuf != null && bufferInfo.size >= 2) {
-                            outBuf.position(bufferInfo.offset)
-                            outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                            val shortBuf = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                            val limit = shortBuf.remaining().coerceAtMost(1024)
-                            var idx = 0
-                            while (idx < limit) {
-                                val s = shortBuf.get(idx) / 32768.0
-                                sumSq += s * s
-                                sampleCount++
-                                idx += 2
-                            }
+                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 15_000L)
+                    when {
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            // Cold codec warm-up format change; do not burn an attempt
+                            continue
                         }
-                        codec.releaseOutputBuffer(outIdx, false)
-                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                        outIdx >= 0 -> {
+                            attempts++
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && bufferInfo.size >= 2) {
+                                outBuf.position(bufferInfo.offset)
+                                outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                                val shortBuf = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                                val limit = shortBuf.remaining().coerceAtMost(1024)
+                                var idx = 0
+                                while (idx < limit) {
+                                    val s = shortBuf.get(idx) / 32768.0
+                                    sumSq += s * s
+                                    sampleCount++
+                                    idx += 2
+                                }
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                        }
+                        else -> {
+                            attempts++
+                        }
                     }
                 }
 
                 if (sampleCount > 0) {
                     val rms = sqrt(sumSq / sampleCount).toFloat()
-                    rawPeaks[bucket] = rms
-                    validSamplesCount++
+                    if (rms > 0.0005f) {
+                        rawPeaks[bucket] = rms
+                        validSamplesCount++
+                    }
                 }
             }
 
-            if (validSamplesCount < BAR_COUNT / 4) return null
+            if (validSamplesCount < BAR_COUNT / 3) return null
 
-            // Smooth missing buckets and normalize dynamically to 0.12..1.0
-            val maxPeak = rawPeaks.maxOrNull()?.coerceAtLeast(0.02f) ?: 0.25f
-            val normalized = FloatArray(BAR_COUNT) { i ->
-                val v = if (rawPeaks[i] <= 0.001f && i > 0) rawPeaks[i - 1] else rawPeaks[i]
-                val boosted = sqrt((v / maxPeak).coerceIn(0f, 1f))
-                (0.12f + boosted * 0.88f).coerceIn(0.12f, 1.0f)
+            // Fill any empty buckets from neighbors
+            var lastValid = rawPeaks.firstOrNull { it > 0.0005f } ?: return null
+            for (i in 0 until BAR_COUNT) {
+                if (rawPeaks[i] <= 0.0005f) {
+                    rawPeaks[i] = lastValid
+                } else {
+                    lastValid = rawPeaks[i]
+                }
             }
-            return normalized
+
+            val maxPeak = rawPeaks.maxOrNull() ?: return null
+            if (maxPeak < 0.008f) return null
+
+            return FloatArray(BAR_COUNT) { i ->
+                val boosted = sqrt((rawPeaks[i] / maxPeak).coerceIn(0f, 1f))
+                (0.14f + boosted * 0.86f).coerceIn(0.14f, 1.0f)
+            }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             return null
@@ -247,13 +289,19 @@ fun MelovishPlayerScrubber(
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
+    val previewBars = remember(song.id) { WaveformCacheEngine.buildPreviewBars(song.id) }
     var waveformBars by remember(song.id) {
         mutableStateOf(WaveformCacheEngine.getCachedInstant(song.id))
     }
 
     LaunchedEffect(song.id, isWaveformEnabled) {
-        if (isWaveformEnabled && waveformBars == null) {
-            waveformBars = WaveformCacheEngine.getOrExtractWaveform(context, song)
+        if (isWaveformEnabled) {
+            val cached = WaveformCacheEngine.getCachedInstant(song.id)
+            if (cached != null) {
+                waveformBars = cached
+            } else {
+                waveformBars = WaveformCacheEngine.getOrExtractWaveform(context, song)
+            }
         }
     }
 
@@ -352,14 +400,14 @@ fun MelovishPlayerScrubber(
 
                 // 2. Waveform Bars OR Classic Line Bar
                 if (isWaveformEnabled) {
-                    val bars = waveformBars
-                    val count = bars?.size ?: WaveformCacheEngine.BAR_COUNT
+                    val bars = waveformBars ?: previewBars
+                    val count = bars.size
                     val slotWidth = trackWidth / count.toFloat()
                     val barWidth = (slotWidth * 0.56f).coerceIn(1.8.dp.toPx(), 3.2.dp.toPx())
                     val maxBarH = size.height - 10.dp.toPx()
 
                     for (i in 0 until count) {
-                        val amp = bars?.get(i) ?: 0.35f
+                        val amp = bars[i]
                         val barH = (amp * maxBarH).coerceAtLeast(4.dp.toPx())
                         val bx = trackStart + (i * slotWidth) + ((slotWidth - barWidth) / 2f)
                         val isPlayed = (bx + barWidth / 2f) <= thumbX
