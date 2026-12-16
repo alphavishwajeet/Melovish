@@ -101,6 +101,13 @@ enum class GridViewMode {
     LIST, GRID_2, GRID_3, GRID_4, HERO_GRID
 }
 
+enum class MusicPlayerLayout(val label: String) {
+    CLASSIC("Classic"),
+    FULL_BLEED("Full-Bleed"),
+    VINYL("Vinyl"),
+    MINIMAL("Minimal")
+}
+
 data class PendingTagWrite(
     val song: Song,
     val newTitle: String,
@@ -444,7 +451,18 @@ class MusicManager(val context: Context) {
     // Settings states
     var isHeadsetAutoResumeEnabled by mutableStateOf(prefs.getBoolean("headset_auto_resume", false))
     var minDurationFilterSeconds by mutableIntStateOf(prefs.getInt("min_duration_filter_sec", 0))
-    var isBlurredPlayerArtEnabled by mutableStateOf(prefs.getBoolean("blurred_player_art", false))
+    var isAnimatedBackgroundEnabled by mutableStateOf(prefs.getBoolean("animated_background_enabled", true))
+    var musicPlayerLayout by mutableStateOf(
+        try {
+            MusicPlayerLayout.valueOf(
+                prefs.getString("music_player_layout", MusicPlayerLayout.CLASSIC.name)
+                    ?: MusicPlayerLayout.CLASSIC.name
+            )
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            MusicPlayerLayout.CLASSIC
+        }
+    )
     var defaultStartupTab by mutableStateOf(prefs.getString("default_startup_tab", "home") ?: "home")
 
     // Phase 2: Waveform Seekbar, Reactive Glow, A-B Loop, Shake-to-Extend, Shuffle Blacklist
@@ -1208,10 +1226,17 @@ class MusicManager(val context: Context) {
         }
     }
 
-    fun toggleBlurredPlayerArt(enabled: Boolean) {
-        isBlurredPlayerArtEnabled = enabled
+    fun toggleAnimatedBackground(enabled: Boolean) {
+        isAnimatedBackgroundEnabled = enabled
         managerScope.launch(Dispatchers.IO) {
-            prefs.edit().putBoolean("blurred_player_art", enabled).apply()
+            prefs.edit().putBoolean("animated_background_enabled", enabled).apply()
+        }
+    }
+
+    fun setMusicPlayerLayout(layout: MusicPlayerLayout) {
+        musicPlayerLayout = layout
+        managerScope.launch(Dispatchers.IO) {
+            prefs.edit().putString("music_player_layout", layout.name).apply()
         }
     }
 
@@ -2177,8 +2202,8 @@ class MusicManager(val context: Context) {
             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (currentVolume * max).toInt(), 0)
         } catch (_: Exception) {}
     }
-    // --- END OF PART 1 (Append Part 2 directly below this line) ---
-        // Instant Startup Cache Engine - Preserves exact sort layout on boot
+
+    // Instant Startup Cache Engine - Preserves exact sort layout on boot
     private suspend fun loadInstantCacheAsync() = withContext(Dispatchers.IO) {
         try {
             val cachedJson = prefs.getString("cached_songs_catalog", null)
@@ -4056,7 +4081,8 @@ class MusicManager(val context: Context) {
             put("frosted_enabled", isFrostedGlassEnabled)
             put("frosted_opacity", frostedGlassOpacity.toDouble())
             put("colorful_player", isColorfulPlayer)
-            put("blurred_player_art", isBlurredPlayerArtEnabled)
+            put("animated_background_enabled", isAnimatedBackgroundEnabled)
+            put("music_player_layout", musicPlayerLayout.name)
             put("waveform_seekbar_enabled", isWaveformSeekbarEnabled)
             put("reactive_glow_enabled", isReactiveGlowEnabled)
             put("shake_to_extend_sleep", isShakeToExtendEnabled)
@@ -4175,7 +4201,12 @@ class MusicManager(val context: Context) {
                     isColorfulPlayer = s.getBoolean("colorful_player")
                     prefs.edit().putBoolean("colorful_player", isColorfulPlayer).apply()
                 }
-                if (s.has("blurred_player_art")) toggleBlurredPlayerArt(s.getBoolean("blurred_player_art"))
+                if (s.has("animated_background_enabled")) {
+                    toggleAnimatedBackground(s.getBoolean("animated_background_enabled"))
+                }
+                s.optString("music_player_layout").takeIf { it.isNotBlank() }?.let {
+                    try { setMusicPlayerLayout(MusicPlayerLayout.valueOf(it)) } catch (_: Exception) {}
+                }
                 if (s.has("waveform_seekbar_enabled")) toggleWaveformSeekbar(s.getBoolean("waveform_seekbar_enabled"))
                 if (s.has("reactive_glow_enabled")) toggleReactiveGlow(s.getBoolean("reactive_glow_enabled"))
                 if (s.has("shake_to_extend_sleep")) toggleShakeToExtend(s.getBoolean("shake_to_extend_sleep"))

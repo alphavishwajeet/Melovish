@@ -511,6 +511,62 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     SettingSwitchRow(
+                        icon = "🌌",
+                        title = "Animated Background",
+                        subtitle = "Fluid album-art aura motion behind the player.",
+                        checked = manager.isAnimatedBackgroundEnabled,
+                        textColor = textColor,
+                        accentColor = accent
+                    ) {
+                        manager.triggerHapticFeedback(false)
+                        manager.toggleAnimatedBackground(it)
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🖼️", fontSize = 20.sp)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text("Music Player Layouts", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Choose your full-screen player design", color = Color(0xFF64748B), fontSize = 12.sp)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(MusicPlayerLayout.values()) { layout ->
+                            val isSel = manager.musicPlayerLayout == layout
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isSel) accent else cardBg)
+                                    .border(
+                                        width = 1.2.dp,
+                                        brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        manager.setMusicPlayerLayout(layout)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = layout.label,
+                                    color = if (isSel) Color.White else textColor,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    SettingSwitchRow(
                         icon = "〰️",
                         title = "Waveform Seekbar",
                         subtitle = "Real audio waveform with 3D liquid glass playhead.",
@@ -1777,7 +1833,7 @@ fun ManageHiddenAudioFullScreen(
     val accent = manager.accentColor
     var query by remember { mutableStateOf("") }
 
-    // Minimum Track Duration filter controls (moved here from main Settings)
+    // Minimum Track Duration filter controls
     val durationPresets = remember { listOf(5, 15, 30, 60) }
     val isMinDurationEnabled = manager.minDurationFilterSeconds > 0
     var rememberedMinDuration by remember {
