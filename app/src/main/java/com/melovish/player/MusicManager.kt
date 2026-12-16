@@ -103,12 +103,12 @@ enum class GridViewMode {
 
 enum class MusicPlayerLayout(val label: String) {
     CLASSIC("Classic"),
+    GLASS("Glass"),
     EDGE("Edge"),
     VINYL("Vinyl"),
-    MINIMAL("Minimal"),
-    GLASS("Glass"),
+    RETRO("Retro"),
     FLOATING("Floating"),
-    RETRO("Retro")
+    MINIMAL("Minimal")
 }
 
 private fun parseMusicPlayerLayout(raw: String?): MusicPlayerLayout {

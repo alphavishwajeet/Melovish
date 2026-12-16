@@ -1490,11 +1490,16 @@ fun FullPlayerSheet(
                 val isCurrentActiveTrack = pageSong.id == manager.currentSong?.id
                 val isThisSongPlaying = manager.isPlaying && isCurrentActiveTrack
 
-                // Expressive Album Art Scale-on-Pause + Beat Pulse
+                // Expressive Album Art Scale-on-Pause + Beat Pulse (snappy pop on play, clear shrink on pause)
                 val playPauseArtScale by animateFloatAsState(
-                    targetValue = if (isThisSongPlaying) 1.0f else 0.93f,
-                    animationSpec = spring(stiffness = 380f, dampingRatio = 0.76f),
+                    targetValue = if (isThisSongPlaying) 1.0f else 0.84f,
+                    animationSpec = spring(stiffness = 340f, dampingRatio = 0.68f),
                     label = "artPlayPauseScale"
+                )
+                val edgePlayPauseScale by animateFloatAsState(
+                    targetValue = if (isThisSongPlaying) 1.0f else 0.92f,
+                    animationSpec = spring(stiffness = 340f, dampingRatio = 0.68f),
+                    label = "edgeArtPlayPauseScale"
                 )
                 val beatPulse = if (isCurrentActiveTrack && manager.isReactiveGlowEnabled) {
                     1f + (smoothGlowEnergy * 0.018f)
@@ -1502,6 +1507,7 @@ fun FullPlayerSheet(
                     1f
                 }
                 val combinedArtScale = playPauseArtScale * beatPulse
+                val edgeCombinedScale = edgePlayPauseScale * beatPulse
 
                 // Smooth rotation for Vinyl disc and Retro cassette reels (freezes cleanly at current angle on pause)
                 var discAngleDeg by remember(pageSong.id) { mutableFloatStateOf(0f) }
@@ -1571,7 +1577,7 @@ fun FullPlayerSheet(
 
                 Column(
                     modifier = if (activeLayout == MusicPlayerLayout.EDGE) {
-                        pageModifier.padding(bottom = 12.dp)
+                        pageModifier.padding(top = 4.dp, bottom = 12.dp)
                     } else {
                         pageModifier
                             .padding(horizontal = 24.dp)
@@ -1583,11 +1589,56 @@ fun FullPlayerSheet(
                     // =====================================================
                     when (activeLayout) {
                         MusicPlayerLayout.EDGE -> {
-                            // Crop-free Edge-to-Edge cover below status bar with seamless bottom 18% DstIn alpha melt
+                            // Top Header Bar placed ABOVE cover (exact Classic alignment, no black scrim)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp)
+                                    .padding(bottom = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CurvedBackArrowIcon(
+                                    tint = effectiveTextPrimary,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            onDismiss()
+                                        }
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(42.dp)
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                        .clickable { onDismiss() }
+                                )
+                                Text(
+                                    text = "•••",
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = effectiveTextPrimary,
+                                    modifier = Modifier.clickable { showMenuModal = true }
+                                )
+                            }
+
+                            val artAspectRatio = remember(pageBmp) {
+                                val bmp = pageBmp
+                                if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                                    (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.65f, 1.8f)
+                                } else {
+                                    1f
+                                }
+                            }
+
+                            // Edge-to-Edge crop-free cover anchored cleanly below the header with 18% bottom alpha melt
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .weight(1.16f)
+                                    .weight(1.15f)
+                                    .padding(top = 4.dp)
                                     .clipToBounds()
                                     .pointerInput(pageSong.id) {
                                         detectTapGestures(
@@ -1607,12 +1658,16 @@ fun FullPlayerSheet(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxSize()
-                                        .clipToBounds()
-                                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                        .fillMaxWidth()
+                                        .aspectRatio(artAspectRatio)
+                                        .graphicsLayer {
+                                            scaleX = edgeCombinedScale
+                                            scaleY = edgeCombinedScale
+                                            compositingStrategy = CompositingStrategy.Offscreen
+                                        }
                                         .drawWithContent {
                                             drawContent()
-                                            // Seamless alpha melt on ONLY the bottom 18% (top 82% stays 100% crisp)
+                                            // Seamless alpha melt on ONLY the bottom 18% of the album art itself (top 82% stays 100% crisp)
                                             drawRect(
                                                 brush = Brush.verticalGradient(
                                                     0.0f to Color.Black,
@@ -1643,57 +1698,8 @@ fun FullPlayerSheet(
                                             Text("🎵", fontSize = 110.sp)
                                         }
                                     }
-                                }
 
-                                // Subtle top readability scrim for floating controls
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(64.dp)
-                                        .align(Alignment.TopCenter)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    Color.Black.copy(alpha = 0.42f),
-                                                    Color.Transparent
-                                                )
-                                            )
-                                        )
-                                )
-
-                                DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 8.dp, start = 24.dp, end = 24.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    CurvedBackArrowIcon(
-                                        tint = Color.White,
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clickable {
-                                                manager.triggerHapticFeedback(false)
-                                                onDismiss()
-                                            }
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .width(42.dp)
-                                            .height(5.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(Color.White.copy(alpha = 0.55f))
-                                            .clickable { onDismiss() }
-                                    )
-                                    Text(
-                                        text = "•••",
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = Color.White,
-                                        modifier = Modifier.clickable { showMenuModal = true }
-                                    )
+                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
                                 }
                             }
                         }
@@ -3009,7 +3015,7 @@ fun FullPlayerSheet(
         if (showAddToPlaylistDialog) AddToPlaylistDialog(manager = manager, song = activeSong, onDismiss = { showAddToPlaylistDialog = false })
     }
 }
-// --- END OF PART 1 (Append Part 2 directly below this line) ---
+// --- END OF PART 1 (Keep Part 2 below this line unchanged) ---
 // Queue Sheet with 120Hz Floating Drag, Symmetrical 3-Zone Edge Auto-Scroll & Virtual Hover Swapping
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
