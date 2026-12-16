@@ -463,6 +463,7 @@ class MusicManager(val context: Context) {
             MusicPlayerLayout.CLASSIC
         }
     )
+        private set
     var defaultStartupTab by mutableStateOf(prefs.getString("default_startup_tab", "home") ?: "home")
 
     // Phase 2: Waveform Seekbar, Reactive Glow, A-B Loop, Shake-to-Extend, Shuffle Blacklist
