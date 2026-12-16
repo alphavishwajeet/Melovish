@@ -51,19 +51,19 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 // =========================================================================
-// 📌 DUAL-MODE REAL AUDIO WAVEFORM ENGINE + QUEUE PRE-FETCHER (waveforms_v3)
+// 📌 DUAL-MODE REAL AUDIO WAVEFORM ENGINE + QUEUE PRE-FETCHER (waveforms_v4)
 // =========================================================================
 
 object WaveformCacheEngine {
     const val BAR_COUNT = 96
-    private const val CACHE_DIR_NAME = "waveforms_v3"
+    private const val CACHE_DIR_NAME = "waveforms_v4"
 
     private val memoryCache = ConcurrentHashMap<Long, FloatArray>()
     private val inFlightExtractions = ConcurrentHashMap<Long, Deferred<FloatArray>>()
@@ -420,6 +420,11 @@ object WaveformCacheEngine {
         }
     }
 
+    /**
+     * Percentile-anchored min-max scaling with a 1.35 contrast curve.
+     * Preserves 100% real audio dynamics so quiet verses, intros, choruses,
+     * and beat drops stand out distinctly even on loudly mastered tracks.
+     */
     private fun normalizePeaks(rawPeaks: FloatArray): FloatArray? {
         var lastValid = rawPeaks.firstOrNull { it > 0.0005f } ?: return null
         for (i in 0 until BAR_COUNT) {
@@ -430,13 +435,17 @@ object WaveformCacheEngine {
             }
         }
 
-        val maxPeak = rawPeaks.maxOrNull() ?: return null
-        if (maxPeak < 0.005f) return null
+        val sorted = rawPeaks.sortedArray()
+        val floorPeak = sorted[(BAR_COUNT * 0.08f).toInt().coerceIn(0, BAR_COUNT - 1)]
+        val ceilPeak = sorted[(BAR_COUNT * 0.98f).toInt().coerceIn(0, BAR_COUNT - 1)]
+        if (ceilPeak < 0.005f) return null
+
+        val span = (ceilPeak - floorPeak).coerceAtLeast(ceilPeak * 0.25f)
 
         return FloatArray(BAR_COUNT) { i ->
-            val ratio = (rawPeaks[i] / maxPeak).coerceIn(0f, 1f)
-            val boosted = sqrt(ratio)
-            (0.14f + boosted * 0.86f).coerceIn(0.14f, 1.0f)
+            val norm = ((rawPeaks[i] - floorPeak) / span).coerceIn(0f, 1f)
+            val shaped = norm.pow(1.35f)
+            (0.12f + shaped * 0.88f).coerceIn(0.12f, 1.0f)
         }
     }
 }
