@@ -103,9 +103,22 @@ enum class GridViewMode {
 
 enum class MusicPlayerLayout(val label: String) {
     CLASSIC("Classic"),
-    FULL_BLEED("Full-Bleed"),
+    EDGE("Edge"),
     VINYL("Vinyl"),
-    MINIMAL("Minimal")
+    MINIMAL("Minimal"),
+    GLASS("Glass"),
+    FLOATING("Floating"),
+    RETRO("Retro")
+}
+
+private fun parseMusicPlayerLayout(raw: String?): MusicPlayerLayout {
+    if (raw.isNullOrBlank()) return MusicPlayerLayout.CLASSIC
+    if (raw == "FULL_BLEED") return MusicPlayerLayout.EDGE
+    return try {
+        MusicPlayerLayout.valueOf(raw)
+    } catch (_: Exception) {
+        MusicPlayerLayout.CLASSIC
+    }
 }
 
 data class PendingTagWrite(
@@ -452,14 +465,18 @@ class MusicManager(val context: Context) {
     var isHeadsetAutoResumeEnabled by mutableStateOf(prefs.getBoolean("headset_auto_resume", false))
     var minDurationFilterSeconds by mutableIntStateOf(prefs.getInt("min_duration_filter_sec", 0))
     var isAnimatedBackgroundEnabled by mutableStateOf(prefs.getBoolean("animated_background_enabled", true))
+    var isMusicPlayerLayoutsEnabled by mutableStateOf(prefs.getBoolean("music_player_layouts_enabled", true))
+        private set
+    private var rememberedCustomPlayerLayout: MusicPlayerLayout = parseMusicPlayerLayout(
+        prefs.getString(
+            "music_player_layout_custom_saved",
+            prefs.getString("music_player_layout", MusicPlayerLayout.CLASSIC.name)
+        )
+    )
     var musicPlayerLayout by mutableStateOf(
-        try {
-            MusicPlayerLayout.valueOf(
-                prefs.getString("music_player_layout", MusicPlayerLayout.CLASSIC.name)
-                    ?: MusicPlayerLayout.CLASSIC.name
-            )
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
+        if (prefs.getBoolean("music_player_layouts_enabled", true)) {
+            parseMusicPlayerLayout(prefs.getString("music_player_layout", MusicPlayerLayout.CLASSIC.name))
+        } else {
             MusicPlayerLayout.CLASSIC
         }
     )
@@ -1234,11 +1251,31 @@ class MusicManager(val context: Context) {
         }
     }
 
+    fun toggleMusicPlayerLayouts(enabled: Boolean) {
+        isMusicPlayerLayoutsEnabled = enabled
+        val targetLayout = if (enabled) rememberedCustomPlayerLayout else MusicPlayerLayout.CLASSIC
+        musicPlayerLayout = targetLayout
+        managerScope.launch(Dispatchers.IO) {
+            prefs.edit()
+                .putBoolean("music_player_layouts_enabled", enabled)
+                .putString("music_player_layout", targetLayout.name)
+                .apply()
+        }
+    }
+
     @JvmName("updateMusicPlayerLayout")
     fun setMusicPlayerLayout(layout: MusicPlayerLayout) {
+        rememberedCustomPlayerLayout = layout
+        if (!isMusicPlayerLayoutsEnabled) {
+            isMusicPlayerLayoutsEnabled = true
+        }
         musicPlayerLayout = layout
         managerScope.launch(Dispatchers.IO) {
-            prefs.edit().putString("music_player_layout", layout.name).apply()
+            prefs.edit()
+                .putBoolean("music_player_layouts_enabled", true)
+                .putString("music_player_layout", layout.name)
+                .putString("music_player_layout_custom_saved", layout.name)
+                .apply()
         }
     }
 
@@ -4084,7 +4121,8 @@ class MusicManager(val context: Context) {
             put("frosted_opacity", frostedGlassOpacity.toDouble())
             put("colorful_player", isColorfulPlayer)
             put("animated_background_enabled", isAnimatedBackgroundEnabled)
-            put("music_player_layout", musicPlayerLayout.name)
+            put("music_player_layouts_enabled", isMusicPlayerLayoutsEnabled)
+            put("music_player_layout", rememberedCustomPlayerLayout.name)
             put("waveform_seekbar_enabled", isWaveformSeekbarEnabled)
             put("reactive_glow_enabled", isReactiveGlowEnabled)
             put("shake_to_extend_sleep", isShakeToExtendEnabled)
@@ -4207,7 +4245,10 @@ class MusicManager(val context: Context) {
                     toggleAnimatedBackground(s.getBoolean("animated_background_enabled"))
                 }
                 s.optString("music_player_layout").takeIf { it.isNotBlank() }?.let {
-                    try { setMusicPlayerLayout(MusicPlayerLayout.valueOf(it)) } catch (_: Exception) {}
+                    setMusicPlayerLayout(parseMusicPlayerLayout(it))
+                }
+                if (s.has("music_player_layouts_enabled")) {
+                    toggleMusicPlayerLayouts(s.getBoolean("music_player_layouts_enabled"))
                 }
                 if (s.has("waveform_seekbar_enabled")) toggleWaveformSeekbar(s.getBoolean("waveform_seekbar_enabled"))
                 if (s.has("reactive_glow_enabled")) toggleReactiveGlow(s.getBoolean("reactive_glow_enabled"))

@@ -103,13 +103,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -1138,7 +1142,38 @@ private fun DoubleTapSeekOverlay(
     }
 }
 
-// Full Player Sheet with Music Player Layouts, Animated Background, Expressive Morphing & Waveform Scrubber
+// Spinning Cassette Tape Reel for Retro Layout
+@Composable
+private fun RetroCassetteReel(
+    angleDeg: Float,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier.graphicsLayer { rotationZ = angleDeg }
+    ) {
+        val r = size.minDimension / 2f
+        val c = center
+        drawCircle(color = Color(0xFF0F172A), radius = r, center = c)
+        drawCircle(color = Color.White.copy(alpha = 0.78f), radius = r * 0.88f, center = c, style = Stroke(width = 1.6.dp.toPx()))
+        drawCircle(color = accent.copy(alpha = 0.85f), radius = r * 0.36f, center = c)
+        for (i in 0 until 6) {
+            val rad = Math.toRadians((i * 60).toDouble())
+            val start = Offset(
+                c.x + (r * 0.38f * cos(rad)).toFloat(),
+                c.y + (r * 0.38f * sin(rad)).toFloat()
+            )
+            val end = Offset(
+                c.x + (r * 0.78f * cos(rad)).toFloat(),
+                c.y + (r * 0.78f * sin(rad)).toFloat()
+            )
+            drawLine(color = Color.White.copy(alpha = 0.88f), start = start, end = end, strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+        }
+        drawCircle(color = Color(0xFF0F172A), radius = r * 0.18f, center = c)
+    }
+}
+
+// Full Player Sheet with 7 Layouts (Classic, Edge, Vinyl, Minimal, Glass, Floating, Retro), Animated Background & Morphing
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -1347,6 +1382,10 @@ fun FullPlayerSheet(
     )
 
     val activeLayout = manager.musicPlayerLayout
+    val isGlassLayout = activeLayout == MusicPlayerLayout.GLASS
+    val effectiveTextPrimary = if (isGlassLayout) Color.White else animTextPrimary
+    val effectiveTextSecondary = if (isGlassLayout) Color.White.copy(alpha = 0.78f) else animTextSecondary
+    val effectiveMonoColor = if (isGlassLayout) Color.White else monoColor
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     Box(
@@ -1363,13 +1402,39 @@ fun FullPlayerSheet(
                 }
             }
     ) {
+        // Glass Layout: Full-Screen Blurred Album Art Backdrop
+        if (isGlassLayout && albumArtBitmap != null) {
+            Image(
+                bitmap = albumArtBitmap!!.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(26.dp)
+                    .graphicsLayer { alpha = 0.88f }
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.42f),
+                                Color.Black.copy(alpha = 0.56f),
+                                Color.Black.copy(alpha = 0.72f)
+                            )
+                        )
+                    )
+            )
+        }
+
         // Animated Mesh Background Aura Layer
         if (manager.isAnimatedBackgroundEnabled) {
             AnimatedMeshBackdrop(
                 isPlaying = manager.isPlaying,
-                orb1Color = animOrb1,
-                orb2Color = animOrb2,
-                orb3Color = animOrb3,
+                orb1Color = if (isGlassLayout) animOrb1.copy(alpha = 0.24f) else animOrb1,
+                orb2Color = if (isGlassLayout) animOrb2.copy(alpha = 0.20f) else animOrb2,
+                orb3Color = if (isGlassLayout) animOrb3.copy(alpha = 0.18f) else animOrb3,
                 modifier = Modifier.blur(animatedPlayerBlur)
             )
         }
@@ -1379,18 +1444,20 @@ fun FullPlayerSheet(
                 .fillMaxSize()
                 .blur(animatedPlayerBlur)
         ) {
-            if (activeLayout != MusicPlayerLayout.FULL_BLEED) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(statusBarTopPadding)
-                        .background(if (manager.isAnimatedBackgroundEnabled) Color.Transparent else animBgTop)
-                )
-            }
+            // Keep status bar clear for ALL layouts (including Edge) so cover art never bleeds under the clock/notch
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(statusBarTopPadding)
+                    .background(
+                        if (manager.isAnimatedBackgroundEnabled || isGlassLayout) Color.Transparent
+                        else animBgTop
+                    )
+            )
 
             HorizontalPager(
                 state = pagerState,
-                pageSpacing = if (activeLayout == MusicPlayerLayout.FULL_BLEED) 0.dp else 16.dp,
+                pageSpacing = if (activeLayout == MusicPlayerLayout.EDGE) 0.dp else 16.dp,
                 beyondViewportPageCount = 1,
                 flingBehavior = PagerDefaults.flingBehavior(
                     state = pagerState,
@@ -1436,16 +1503,17 @@ fun FullPlayerSheet(
                 }
                 val combinedArtScale = playPauseArtScale * beatPulse
 
-                // Vinyl turntable smooth rotation (freezes cleanly at current angle on pause)
-                var vinylAngleDeg by remember(pageSong.id) { mutableFloatStateOf(0f) }
+                // Smooth rotation for Vinyl disc and Retro cassette reels (freezes cleanly at current angle on pause)
+                var discAngleDeg by remember(pageSong.id) { mutableFloatStateOf(0f) }
                 LaunchedEffect(isThisSongPlaying, activeLayout) {
-                    if (isThisSongPlaying && activeLayout == MusicPlayerLayout.VINYL) {
+                    if (isThisSongPlaying && (activeLayout == MusicPlayerLayout.VINYL || activeLayout == MusicPlayerLayout.RETRO)) {
                         var lastNanos = 0L
+                        val degPerSec = if (activeLayout == MusicPlayerLayout.RETRO) 72f else 36f
                         while (true) {
                             withFrameNanos { frameNanos ->
                                 if (lastNanos != 0L) {
                                     val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                                    vinylAngleDeg = (vinylAngleDeg + dt * 36f) % 360f
+                                    discAngleDeg = (discAngleDeg + dt * degPerSec) % 360f
                                 }
                                 lastNanos = frameNanos
                             }
@@ -1502,7 +1570,7 @@ fun FullPlayerSheet(
                     }
 
                 Column(
-                    modifier = if (activeLayout == MusicPlayerLayout.FULL_BLEED) {
+                    modifier = if (activeLayout == MusicPlayerLayout.EDGE) {
                         pageModifier.padding(bottom = 12.dp)
                     } else {
                         pageModifier
@@ -1511,14 +1579,16 @@ fun FullPlayerSheet(
                     }
                 ) {
                     // =====================================================
-                    // TOP ARTWORK + HEADER SECTION (Switches by Layout)
+                    // TOP ARTWORK + HEADER SECTION (7 Distinct Layouts)
                     // =====================================================
                     when (activeLayout) {
-                        MusicPlayerLayout.FULL_BLEED -> {
+                        MusicPlayerLayout.EDGE -> {
+                            // Crop-free Edge-to-Edge cover below status bar with seamless bottom 18% DstIn alpha melt
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .weight(1.18f)
+                                    .weight(1.16f)
+                                    .clipToBounds()
                                     .pointerInput(pageSong.id) {
                                         detectTapGestures(
                                             onDoubleTap = { tapOffset ->
@@ -1532,60 +1602,60 @@ fun FullPlayerSheet(
                                                 }
                                             }
                                         )
-                                    }
+                                    },
+                                contentAlignment = Alignment.TopCenter
                             ) {
-                                if (pageBmp != null) {
-                                    Image(
-                                        bitmap = pageBmp!!.asImageBitmap(),
-                                        contentDescription = "Art",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                val s = if (isThisSongPlaying) 1.03f + (smoothGlowEnergy * 0.015f) else 1.0f
-                                                scaleX = s
-                                                scaleY = s
-                                            }
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(animSurface),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("🎵", fontSize = 110.sp)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clipToBounds()
+                                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                        .drawWithContent {
+                                            drawContent()
+                                            // Seamless alpha melt on ONLY the bottom 18% (top 82% stays 100% crisp)
+                                            drawRect(
+                                                brush = Brush.verticalGradient(
+                                                    0.0f to Color.Black,
+                                                    0.82f to Color.Black,
+                                                    0.90f to Color.Black.copy(alpha = 0.62f),
+                                                    0.96f to Color.Black.copy(alpha = 0.18f),
+                                                    1.0f to Color.Transparent
+                                                ),
+                                                blendMode = BlendMode.DstIn
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (pageBmp != null) {
+                                        Image(
+                                            bitmap = pageBmp!!.asImageBitmap(),
+                                            contentDescription = "Art",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(animSurface),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text("🎵", fontSize = 110.sp)
+                                        }
                                     }
                                 }
 
-                                // Top readability scrim behind status bar & header controls
+                                // Subtle top readability scrim for floating controls
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(statusBarTopPadding + 68.dp)
+                                        .height(64.dp)
                                         .align(Alignment.TopCenter)
                                         .background(
                                             Brush.verticalGradient(
                                                 listOf(
-                                                    Color.Black.copy(alpha = 0.52f),
+                                                    Color.Black.copy(alpha = 0.42f),
                                                     Color.Transparent
-                                                )
-                                            )
-                                        )
-                                )
-
-                                // Smooth bottom gradient fade into player background
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .fillMaxHeight(0.46f)
-                                        .align(Alignment.BottomCenter)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    Color.Transparent,
-                                                    animBgTop.copy(alpha = 0.72f),
-                                                    animBgTop
                                                 )
                                             )
                                         )
@@ -1593,11 +1663,10 @@ fun FullPlayerSheet(
 
                                 DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
 
-                                // Floating Top Bar over Full-Bleed cover
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(top = statusBarTopPadding + 6.dp, start = 24.dp, end = 24.dp),
+                                        .padding(top = 8.dp, start = 24.dp, end = 24.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1636,7 +1705,7 @@ fun FullPlayerSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 CurvedBackArrowIcon(
-                                    tint = animTextPrimary,
+                                    tint = effectiveTextPrimary,
                                     modifier = Modifier
                                         .size(24.dp)
                                         .clickable {
@@ -1649,14 +1718,14 @@ fun FullPlayerSheet(
                                         .width(42.dp)
                                         .height(5.dp)
                                         .clip(RoundedCornerShape(3.dp))
-                                        .background(animTextSecondary.copy(alpha = 0.4f))
+                                        .background(effectiveTextSecondary.copy(alpha = 0.4f))
                                         .clickable { onDismiss() }
                                 )
                                 Text(
                                     text = "•••",
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = animTextPrimary,
+                                    color = effectiveTextPrimary,
                                     modifier = Modifier.clickable { showMenuModal = true }
                                 )
                             }
@@ -1724,16 +1793,14 @@ fun FullPlayerSheet(
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    // Rotating Vinyl Disc + Center Album Art Label
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .graphicsLayer { rotationZ = vinylAngleDeg },
+                                            .graphicsLayer { rotationZ = discAngleDeg },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Canvas(modifier = Modifier.fillMaxSize()) {
                                             val r = size.minDimension / 2f
-                                            // Concentric vinyl grooves
                                             for (step in 1..6) {
                                                 val gr = r * (0.68f + step * 0.045f)
                                                 drawCircle(
@@ -1742,7 +1809,6 @@ fun FullPlayerSheet(
                                                     style = Stroke(width = 1.dp.toPx())
                                                 )
                                             }
-                                            // Subtle vinyl light sheen
                                             drawCircle(
                                                 brush = Brush.sweepGradient(
                                                     listOf(
@@ -1777,7 +1843,6 @@ fun FullPlayerSheet(
                                             }
                                         }
 
-                                        // Center Vinyl Spindle Ring & Hole
                                         Box(
                                             modifier = Modifier
                                                 .size(28.dp)
@@ -1807,7 +1872,7 @@ fun FullPlayerSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 CurvedBackArrowIcon(
-                                    tint = animTextPrimary,
+                                    tint = effectiveTextPrimary,
                                     modifier = Modifier
                                         .size(24.dp)
                                         .clickable {
@@ -1820,19 +1885,18 @@ fun FullPlayerSheet(
                                         .width(42.dp)
                                         .height(5.dp)
                                         .clip(RoundedCornerShape(3.dp))
-                                        .background(animTextSecondary.copy(alpha = 0.4f))
+                                        .background(effectiveTextSecondary.copy(alpha = 0.4f))
                                         .clickable { onDismiss() }
                                 )
                                 Text(
                                     text = "•••",
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = animTextPrimary,
+                                    color = effectiveTextPrimary,
                                     modifier = Modifier.clickable { showMenuModal = true }
                                 )
                             }
 
-                            // Compact Floating Artwork
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1912,15 +1976,14 @@ fun FullPlayerSheet(
                             }
                         }
 
-                        else -> {
-                            // MusicPlayerLayout.CLASSIC
+                        MusicPlayerLayout.GLASS -> {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 CurvedBackArrowIcon(
-                                    tint = animTextPrimary,
+                                    tint = Color.White,
                                     modifier = Modifier
                                         .size(24.dp)
                                         .clickable {
@@ -1933,14 +1996,374 @@ fun FullPlayerSheet(
                                         .width(42.dp)
                                         .height(5.dp)
                                         .clip(RoundedCornerShape(3.dp))
-                                        .background(animTextSecondary.copy(alpha = 0.4f))
+                                        .background(Color.White.copy(alpha = 0.50f))
                                         .clickable { onDismiss() }
                                 )
                                 Text(
                                     text = "•••",
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = animTextPrimary,
+                                    color = Color.White,
+                                    modifier = Modifier.clickable { showMenuModal = true }
+                                )
+                            }
+
+                            // Crisp Framed Cover floating over the Full-Screen Blurred Glass Backdrop
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1.08f)
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight(0.92f)
+                                        .aspectRatio(1f)
+                                        .graphicsLayer {
+                                            scaleX = combinedArtScale
+                                            scaleY = combinedArtScale
+                                        }
+                                        .shadow(24.dp, RoundedCornerShape(28.dp), spotColor = Color.Black)
+                                        .clip(RoundedCornerShape(28.dp))
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .border(
+                                            1.6.dp,
+                                            Brush.linearGradient(
+                                                listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.15f))
+                                            ),
+                                            RoundedCornerShape(28.dp)
+                                        )
+                                        .pointerInput(pageSong.id) {
+                                            detectTapGestures(
+                                                onDoubleTap = { tapOffset ->
+                                                    manager.triggerHapticFeedback(true)
+                                                    if (tapOffset.x < size.width / 2f) {
+                                                        showSeekLeftAnim = true
+                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
+                                                    } else {
+                                                        showSeekRightAnim = true
+                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
+                                                    }
+                                                }
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (pageBmp != null) {
+                                        Image(
+                                            bitmap = pageBmp!!.asImageBitmap(),
+                                            contentDescription = "Glass Art",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text("🎵", fontSize = 96.sp)
+                                    }
+                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                }
+                            }
+                        }
+
+                        MusicPlayerLayout.FLOATING -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CurvedBackArrowIcon(
+                                    tint = effectiveTextPrimary,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            onDismiss()
+                                        }
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(manager.getCurrentSurfaceColor())
+                                        .border(1.dp, manager.getGlassBorderBrush(), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "${pageSong.audioFormat} • ${pageSong.bitDepth}-bit",
+                                        color = userAccent,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                                Text(
+                                    text = "•••",
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = effectiveTextPrimary,
+                                    modifier = Modifier.clickable { showMenuModal = true }
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1.12f)
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isCurrentActiveTrack && manager.isReactiveGlowEnabled && smoothGlowEnergy > 0.02f) {
+                                    Canvas(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.92f)
+                                            .fillMaxHeight(0.92f)
+                                            .graphicsLayer {
+                                                val s = 1.04f + (smoothGlowEnergy * 0.14f)
+                                                scaleX = s
+                                                scaleY = s
+                                            }
+                                    ) {
+                                        val r = size.minDimension * 0.54f
+                                        drawCircle(
+                                            brush = Brush.radialGradient(
+                                                colors = listOf(
+                                                    glowTint.copy(alpha = (0.36f * smoothGlowEnergy).coerceIn(0f, 0.45f)),
+                                                    Color.Transparent
+                                                ),
+                                                center = center,
+                                                radius = r
+                                            ),
+                                            radius = r,
+                                            center = center
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight(0.94f)
+                                        .aspectRatio(0.92f)
+                                        .graphicsLayer {
+                                            scaleX = combinedArtScale
+                                            scaleY = combinedArtScale
+                                        }
+                                        .shadow(if (isThisSongPlaying) 28.dp else 12.dp, RoundedCornerShape(30.dp), spotColor = userAccent)
+                                        .clip(RoundedCornerShape(30.dp))
+                                        .background(animSurface)
+                                        .border(
+                                            2.dp,
+                                            Brush.linearGradient(
+                                                listOf(Color.White.copy(alpha = 0.65f), userAccent.copy(alpha = 0.35f), Color.White.copy(alpha = 0.15f))
+                                            ),
+                                            RoundedCornerShape(30.dp)
+                                        )
+                                        .pointerInput(pageSong.id) {
+                                            detectTapGestures(
+                                                onDoubleTap = { tapOffset ->
+                                                    manager.triggerHapticFeedback(true)
+                                                    if (tapOffset.x < size.width / 2f) {
+                                                        showSeekLeftAnim = true
+                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
+                                                    } else {
+                                                        showSeekRightAnim = true
+                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
+                                                    }
+                                                }
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (pageBmp != null) {
+                                        Image(
+                                            bitmap = pageBmp!!.asImageBitmap(),
+                                            contentDescription = "Floating Art",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text("🎵", fontSize = 100.sp)
+                                    }
+                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                }
+                            }
+                        }
+
+                        MusicPlayerLayout.RETRO -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CurvedBackArrowIcon(
+                                    tint = effectiveTextPrimary,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            onDismiss()
+                                        }
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(42.dp)
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                        .clickable { onDismiss() }
+                                )
+                                Text(
+                                    text = "•••",
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = effectiveTextPrimary,
+                                    modifier = Modifier.clickable { showMenuModal = true }
+                                )
+                            }
+
+                            // Modernised Translucent Retro Cassette Deck with Dual Spinning Reels
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1.10f)
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1.42f)
+                                        .graphicsLayer {
+                                            scaleX = combinedArtScale
+                                            scaleY = combinedArtScale
+                                        }
+                                        .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .background(if (isDark) Color(0xCC181B26) else Color(0xDD1E293B))
+                                        .border(
+                                            1.8.dp,
+                                            Brush.linearGradient(
+                                                listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.12f))
+                                            ),
+                                            RoundedCornerShape(24.dp)
+                                        )
+                                        .pointerInput(pageSong.id) {
+                                            detectTapGestures(
+                                                onDoubleTap = { tapOffset ->
+                                                    manager.triggerHapticFeedback(true)
+                                                    if (tapOffset.x < size.width / 2f) {
+                                                        showSeekLeftAnim = true
+                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
+                                                    } else {
+                                                        showSeekRightAnim = true
+                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        .padding(14.dp)
+                                ) {
+                                    // Cassette Album Art Label Window
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(Color(0xFF0F172A)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (pageBmp != null) {
+                                            Image(
+                                                bitmap = pageBmp!!.asImageBitmap(),
+                                                contentDescription = "Cassette Label",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .graphicsLayer { alpha = 0.72f }
+                                            )
+                                        }
+
+                                        // Top Cassette Side Strip
+                                        Row(
+                                            modifier = Modifier
+                                                .align(Alignment.TopCenter)
+                                                .fillMaxWidth()
+                                                .background(Color.Black.copy(alpha = 0.55f))
+                                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("SIDE A • HI-FI", color = Color.White.copy(alpha = 0.85f), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+                                            Text(pageSong.audioFormat, color = userAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+                                        }
+
+                                        // Center Dual-Reel Tape Bridge
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.84f)
+                                                .height(66.dp)
+                                                .clip(RoundedCornerShape(33.dp))
+                                                .background(Color.Black.copy(alpha = 0.68f))
+                                                .border(1.2.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(33.dp))
+                                                .padding(horizontal = 14.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            RetroCassetteReel(angleDeg = discAngleDeg, accent = userAccent, modifier = Modifier.size(48.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(14.dp)
+                                                    .padding(horizontal = 10.dp)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(Color.White.copy(alpha = 0.14f))
+                                                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
+                                            )
+                                            RetroCassetteReel(angleDeg = discAngleDeg, accent = userAccent, modifier = Modifier.size(48.dp))
+                                        }
+
+                                        // Bottom Cassette Trapezoid Deck Accent
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .fillMaxWidth(0.56f)
+                                                .height(14.dp)
+                                                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                                .background(Color.Black.copy(alpha = 0.65f))
+                                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                        )
+                                    }
+
+                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                }
+                            }
+                        }
+
+                        else -> {
+                            // MusicPlayerLayout.CLASSIC
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CurvedBackArrowIcon(
+                                    tint = effectiveTextPrimary,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            onDismiss()
+                                        }
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(42.dp)
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                        .clickable { onDismiss() }
+                                )
+                                Text(
+                                    text = "•••",
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = effectiveTextPrimary,
                                     modifier = Modifier.clickable { showMenuModal = true }
                                 )
                             }
@@ -2028,16 +2451,34 @@ fun FullPlayerSheet(
                     // =====================================================
                     // LOWER CONTROLS SECTION (Title, Scrubber, Transport, Dock)
                     // =====================================================
-                    Column(
-                        modifier = Modifier
+                    val lowerContainerModifier = when (activeLayout) {
+                        MusicPlayerLayout.EDGE -> Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .padding(horizontal = if (activeLayout == MusicPlayerLayout.FULL_BLEED) 28.dp else 4.dp),
+                            .padding(horizontal = 28.dp)
+                        MusicPlayerLayout.GLASS -> Modifier
+                            .fillMaxWidth()
+                            .weight(1.06f)
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(Color.White.copy(alpha = 0.13f))
+                            .border(
+                                1.2.dp,
+                                Brush.linearGradient(listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.10f))),
+                                RoundedCornerShape(28.dp)
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                        else -> Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
+                    }
+
+                    Column(
+                        modifier = lowerContainerModifier,
                         verticalArrangement = Arrangement.SpaceEvenly,
                         horizontalAlignment = if (activeLayout == MusicPlayerLayout.MINIMAL) Alignment.Start else Alignment.CenterHorizontally
                     ) {
                         if (activeLayout == MusicPlayerLayout.MINIMAL) {
-                            // Editorial Left-Aligned Typography for Minimal Layout
                             Column(
                                 horizontalAlignment = Alignment.Start,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)
@@ -2054,7 +2495,7 @@ fun FullPlayerSheet(
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
                                     text = pageSong.title,
-                                    color = animTextPrimary,
+                                    color = effectiveTextPrimary,
                                     fontSize = 24.sp,
                                     fontWeight = FontWeight.Black,
                                     maxLines = 2,
@@ -2069,7 +2510,7 @@ fun FullPlayerSheet(
                                 ) {
                                     Text(
                                         text = "${if (pageSong.artist.isNotBlank()) pageSong.artist else "Unknown Artist"} • ${formatFileSize(pageSong.size)}",
-                                        color = animTextSecondary,
+                                        color = effectiveTextSecondary,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -2100,11 +2541,10 @@ fun FullPlayerSheet(
                                 }
                             }
                         } else {
-                            // Centered Typography for Classic, Full-Bleed, and Vinyl Layouts
                             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                                 Text(
                                     text = pageSong.title,
-                                    color = animTextPrimary,
+                                    color = effectiveTextPrimary,
                                     fontSize = 22.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1,
@@ -2119,7 +2559,7 @@ fun FullPlayerSheet(
                                 ) {
                                     Text(
                                         text = "${formatFileSize(pageSong.size)} • ${if (pageSong.artist.isNotBlank()) pageSong.artist else "Unknown Artist"}",
-                                        color = animTextSecondary,
+                                        color = effectiveTextSecondary,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
@@ -2160,8 +2600,8 @@ fun FullPlayerSheet(
                             currentPositionMs = displayedPos,
                             durationMs = displayedDuration,
                             accentColor = userAccent,
-                            textColor = animTextSecondary,
-                            isDark = isDark,
+                            textColor = effectiveTextSecondary,
+                            isDark = isDark || isGlassLayout,
                             isWaveformEnabled = manager.isWaveformSeekbarEnabled,
                             loopStartMs = if (isCurrentActiveTrack) manager.abLoopStartMs else null,
                             loopEndMs = if (isCurrentActiveTrack) manager.abLoopEndMs else null,
@@ -2192,7 +2632,7 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(if (manager.abLoopStartMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
-                                        .border(1.dp, if (manager.abLoopStartMs != null) userAccent else animTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                        .border(1.dp, if (manager.abLoopStartMs != null) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
                                         .clickable {
                                             manager.triggerHapticFeedback(false)
                                             manager.setAbLoopPointA()
@@ -2201,7 +2641,7 @@ fun FullPlayerSheet(
                                 ) {
                                     Text(
                                         text = manager.abLoopStartMs?.let { "A ${formatTime(it)}" } ?: "Set A",
-                                        color = if (manager.abLoopStartMs != null) userAccent else animTextPrimary,
+                                        color = if (manager.abLoopStartMs != null) userAccent else effectiveTextPrimary,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -2211,7 +2651,7 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(if (manager.abLoopEndMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
-                                        .border(1.dp, if (manager.abLoopEndMs != null) userAccent else animTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                        .border(1.dp, if (manager.abLoopEndMs != null) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
                                         .clickable {
                                             manager.triggerHapticFeedback(false)
                                             manager.setAbLoopPointB()
@@ -2220,7 +2660,7 @@ fun FullPlayerSheet(
                                 ) {
                                     Text(
                                         text = manager.abLoopEndMs?.let { "B ${formatTime(it)}" } ?: "Set B",
-                                        color = if (manager.abLoopEndMs != null) userAccent else animTextPrimary,
+                                        color = if (manager.abLoopEndMs != null) userAccent else effectiveTextPrimary,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -2230,7 +2670,7 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(if (manager.isAbLoopActive) userAccent else Color.Transparent)
-                                        .border(1.dp, if (manager.isAbLoopActive) userAccent else animTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                        .border(1.dp, if (manager.isAbLoopActive) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
                                         .clickable {
                                             manager.triggerHapticFeedback(false)
                                             manager.toggleAbLoopActive()
@@ -2239,7 +2679,7 @@ fun FullPlayerSheet(
                                 ) {
                                     Text(
                                         text = if (manager.isAbLoopActive) "Loop ON" else "Loop OFF",
-                                        color = if (manager.isAbLoopActive) Color.White else animTextPrimary,
+                                        color = if (manager.isAbLoopActive) Color.White else effectiveTextPrimary,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -2269,7 +2709,7 @@ fun FullPlayerSheet(
                         ) {
                             RepeatControlIcon(
                                 repeatMode = manager.repeatModeState,
-                                tint = monoColor,
+                                tint = effectiveMonoColor,
                                 modifier = Modifier
                                     .bounceClick {
                                         manager.triggerHapticFeedback(false)
@@ -2279,7 +2719,7 @@ fun FullPlayerSheet(
                             )
 
                             PreviousControlIcon(
-                                tint = monoColor,
+                                tint = effectiveMonoColor,
                                 modifier = Modifier
                                     .bounceClick {
                                         manager.triggerHapticFeedback(false)
@@ -2289,6 +2729,9 @@ fun FullPlayerSheet(
                             )
 
                             val morphedShape = RoundedCornerShape(playPauseCornerRadius)
+                            val playBtnBg = if (isDark || isGlassLayout) Color.White else Color(0xFF0F172A)
+                            val iconTint = if (isDark || isGlassLayout) Color(0xFF0F172A) else Color.White
+
                             Box(
                                 modifier = Modifier
                                     .size(68.dp)
@@ -2308,10 +2751,9 @@ fun FullPlayerSheet(
                                     }
                                     .shadow(8.dp, morphedShape)
                                     .clip(morphedShape)
-                                    .background(if (isDark) Color.White else Color(0xFF0F172A)),
+                                    .background(playBtnBg),
                                 contentAlignment = Alignment.Center
                             ) {
-                                val iconTint = if (isDark) Color(0xFF0F172A) else Color.White
                                 if (isThisSongPlaying) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                         Box(modifier = Modifier.size(7.5.dp, 28.dp).clip(RoundedCornerShape(4.dp)).background(iconTint))
@@ -2335,7 +2777,7 @@ fun FullPlayerSheet(
                             }
 
                             NextControlIcon(
-                                tint = monoColor,
+                                tint = effectiveMonoColor,
                                 modifier = Modifier
                                     .bounceClick {
                                         manager.triggerHapticFeedback(false)
@@ -2346,7 +2788,7 @@ fun FullPlayerSheet(
 
                             ShuffleControlIcon(
                                 isShuffleOn = manager.isShuffleOn,
-                                tint = monoColor,
+                                tint = effectiveMonoColor,
                                 modifier = Modifier
                                     .bounceClick {
                                         manager.triggerHapticFeedback(false)
@@ -2360,14 +2802,14 @@ fun FullPlayerSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(26.dp))
-                                .background(manager.getCurrentSurfaceColor())
+                                .background(if (isGlassLayout) Color.White.copy(alpha = 0.14f) else manager.getCurrentSurfaceColor())
                                 .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(26.dp))
                                 .padding(vertical = 12.dp, horizontal = 24.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             EqualizerSlidersIcon(
-                                tint = animTextPrimary,
+                                tint = effectiveTextPrimary,
                                 modifier = Modifier.clickable {
                                     manager.triggerHapticFeedback(false)
                                     showEqualizerSheet = true
@@ -2375,7 +2817,7 @@ fun FullPlayerSheet(
                             )
 
                             val isTimerActive = manager.sleepTimerRemainingSeconds > 0
-                            val timerTint = if (isTimerActive) userAccent else animTextPrimary
+                            val timerTint = if (isTimerActive) userAccent else effectiveTextPrimary
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2405,7 +2847,7 @@ fun FullPlayerSheet(
 
                             HeartIconVector(
                                 isFavorite = isTrackFavorite,
-                                defaultTint = animTextPrimary,
+                                defaultTint = effectiveTextPrimary,
                                 modifier = Modifier.clickable {
                                     manager.triggerHapticFeedback(true)
                                     val currentTrackInList = manager.allSongs.find { it.id == pageSong.id } ?: pageSong
@@ -2413,12 +2855,12 @@ fun FullPlayerSheet(
                                 }
                             )
 
-                            Text("≡♪", fontSize = 24.sp, fontWeight = FontWeight.Black, color = animTextPrimary, modifier = Modifier.clickable {
+                            Text("≡♪", fontSize = 24.sp, fontWeight = FontWeight.Black, color = effectiveTextPrimary, modifier = Modifier.clickable {
                                 manager.triggerHapticFeedback(false)
                                 showQueueSheet = true
                             })
 
-                            Text("•••", fontSize = 24.sp, fontWeight = FontWeight.Black, color = animTextPrimary, modifier = Modifier.clickable {
+                            Text("•••", fontSize = 24.sp, fontWeight = FontWeight.Black, color = effectiveTextPrimary, modifier = Modifier.clickable {
                                 manager.triggerHapticFeedback(false)
                                 showMenuModal = true
                             })
@@ -3374,7 +3816,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                     val midY = h / 2f
                                     val gridColor = if (isDark) Color(0x28FFFFFF) else Color(0x22000000)
 
-                                    // 0 dB center & +/- 9 dB guide lines
                                     drawLine(gridColor, Offset(0f, midY), Offset(w, midY), 1.dp.toPx())
                                     drawLine(gridColor, Offset(0f, h * 0.25f), Offset(w, h * 0.25f), 0.7.dp.toPx())
                                     drawLine(gridColor, Offset(0f, h * 0.75f), Offset(w, h * 0.75f), 0.7.dp.toPx())
@@ -3460,7 +3901,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         }
 
                         if (AudioEffectsManager.proEqSubMode == ProEqMode.GRAPHIC_10) {
-                            // 10-Band Presets
                             item(key = "pro_10_presets") {
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items(AudioEffectsManager.pro10BandPresets.keys.toList(), key = { it }) { preset ->
@@ -3486,7 +3926,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                 }
                             }
 
-                            // 10-Band Vertical Faders
                             item(key = "pro_10_faders") {
                                 Box(
                                     modifier = Modifier
@@ -3525,7 +3964,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                 }
                             }
                         } else {
-                            // Parametric 5-Band Editor
                             item(key = "pro_parametric_editor") {
                                 val safeBandIdx = selectedParametricIdx.coerceIn(0, 4)
                                 val activeBand = AudioEffectsManager.parametricBands[safeBandIdx]
@@ -3587,7 +4025,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                         }
                                     }
 
-                                    // Filter Type Chips
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         items(BiquadFilterType.values()) { fType ->
                                             val isSel = activeBand.type == fType
@@ -3611,7 +4048,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                         }
                                     }
 
-                                    // Frequency (Logarithmic 20Hz..20kHz)
                                     val freqNorm = ((log10(activeBand.freqHz.coerceIn(20f, 20000f).toDouble()) - log10(20.0)) / (log10(20000.0) - log10(20.0))).toFloat().coerceIn(0f, 1f)
                                     val freqDisplay = if (activeBand.freqHz >= 1000f) {
                                         String.format(Locale.US, "%.1f kHz", activeBand.freqHz / 1000f)
@@ -3637,7 +4073,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                         )
                                     }
 
-                                    // Gain (-15dB..+15dB)
                                     Column {
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Text("Gain", color = Color(0xFF64748B), fontSize = 12.sp)
@@ -3662,7 +4097,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                         )
                                     }
 
-                                    // Q-Factor (0.3..10.0)
                                     Column {
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Text("Q-Factor (Bandwidth)", color = Color(0xFF64748B), fontSize = 12.sp)

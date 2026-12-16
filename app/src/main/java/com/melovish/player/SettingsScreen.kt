@@ -522,49 +522,7 @@ fun SettingsScreen(
                         manager.toggleAnimatedBackground(it)
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("🖼️", fontSize = 20.sp)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text("Music Player Layouts", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Choose your full-screen player design", color = Color(0xFF64748B), fontSize = 12.sp)
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(MusicPlayerLayout.values()) { layout ->
-                            val isSel = manager.musicPlayerLayout == layout
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isSel) accent else cardBg)
-                                    .border(
-                                        width = 1.2.dp,
-                                        brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        manager.setMusicPlayerLayout(layout)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = layout.label,
-                                    color = if (isSel) Color.White else textColor,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     SettingSwitchRow(
                         icon = "〰️",
@@ -715,6 +673,72 @@ fun SettingsScreen(
                                 isDark = isDark,
                                 dotCount = 11
                             )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Music Player Layouts Toggle + Selector (Placed right above Swipe Transition Effect)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Text("🖼️", fontSize = 20.sp)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text("Music Player Layouts", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Choose your full-screen player design", color = Color(0xFF64748B), fontSize = 12.sp)
+                            }
+                        }
+                        Switch(
+                            checked = manager.isMusicPlayerLayoutsEnabled,
+                            onCheckedChange = { enabled ->
+                                manager.triggerHapticFeedback(false)
+                                manager.toggleMusicPlayerLayouts(enabled)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = accent
+                            )
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = manager.isMusicPlayerLayoutsEnabled,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(MusicPlayerLayout.values()) { layout ->
+                                    val isSel = manager.musicPlayerLayout == layout
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isSel) accent else cardBg)
+                                            .border(
+                                                width = 1.2.dp,
+                                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                manager.setMusicPlayerLayout(layout)
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = layout.label,
+                                            color = if (isSel) Color.White else textColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
