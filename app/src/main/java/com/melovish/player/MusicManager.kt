@@ -1234,6 +1234,7 @@ class MusicManager(val context: Context) {
         }
     }
 
+    @JvmName("updateMusicPlayerLayout")
     fun setMusicPlayerLayout(layout: MusicPlayerLayout) {
         musicPlayerLayout = layout
         managerScope.launch(Dispatchers.IO) {
