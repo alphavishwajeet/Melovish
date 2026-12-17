@@ -1,6 +1,9 @@
 package com.melovish.player
 
 import android.content.Intent
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -222,14 +225,27 @@ fun AudioStudioScreen(
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect {
             dialogWindow?.let { win ->
+                win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                win.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT
+                )
                 win.setDimAmount(0f)
+                win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val lp = win.attributes
+                    lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    win.attributes = lp
+                }
                 @Suppress("DEPRECATION")
                 win.statusBarColor = android.graphics.Color.TRANSPARENT
                 @Suppress("DEPRECATION")
                 win.navigationBarColor = android.graphics.Color.TRANSPARENT
                 WindowCompat.setDecorFitsSystemWindows(win, false)
+
                 val controller = WindowCompat.getInsetsController(win, win.decorView)
-                controller.isAppearanceLightStatusBars = !isDark
+                controller.isAppearanceLightStatusBars = !isDark && !isAnyStudioModalOpen
                 controller.isAppearanceLightNavigationBars = !isDark
             }
         }
@@ -379,14 +395,14 @@ fun AudioStudioScreen(
                     }
                 }
 
-                // 4. Floating Mini Preview Dock — Aligned at exact MiniPlayer bottom height
+                // 4. Floating Mini Preview Dock — Raised ~0.5" with comfortable bottom breathing room
                 if ((engine.activeTab == StudioTab.TRIM || engine.activeTab == StudioTab.FX) && engine.activeSourceUri != null) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(top = 6.dp, bottom = 12.dp)
-                            .height(66.dp)
+                            .padding(top = 8.dp, bottom = 34.dp)
+                            .height(68.dp)
                             .shadow(12.dp, RoundedCornerShape(22.dp), spotColor = accent.copy(alpha = 0.30f))
                             .clip(RoundedCornerShape(22.dp))
                             .background(manager.getCurrentDialogColor())
@@ -2371,7 +2387,7 @@ private fun StudioSongPickerSheet(
                 .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
                 .navigationBarsPadding()
-                .padding(20.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 32.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
@@ -2447,7 +2463,7 @@ private fun StudioSongPickerSheet(
 }
 
 // =========================================================================
-// MELOVISH FROSTED EXPORT SHEET (MATCHES SLEEP TIMER, NEVER CUTS OFF)
+// MELOVISH FROSTED EXPORT SHEET (RAISED 1", MP3 QUALITY PRESETS, UNIFIED UI)
 // =========================================================================
 
 @UnstableApi
@@ -2465,9 +2481,6 @@ private fun StudioExportSheet(
     val dialogSurface = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
-
-    val mp3Available = engine.isDirectMp3Available()
-    val mp3Reason = engine.directMp3UnavailableReason()
 
     val estSizeBytes = engine.estimatedOutputSizeBytes()
     val estDurationMs = engine.estimatedOutputDurationMs()
@@ -2492,7 +2505,7 @@ private fun StudioExportSheet(
                 .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
                 .navigationBarsPadding()
-                .padding(horizontal = 22.dp, vertical = 20.dp)
+                .padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 56.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -2666,18 +2679,11 @@ private fun StudioExportSheet(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StudioOutputFormat.values().forEach { fmt ->
                             val isSel = engine.outputFormat == fmt
-                            val isMp3Disabled = fmt == StudioOutputFormat.MP3_DIRECT && !mp3Available
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        when {
-                                            isSel && !isMp3Disabled -> accent
-                                            isSel && isMp3Disabled -> accent.copy(alpha = 0.35f)
-                                            else -> cardBg
-                                        }
-                                    )
+                                    .background(if (isSel) accent else cardBg)
                                     .border(
                                         1.2.dp,
                                         if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
@@ -2692,11 +2698,7 @@ private fun StudioExportSheet(
                             ) {
                                 Text(
                                     text = fmt.label,
-                                    color = when {
-                                        isSel -> Color.White
-                                        isMp3Disabled -> textColor.copy(alpha = 0.45f)
-                                        else -> textColor
-                                    },
+                                    color = if (isSel) Color.White else textColor,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
@@ -2705,21 +2707,9 @@ private fun StudioExportSheet(
                         }
                     }
 
-                    if (engine.outputFormat == StudioOutputFormat.MP3_DIRECT) {
-                        Text(
-                            text = if (mp3Available) {
-                                "⚡ Instant Lossless MP3 Direct — zero re-encoding, keeps original quality."
-                            } else {
-                                "ℹ ${mp3Reason ?: "Will export as M4A (AAC) for this edit."}"
-                            },
-                            color = if (mp3Available) accent else Color(0xFFF59E0B),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    val showBitratePicker = engine.outputFormat == StudioOutputFormat.M4A_AAC ||
-                        (engine.outputFormat == StudioOutputFormat.MP3_DIRECT && !mp3Available)
+                    // Quality / Compression Bitrate Presets for both MP3 and M4A (AAC)
+                    val showBitratePicker = engine.outputFormat == StudioOutputFormat.MP3_DIRECT ||
+                        engine.outputFormat == StudioOutputFormat.M4A_AAC
                     if (showBitratePicker) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Quality / Audio Compression (Bitrate)", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -2763,13 +2753,6 @@ private fun StudioExportSheet(
                         Text("Est. Size: ~${formatFileSize(estSizeBytes)}", color = accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                     }
 
-                    val exportBtnLabel = when {
-                        isRingtoneMode -> "Save Ringtone"
-                        engine.outputFormat == StudioOutputFormat.MP3_DIRECT && mp3Available -> "Fast Export MP3"
-                        engine.outputFormat == StudioOutputFormat.MP3_DIRECT && !mp3Available -> "Export as M4A (AAC)"
-                        else -> "Start Offline Export"
-                    }
-
                     Button(
                         onClick = {
                             manager.triggerHapticFeedback(true)
@@ -2784,14 +2767,12 @@ private fun StudioExportSheet(
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Text(
-                            text = exportBtnLabel,
+                            text = if (isRingtoneMode) "Save Ringtone" else "Start Offline Export",
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
-
-                    Spacer(modifier = Modifier.height(4.dp))
                 }
             }
         }
