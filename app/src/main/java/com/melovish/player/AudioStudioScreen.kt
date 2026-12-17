@@ -6,6 +6,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -62,6 +65,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
@@ -70,24 +74,23 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.util.UnstableApi
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 private enum class StudioPickerTarget {
@@ -139,6 +142,16 @@ fun AudioStudioScreen(
     var showSplitTools by remember { mutableStateOf(false) }
     var showInsertTools by remember { mutableStateOf(false) }
 
+    val isAnyStudioModalOpen = pickerTarget != null || showExportSheet
+    val animatedStudioBlur by animateDpAsState(
+        targetValue = if (isAnyStudioModalOpen) 20.dp else 0.dp,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "studioModalBlur"
+    )
+
+    // Keep Studio preview bar completely clear when Melovish MiniPlayer is visible
+    val miniPlayerClearance = if (manager.currentSong != null) 82.dp else 10.dp
+
     val videoAudioLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -186,6 +199,7 @@ fun AudioStudioScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .blur(animatedStudioBlur)
                 .padding(horizontal = 16.dp)
         ) {
             // 1. Top Header Bar
@@ -310,24 +324,26 @@ fun AudioStudioScreen(
                     StudioTab.MERGE -> StudioMergeTab(
                         manager = manager,
                         engine = engine,
+                        bottomExtraPadding = miniPlayerClearance,
                         onAddTrack = { pickerTarget = StudioPickerTarget.MERGE_ADD }
                     )
                     StudioTab.MIXER -> StudioMixerTab(
                         manager = manager,
                         engine = engine,
+                        bottomExtraPadding = miniPlayerClearance,
                         onPickBase = { pickerTarget = StudioPickerTarget.MIXER_BASE },
                         onPickOverlay = { pickerTarget = StudioPickerTarget.MIXER_OVERLAY }
                     )
                 }
             }
 
-            // 4. Floating Mini Preview Bar (Trim & FX Tabs)
+            // 4. Floating Mini Preview Bar (Trim & FX Tabs) — Lifted above Melovish MiniPlayer
             if ((engine.activeTab == StudioTab.TRIM || engine.activeTab == StudioTab.FX) && engine.activeSourceUri != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(top = 6.dp, bottom = 10.dp)
+                        .padding(top = 6.dp, bottom = miniPlayerClearance)
                         .shadow(12.dp, RoundedCornerShape(22.dp), spotColor = accent.copy(alpha = 0.35f))
                         .clip(RoundedCornerShape(22.dp))
                         .background(manager.getCurrentDialogColor())
@@ -424,7 +440,7 @@ fun AudioStudioScreen(
             }
         }
 
-        // Song Picker Modal
+        // Song Picker Modal — Rendered in Full-Screen Dialog Window ABOVE MiniPlayer
         if (pickerTarget != null) {
             StudioSongPickerSheet(
                 manager = manager,
@@ -458,7 +474,7 @@ fun AudioStudioScreen(
             )
         }
 
-        // Export & Ringtone Modal
+        // Export & Ringtone Modal — Rendered in Full-Screen Dialog Window ABOVE MiniPlayer
         if (showExportSheet) {
             StudioExportSheet(
                 manager = manager,
@@ -474,7 +490,7 @@ fun AudioStudioScreen(
 }
 
 // =========================================================================
-// TAB 1: TRIM, PINCH-TO-ZOOM WAVEFORM, SPLIT, SILENCE & INSERT
+// TAB 1: TRIM, PINCH-TO-ZOOM REAL TONAL WAVEFORM, SPLIT, SILENCE & INSERT
 // =========================================================================
 
 @UnstableApi
@@ -510,7 +526,7 @@ private fun StudioTrimTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Source Track Card + Video-to-Audio Import
@@ -599,7 +615,7 @@ private fun StudioTrimTab(
             }
         }
 
-        // Pinch-to-Zoom Interactive Waveform Editor Card
+        // Pinch-to-Zoom Real Dynamic & Tonal Waveform Editor Card
         item(key = "trim_waveform_card") {
             StudioWaveformEditorCard(
                 manager = manager,
@@ -618,7 +634,6 @@ private fun StudioTrimTab(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Keep Selection vs Remove Middle
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -652,7 +667,6 @@ private fun StudioTrimTab(
                     }
                 }
 
-                // Fade In Slider
                 Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -679,7 +693,6 @@ private fun StudioTrimTab(
                     )
                 }
 
-                // Fade Out Slider
                 Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -706,7 +719,6 @@ private fun StudioTrimTab(
                     )
                 }
 
-                // Fade Curve Selector
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -740,7 +752,6 @@ private fun StudioTrimTab(
                     }
                 }
 
-                // Quick Actions Row: Split, Auto-Trim Silence, Reverse, Insert
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -803,7 +814,6 @@ private fun StudioTrimTab(
                     }
                 }
 
-                // Expandable Split Panel
                 AnimatedVisibility(
                     visible = showSplitTools,
                     enter = expandVertically() + fadeIn(),
@@ -884,7 +894,6 @@ private fun StudioTrimTab(
                     }
                 }
 
-                // Expandable Insert Audio / Silence Panel
                 AnimatedVisibility(
                     visible = showInsertTools,
                     enter = expandVertically() + fadeIn(),
@@ -970,7 +979,7 @@ private fun StudioTrimTab(
 }
 
 // =========================================================================
-// PINCH-TO-ZOOM INTERACTIVE WAVEFORM CANVAS (1x - 16x)
+// REAL DYNAMIC & FREQUENCY-TONED PINCH-TO-ZOOM WAVEFORM (1x - 16x)
 // =========================================================================
 
 @UnstableApi
@@ -1001,6 +1010,14 @@ private fun StudioWaveformEditorCard(
     val maxScroll = (1f - visibleSpan).coerceAtLeast(0f)
     val safeScroll = scrollFraction.coerceIn(0f, maxScroll)
 
+    // Tonal color anchors: Bass = deeper accent, Mids = accent, Treble = luminous highlight
+    val bassToneColor = remember(accent, isDark) {
+        lerp(accent, if (isDark) Color(0xFF0F172A) else Color(0xFF1E293B), 0.36f)
+    }
+    val trebleToneColor = remember(accent, isDark) {
+        lerp(accent, Color.White, if (isDark) 0.42f else 0.30f)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1010,7 +1027,6 @@ private fun StudioWaveformEditorCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Header: Selection Duration + Undo/Redo + Quick Zoom Pills
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1092,13 +1108,12 @@ private fun StudioWaveformEditorCard(
             }
         }
 
-        // Interactive Waveform Canvas (Pinch-to-Zoom + Pan + Start/End Handle Drag + Tap Seek)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(148.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(if (isDark) Color(0x55050811) else Color(0x1A0F172A))
+                .background(if (isDark) Color(0x55050811) else Color(0x160F172A))
                 .border(1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
                 .clipToBounds()
                 .pointerInput(engine.activeSourceUri) {
@@ -1113,9 +1128,9 @@ private fun StudioWaveformEditorCard(
                         val hitRadius = 32.dp.toPx()
 
                         var dragMode = when {
-                            abs(down.position.x - startX) <= hitRadius -> 1 // Start handle
-                            abs(down.position.x - endX) <= hitRadius -> 2   // End handle
-                            else -> 0                                       // Pan / Seek
+                            abs(down.position.x - startX) <= hitRadius -> 1
+                            abs(down.position.x - endX) <= hitRadius -> 2
+                            else -> 0
                         }
                         if (dragMode == 1 || dragMode == 2) {
                             engine.pushUndoState()
@@ -1129,7 +1144,7 @@ private fun StudioWaveformEditorCard(
                             if (activePointers == 0) break
 
                             if (activePointers >= 2) {
-                                dragMode = 3 // Multi-touch pinch zoom
+                                dragMode = 3
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
                                 val centroid = event.calculateCentroid()
@@ -1192,7 +1207,7 @@ private fun StudioWaveformEditorCard(
                 },
             contentAlignment = Alignment.Center
         ) {
-            if (engine.isLoadingWaveform && engine.waveformPeaks.isEmpty()) {
+            if (engine.isLoadingWaveform && engine.waveformData.isEmpty) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "Analyzing Waveform ${(engine.waveformLoadProgress * 100).toInt()}%",
@@ -1209,7 +1224,9 @@ private fun StudioWaveformEditorCard(
                     )
                 }
             } else {
-                val peaks = engine.waveformPeaks
+                val wf = engine.waveformData
+                val amps = wf.amplitudes
+                val tones = wf.tonalBrightness
                 val isRemoveMiddle = engine.fxConfig.cutMode == StudioCutMode.REMOVE_MIDDLE
                 val splitMarkers = engine.splitMarkersMs.toList()
 
@@ -1217,18 +1234,25 @@ private fun StudioWaveformEditorCard(
                     val w = size.width
                     val h = size.height
                     val midY = h / 2f
-                    val barCount = 96
+                    val barCount = 112
                     val barSlot = w / barCount
-                    val barWidth = (barSlot * 0.58f).coerceAtLeast(1.8.dp.toPx())
+                    val barWidth = (barSlot * 0.56f).coerceAtLeast(1.6.dp.toPx())
+
+                    // Subtle center zero-crossing axis
+                    drawLine(
+                        color = if (isDark) Color(0x22FFFFFF) else Color(0x220F172A),
+                        start = Offset(0f, midY),
+                        end = Offset(w, midY),
+                        strokeWidth = 1.dp.toPx()
+                    )
 
                     val startPx = ((startFrac - safeScroll) / visibleSpan) * w
                     val endPx = ((endFrac - safeScroll) / visibleSpan) * w
 
-                    // Selection Highlight Band
                     val selLeft = startPx.coerceIn(0f, w)
                     val selRight = endPx.coerceIn(0f, w)
                     if (selRight > selLeft) {
-                        val bandColor = if (isRemoveMiddle) Color(0x38EF4444) else accent.copy(alpha = 0.18f)
+                        val bandColor = if (isRemoveMiddle) Color(0x30EF4444) else accent.copy(alpha = 0.14f)
                         drawRect(
                             color = bandColor,
                             topLeft = Offset(selLeft, 0f),
@@ -1236,34 +1260,58 @@ private fun StudioWaveformEditorCard(
                         )
                     }
 
-                    // Dynamic High-Res Waveform Bars
+                    // Interpolated Real Waveform with Per-Bar Tonal Shading + Inner Bass Core
                     for (i in 0 until barCount) {
                         val barFrac = safeScroll + ((i + 0.5f) / barCount.toFloat()) * visibleSpan
-                        val peak = if (peaks.isNotEmpty()) {
-                            val idx = (barFrac * (peaks.size - 1)).roundToInt().coerceIn(0, peaks.lastIndex)
-                            peaks[idx]
+                        val amp: Float
+                        val tone: Float
+                        if (amps.isNotEmpty()) {
+                            val exact = barFrac * (amps.size - 1)
+                            val idx0 = floor(exact).toInt().coerceIn(0, amps.lastIndex)
+                            val idx1 = (idx0 + 1).coerceAtMost(amps.lastIndex)
+                            val f = (exact - idx0).coerceIn(0f, 1f)
+                            amp = amps[idx0] * (1f - f) + amps[idx1] * f
+                            tone = if (tones.size == amps.size) {
+                                tones[idx0] * (1f - f) + tones[idx1] * f
+                            } else 0.5f
                         } else {
-                            0.18f
+                            amp = 0.18f
+                            tone = 0.5f
                         }
 
                         val inSelection = barFrac in startFrac..endFrac
-                        val barColor = when {
-                            inSelection && isRemoveMiddle -> Color(0xFFEF4444).copy(alpha = 0.85f)
-                            inSelection -> accent
-                            else -> if (isDark) Color(0xFF475569) else Color(0xFF94A3B8)
+                        val outerColor = when {
+                            inSelection && isRemoveMiddle -> Color(0xFFEF4444).copy(alpha = 0.88f)
+                            inSelection -> {
+                                if (tone < 0.5f) lerp(bassToneColor, accent, tone * 2f)
+                                else lerp(accent, trebleToneColor, (tone - 0.5f) * 2f)
+                            }
+                            else -> if (isDark) Color(0xFF475569).copy(alpha = 0.72f) else Color(0xFF94A3B8).copy(alpha = 0.75f)
                         }
 
-                        val barH = (peak * h * 0.78f).coerceAtLeast(4.dp.toPx())
+                        val barH = (amp * h * 0.80f).coerceAtLeast(3.dp.toPx())
                         val x = i * barSlot + (barSlot - barWidth) * 0.5f
                         drawRoundRect(
-                            color = barColor,
+                            color = outerColor,
                             topLeft = Offset(x, midY - barH * 0.5f),
                             size = Size(barWidth, barH),
                             cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
                         )
+
+                        // Inner core shows bass/low-mid weight (taller on bass hits, thinner on pure hi-hats/treble)
+                        if (inSelection && !isRemoveMiddle) {
+                            val coreRatio = (0.68f - tone * 0.42f).coerceIn(0.22f, 0.70f)
+                            val coreH = (barH * coreRatio).coerceAtLeast(2.dp.toPx())
+                            drawRoundRect(
+                                color = bassToneColor.copy(alpha = 0.65f),
+                                topLeft = Offset(x, midY - coreH * 0.5f),
+                                size = Size(barWidth, coreH),
+                                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                            )
+                        }
                     }
 
-                    // Split Markers (Amber Dashed Lines)
+                    // Split Markers
                     val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
                     splitMarkers.forEach { mMs ->
                         val mFrac = (mMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -1291,7 +1339,7 @@ private fun StudioWaveformEditorCard(
                         )
                     }
 
-                    // Start & End Draggable Trim Handles
+                    // Draggable Start & End Trim Handles
                     val handleColor = if (isRemoveMiddle) Color(0xFFEF4444) else accent
                     if (startPx in -8f..(w + 8f)) {
                         drawLine(handleColor, Offset(startPx, 0f), Offset(startPx, h), strokeWidth = 3.dp.toPx())
@@ -1309,7 +1357,6 @@ private fun StudioWaveformEditorCard(
             }
         }
 
-        // Visible Viewport Ruler Timestamps
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween
@@ -1332,7 +1379,6 @@ private fun StudioWaveformEditorCard(
             Text(formatStudioTimeMs(viewEndMs), color = Color(0xFF64748B), fontSize = 10.sp)
         }
 
-        // Start & End Precision Nudge Controls (-0.1s / +0.1s)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
@@ -1443,7 +1489,7 @@ private fun StudioFxTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // 1. Volume Gain & Auto-Normalize
@@ -1528,7 +1574,6 @@ private fun StudioFxTab(
             ) {
                 Text("Tempo & Pitch", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
 
-                // Quick 1-Tap Vibe Presets
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StudioQuickActionChip(
                         label = "🌙 Slowed+Reverb",
@@ -1810,6 +1855,7 @@ private fun StudioFxTab(
 private fun StudioMergeTab(
     manager: MusicManager,
     engine: AudioStudioEngine,
+    bottomExtraPadding: androidx.compose.ui.unit.Dp,
     onAddTrack: () -> Unit
 ) {
     val isDark = manager.isDarkMode
@@ -1820,7 +1866,7 @@ private fun StudioMergeTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 32.dp),
+        contentPadding = PaddingValues(bottom = bottomExtraPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "merge_header_card") {
@@ -1859,7 +1905,6 @@ private fun StudioMergeTab(
                     }
                 }
 
-                // Transition Mode Selector
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StudioMergeTransition.values().forEach { mode ->
                         val isSel = engine.mergeTransition == mode
@@ -2039,7 +2084,6 @@ private fun StudioMergeTab(
                         }
                     }
 
-                    // Per-Track Volume & Cover Art Selector
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2096,6 +2140,7 @@ private fun StudioMergeTab(
 private fun StudioMixerTab(
     manager: MusicManager,
     engine: AudioStudioEngine,
+    bottomExtraPadding: androidx.compose.ui.unit.Dp,
     onPickBase: () -> Unit,
     onPickOverlay: () -> Unit
 ) {
@@ -2107,7 +2152,7 @@ private fun StudioMixerTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 32.dp),
+        contentPadding = PaddingValues(bottom = bottomExtraPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "mixer_track1_card") {
@@ -2250,7 +2295,7 @@ private fun StudioMixerTrackCard(
 }
 
 // =========================================================================
-// SONG PICKER MODAL SHEET
+// FLOATING FROSTED SONG PICKER DIALOG (RENDERS ABOVE MINIPLAYER)
 // =========================================================================
 
 @UnstableApi
@@ -2268,6 +2313,8 @@ private fun StudioSongPickerSheet(
     val accent = manager.accentColor
     var query by remember { mutableStateOf("") }
 
+    val diffusionUnderlay = if (isDark) Color(0xEB0F172A) else Color(0xF2F8FAFC)
+
     val filtered = remember(query, manager.allSongs.size) {
         val q = query.trim()
         if (q.isEmpty()) manager.allSongs.toList()
@@ -2276,94 +2323,103 @@ private fun StudioSongPickerSheet(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(999f)
-            .background(if (isDark) Color(0x66000000) else Color(0x40000000))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onDismiss() },
-        contentAlignment = Alignment.BottomCenter
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.82f)
-                .imePadding()
-                .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .clickable(enabled = false) {}
-                .padding(20.dp)
+                .fillMaxSize()
+                .background(if (isDark) Color(0x73000000) else Color(0x4A000000))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() },
+            contentAlignment = Alignment.BottomCenter
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(title, color = textColor, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("✕", color = Color(0xFF64748B), fontSize = 20.sp, modifier = Modifier.clickable { onDismiss() })
-                }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.82f)
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .shadow(24.dp, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .background(diffusionUnderlay)
+                    .background(manager.getCurrentDialogColor())
+                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .clickable(enabled = false) {}
+                    .padding(20.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(title, color = textColor, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("✕", color = Color(0xFF64748B), fontSize = 20.sp, modifier = Modifier.clickable { onDismiss() })
+                    }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search songs or artists...", color = Color(0xFF94A3B8)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = textColor,
-                        unfocusedTextColor = textColor,
-                        focusedContainerColor = cardBg,
-                        unfocusedContainerColor = cardBg,
-                        focusedBorderColor = accent,
-                        unfocusedBorderColor = manager.getCurrentBorderColor(),
-                        cursorColor = accent
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Search songs or artists...", color = Color(0xFF94A3B8)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = textColor,
+                            unfocusedTextColor = textColor,
+                            focusedContainerColor = cardBg,
+                            unfocusedContainerColor = cardBg,
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = manager.getCurrentBorderColor(),
+                            cursorColor = accent
+                        )
                     )
-                )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(filtered, key = { it.id }) { song ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(cardBg)
-                                .border(1.dp, glassBorderBrush, RoundedCornerShape(14.dp))
-                                .clickable { onSelect(song) }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text(
-                                    text = song.title,
-                                    color = textColor,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${song.artist.ifBlank { "Unknown" }} • ${formatTime(song.duration)}",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1
-                                )
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filtered, key = { it.id }) { song ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(cardBg)
+                                    .border(1.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                    .clickable { onSelect(song) }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                    Text(
+                                        text = song.title,
+                                        color = textColor,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${song.artist.ifBlank { "Unknown" }} • ${formatTime(song.duration)}",
+                                        color = Color(0xFF64748B),
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                                Text(formatFileSize(song.size), color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
-                            Text(formatFileSize(song.size), color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -2373,7 +2429,7 @@ private fun StudioSongPickerSheet(
 }
 
 // =========================================================================
-// EXPORT, COMPRESSION & RINGTONE MODAL SHEET
+// FLOATING FROSTED EXPORT & RINGTONE DIALOG (MP3 | M4A | WAV, ABOVE MINIPLAYER)
 // =========================================================================
 
 @UnstableApi
@@ -2392,287 +2448,338 @@ private fun StudioExportSheet(
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
 
+    val diffusionUnderlay = if (isDark) Color(0xEB0F172A) else Color(0xF2F8FAFC)
+    val mp3Available = engine.isDirectMp3Available()
+    val mp3Reason = engine.directMp3UnavailableReason()
+
     val estSizeBytes = engine.estimatedOutputSizeBytes()
     val estDurationMs = engine.estimatedOutputDurationMs()
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(999f)
-            .background(if (isDark) Color(0x66000000) else Color(0x40000000))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                if (!engine.isExporting) onDismiss()
-            },
-        contentAlignment = Alignment.BottomCenter
+    Dialog(
+        onDismissRequest = { if (!engine.isExporting) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .clickable(enabled = false) {}
-                .padding(22.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .background(if (isDark) Color(0x73000000) else Color(0x4A000000))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
                 ) {
-                    Column {
-                        Text(
-                            text = if (isRingtoneMode) "Export as Ringtone" else "Export Audio",
-                            color = textColor,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = "Saves with original name, tags & embedded album art.",
-                            color = Color(0xFF64748B),
-                            fontSize = 11.5.sp
-                        )
-                    }
-                    if (!engine.isExporting) {
-                        Text("✕", color = Color(0xFF64748B), fontSize = 20.sp, modifier = Modifier.clickable { onDismiss() })
-                    }
-                }
-
-                if (engine.isExporting) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(cardBg)
-                            .border(1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                            .padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(engine.exportStatusText.ifBlank { "Processing..." }, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        LinearProgressIndicator(
-                            progress = { engine.exportProgress.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
-                            color = accent,
-                            trackColor = accent.copy(alpha = 0.2f)
-                        )
-                        Text("${(engine.exportProgress * 100f).roundToInt()}%", color = accent, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                        Button(
-                            onClick = { engine.cancelExport() },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Cancel Export", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                } else if (engine.lastExportResult != null) {
-                    val result = engine.lastExportResult!!
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(accent.copy(alpha = 0.12f))
-                            .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = if (engine.lastBatchExportCount > 1) {
-                                "✓ Saved ${engine.lastBatchExportCount} split files!"
-                            } else {
-                                "✓ Saved Successfully!"
-                            },
-                            color = accent,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(result.displayName, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "${formatTime(result.durationMs)} • ${formatFileSize(result.sizeBytes)} • Music/Melovish Studio",
-                            color = Color(0xFF64748B),
-                            fontSize = 12.sp
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    val ok = engine.setAsDefaultRingtone(result.uri)
-                                    Toast.makeText(
-                                        context,
-                                        if (ok) "Set as default ringtone!" else "Allow Modify System Settings to set ringtone.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(11.dp)
-                            ) {
-                                Text("Default Ringtone", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
-                            Button(
-                                onClick = { onPickContactForRingtone() },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                                border = BorderStroke(1.dp, glassBorderBrush),
-                                shape = RoundedCornerShape(11.dp)
-                            ) {
-                                Text("Contact Ringtone", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
-                        }
-
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = engine.outputFormat.mimeType
-                                        putExtra(Intent.EXTRA_STREAM, result.uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Share Audio"))
-                                },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                                border = BorderStroke(1.dp, glassBorderBrush),
-                                shape = RoundedCornerShape(11.dp)
-                            ) {
-                                Text("Share", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Button(
-                                onClick = onDismiss,
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(11.dp)
-                            ) {
-                                Text("Done", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                } else {
-                    if (!engine.lastExportError.isNullOrBlank()) {
-                        Text(
-                            text = "⚠ ${engine.lastExportError}",
-                            color = Color(0xFFEF4444),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    // Filename (Defaults to Original Track Name)
-                    OutlinedTextField(
-                        value = engine.outputTitle,
-                        onValueChange = { engine.outputTitle = it },
-                        label = { Text("Output Name (Original by default)", color = Color(0xFF64748B), fontSize = 12.sp) },
+                    if (!engine.isExporting) onDismiss()
+                },
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .shadow(24.dp, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .background(diffusionUnderlay)
+                    .background(manager.getCurrentDialogColor())
+                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .clickable(enabled = false) {}
+                    .padding(22.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = textColor,
-                            unfocusedTextColor = textColor,
-                            focusedContainerColor = cardBg,
-                            unfocusedContainerColor = cardBg,
-                            focusedBorderColor = accent,
-                            unfocusedBorderColor = manager.getCurrentBorderColor(),
-                            cursorColor = accent
-                        )
-                    )
-
-                    // Format Selector (M4A AAC vs WAV Lossless)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StudioOutputFormat.values().forEach { fmt ->
-                            val isSel = engine.outputFormat == fmt
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isSel) accent else cardBg)
-                                    .border(
-                                        1.2.dp,
-                                        if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        engine.outputFormat = fmt
-                                    }
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(fmt.label, color = if (isSel) Color.White else textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                            }
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = if (isRingtoneMode) "Export as Ringtone" else "Export Audio",
+                                color = textColor,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "Saves with original name, tags & embedded album art.",
+                                color = Color(0xFF64748B),
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        if (!engine.isExporting) {
+                            Text("✕", color = Color(0xFF64748B), fontSize = 20.sp, modifier = Modifier.clickable { onDismiss() })
                         }
                     }
 
-                    // Bitrate / Compression Selector for M4A (AAC)
-                    if (engine.outputFormat == StudioOutputFormat.M4A_AAC) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Quality / Audio Compression (Bitrate)", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(96, 128, 192, 256, 320).forEach { kbps ->
-                                    val isSel = engine.outputBitrateKbps == kbps
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (isSel) accent.copy(alpha = 0.20f) else cardBg)
-                                            .border(
-                                                1.dp,
-                                                if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                                                RoundedCornerShape(10.dp)
-                                            )
-                                            .clickable {
-                                                manager.triggerHapticFeedback(false)
-                                                engine.outputBitrateKbps = kbps
+                    if (engine.isExporting) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(cardBg)
+                                .border(1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                .padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(engine.exportStatusText.ifBlank { "Processing..." }, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            LinearProgressIndicator(
+                                progress = { engine.exportProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
+                                color = accent,
+                                trackColor = accent.copy(alpha = 0.2f)
+                            )
+                            Text("${(engine.exportProgress * 100f).roundToInt()}%", color = accent, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                            Button(
+                                onClick = { engine.cancelExport() },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Cancel Export", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else if (engine.lastExportResult != null) {
+                        val result = engine.lastExportResult!!
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(accent.copy(alpha = 0.12f))
+                                .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (engine.lastBatchExportCount > 1) {
+                                    "✓ Saved ${engine.lastBatchExportCount} split files!"
+                                } else {
+                                    "✓ Saved Successfully!"
+                                },
+                                color = accent,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(result.displayName, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "${formatTime(result.durationMs)} • ${formatFileSize(result.sizeBytes)} • Music/Melovish Studio",
+                                color = Color(0xFF64748B),
+                                fontSize = 12.sp
+                            )
+
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        val ok = engine.setAsDefaultRingtone(result.uri)
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "Set as default ringtone!" else "Allow Modify System Settings to set ringtone.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                    shape = RoundedCornerShape(11.dp)
+                                ) {
+                                    Text("Default Ringtone", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { onPickContactForRingtone() },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                    border = BorderStroke(1.dp, glassBorderBrush),
+                                    shape = RoundedCornerShape(11.dp)
+                                ) {
+                                    Text("Contact Ringtone", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = engine.outputFormat.mimeType
+                                            putExtra(Intent.EXTRA_STREAM, result.uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Share Audio"))
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                    border = BorderStroke(1.dp, glassBorderBrush),
+                                    shape = RoundedCornerShape(11.dp)
+                                ) {
+                                    Text("Share", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    onClick = onDismiss,
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                    shape = RoundedCornerShape(11.dp)
+                                ) {
+                                    Text("Done", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    } else {
+                        if (!engine.lastExportError.isNullOrBlank()) {
+                            Text(
+                                text = "⚠ ${engine.lastExportError}",
+                                color = Color(0xFFEF4444),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = engine.outputTitle,
+                            onValueChange = { engine.outputTitle = it },
+                            label = { Text("Output Name (Original by default)", color = Color(0xFF64748B), fontSize = 12.sp) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = textColor,
+                                unfocusedTextColor = textColor,
+                                focusedContainerColor = cardBg,
+                                unfocusedContainerColor = cardBg,
+                                focusedBorderColor = accent,
+                                unfocusedBorderColor = manager.getCurrentBorderColor(),
+                                cursorColor = accent
+                            )
+                        )
+
+                        // Format Selector: MP3 (left) | M4A (AAC) | WAV
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StudioOutputFormat.values().forEach { fmt ->
+                                val isSel = engine.outputFormat == fmt
+                                val isMp3Disabled = fmt == StudioOutputFormat.MP3_DIRECT && !mp3Available
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            when {
+                                                isSel && !isMp3Disabled -> accent
+                                                isSel && isMp3Disabled -> accent.copy(alpha = 0.35f)
+                                                else -> cardBg
                                             }
-                                            .padding(vertical = 7.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("${kbps}k", color = if (isSel) accent else textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        )
+                                        .border(
+                                            1.2.dp,
+                                            if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            engine.outputFormat = fmt
+                                        }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = fmt.label,
+                                        color = when {
+                                            isSel -> Color.White
+                                            isMp3Disabled -> textColor.copy(alpha = 0.45f)
+                                            else -> textColor
+                                        },
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        // Clear status badge for MP3 Direct vs M4A fallback
+                        if (engine.outputFormat == StudioOutputFormat.MP3_DIRECT) {
+                            Text(
+                                text = if (mp3Available) {
+                                    "⚡ Instant Lossless MP3 Direct — zero re-encoding, keeps original quality."
+                                } else {
+                                    "ℹ ${mp3Reason ?: "Will export as M4A (AAC) for this edit."}"
+                                },
+                                color = if (mp3Available) accent else Color(0xFFF59E0B),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        // Bitrate / Compression Selector when encoding to M4A (or MP3 fallback to M4A)
+                        val showBitratePicker = engine.outputFormat == StudioOutputFormat.M4A_AAC ||
+                            (engine.outputFormat == StudioOutputFormat.MP3_DIRECT && !mp3Available)
+                        if (showBitratePicker) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Quality / Audio Compression (Bitrate)", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(96, 128, 192, 256, 320).forEach { kbps ->
+                                        val isSel = engine.outputBitrateKbps == kbps
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isSel) accent.copy(alpha = 0.20f) else cardBg)
+                                                .border(
+                                                    1.dp,
+                                                    if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                    RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    engine.outputBitrateKbps = kbps
+                                                }
+                                                .padding(vertical = 7.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text("${kbps}k", color = if (isSel) accent else textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // Estimated Output Summary
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(cardBg)
-                            .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Est. Duration: ${formatTime(estDurationMs)}", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Est. Size: ~${formatFileSize(estSizeBytes)}", color = accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                    }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(cardBg)
+                                .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Est. Duration: ${formatTime(estDurationMs)}", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Est. Size: ~${formatFileSize(estSizeBytes)}", color = accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        }
 
-                    Button(
-                        onClick = {
-                            manager.triggerHapticFeedback(true)
-                            when (engine.activeTab) {
-                                StudioTab.TRIM, StudioTab.FX -> engine.exportTrimOrFx(isRingtone = isRingtoneMode)
-                                StudioTab.MERGE -> engine.exportMergedTracks(isRingtone = isRingtoneMode)
-                                StudioTab.MIXER -> engine.exportMixedTracks(isRingtone = isRingtoneMode)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text(
-                            text = if (isRingtoneMode) "Save Ringtone" else "Start Offline Export",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        val exportBtnLabel = when {
+                            isRingtoneMode -> "Save Ringtone"
+                            engine.outputFormat == StudioOutputFormat.MP3_DIRECT && mp3Available -> "Fast Export MP3"
+                            engine.outputFormat == StudioOutputFormat.MP3_DIRECT && !mp3Available -> "Export as M4A (AAC)"
+                            else -> "Start Offline Export"
+                        }
+
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(true)
+                                when (engine.activeTab) {
+                                    StudioTab.TRIM, StudioTab.FX -> engine.exportTrimOrFx(isRingtone = isRingtoneMode)
+                                    StudioTab.MERGE -> engine.exportMergedTracks(isRingtone = isRingtoneMode)
+                                    StudioTab.MIXER -> engine.exportMixedTracks(isRingtone = isRingtoneMode)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text(
+                                text = exportBtnLabel,
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
             }
