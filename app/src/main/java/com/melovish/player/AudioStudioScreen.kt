@@ -231,12 +231,25 @@ fun AudioStudioScreen(
                     WindowManager.LayoutParams.MATCH_PARENT
                 )
                 win.setDimAmount(0f)
-                win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val lp = win.attributes
+                win.addFlags(
+                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                )
+
+                val lp = win.attributes
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    lp.fitInsetsTypes = 0
+                    lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     lp.layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    win.attributes = lp
+                }
+                win.attributes = lp
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    win.isStatusBarContrastEnforced = false
+                    win.isNavigationBarContrastEnforced = false
                 }
                 @Suppress("DEPRECATION")
                 win.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -395,13 +408,13 @@ fun AudioStudioScreen(
                     }
                 }
 
-                // 4. Floating Mini Preview Dock — Raised ~0.5" with comfortable bottom breathing room
+                // 4. Floating Mini Preview Dock — Raised with clean bottom breathing room
                 if ((engine.activeTab == StudioTab.TRIM || engine.activeTab == StudioTab.FX) && engine.activeSourceUri != null) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(top = 8.dp, bottom = 34.dp)
+                            .padding(top = 8.dp, bottom = 28.dp)
                             .height(68.dp)
                             .shadow(12.dp, RoundedCornerShape(22.dp), spotColor = accent.copy(alpha = 0.30f))
                             .clip(RoundedCornerShape(22.dp))
@@ -1518,7 +1531,7 @@ private fun StudioQuickActionChip(
         )
     }
 }
-// --- END OF PART 1 (Append Part 2 directly below this line) ---
+
 // =========================================================================
 // TAB 2: STUDIO FX (GAIN, NORMALIZE, TEMPO/PITCH, REVERB, VOICE, PAN, EQ)
 // =========================================================================
