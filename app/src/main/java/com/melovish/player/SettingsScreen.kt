@@ -206,6 +206,10 @@ fun SettingsScreen(
             BulkRenamerStudioScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
             return
         }
+        "audio_studio" -> {
+            AudioStudioScreen(manager = manager, onBack = { activeSubScreen = null })
+            return
+        }
     }
 
     val avatarPath = manager.profileImagePath
@@ -1148,7 +1152,6 @@ fun SettingsScreen(
                                     val thumbHeight = 15.dp.toPx()
                                     val clearanceGap = 4.dp.toPx()
 
-                                    // 1. ACTIVE SEGMENT
                                     val activeEndX = (thumbCenterX - (thumbIndicatorWidth / 2f) - clearanceGap).coerceAtLeast(trackPadding)
                                     val activeFillWidth = activeEndX - trackPadding
                                     if (activeFillWidth > 0f) {
@@ -1160,7 +1163,6 @@ fun SettingsScreen(
                                         )
                                     }
 
-                                    // 2. INACTIVE SEGMENT
                                     val inactiveStartX = (thumbCenterX + (thumbIndicatorWidth / 2f) + clearanceGap).coerceAtMost(trackPadding + trackWidth)
                                     val inactiveWidth = (trackPadding + trackWidth) - inactiveStartX
                                     if (inactiveWidth > 0f) {
@@ -1172,7 +1174,6 @@ fun SettingsScreen(
                                             cornerRadius = CornerRadius(trackRadius, trackRadius)
                                         )
 
-                                        // 3. MAGNETIC ACCENT DOTS
                                         for (i in 0..20) {
                                             val dotFraction = i / 20f
                                             val dotX = trackPadding + (dotFraction * trackWidth)
@@ -1191,7 +1192,6 @@ fun SettingsScreen(
                                         }
                                     }
 
-                                    // 4. COMPACT VERTICAL INDICATOR THUMB LINE
                                     drawRoundRect(
                                         color = accent,
                                         topLeft = Offset(thumbCenterX - (thumbIndicatorWidth / 2f), centerY - (thumbHeight / 2f)),
@@ -1414,10 +1414,36 @@ fun SettingsScreen(
                             },
                             modifier = actionButtonModifier,
                             contentPadding = actionButtonPadding,
+                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                            border = BorderStroke(1.2.dp, glassBorderBrush),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Open", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("Audio Studio", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Pinch-zoom waveform trim, FX, merge & mixer", color = Color(0xFF64748B), fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(false)
+                                activeSubScreen = "audio_studio"
+                            },
+                            modifier = actionButtonModifier,
+                            contentPadding = actionButtonPadding,
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Studio", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1857,7 +1883,6 @@ fun ManageHiddenAudioFullScreen(
     val accent = manager.accentColor
     var query by remember { mutableStateOf("") }
 
-    // Minimum Track Duration filter controls
     val durationPresets = remember { listOf(5, 15, 30, 60) }
     val isMinDurationEnabled = manager.minDurationFilterSeconds > 0
     var rememberedMinDuration by remember {
@@ -1948,7 +1973,6 @@ fun ManageHiddenAudioFullScreen(
             contentPadding = PaddingValues(top = 8.dp, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Top Card: Minimum Track Duration Filter
             item(key = "hide_audio_min_duration_card") {
                 Column(
                     modifier = Modifier
@@ -2186,10 +2210,6 @@ fun ManageHiddenAudioFullScreen(
         }
     }
 }
-
-// =========================================================================
-// 📌 SHUFFLE BLACKLIST MANAGER SCREEN (Folders + Individual Songs)
-// =========================================================================
 
 @UnstableApi
 @Composable
