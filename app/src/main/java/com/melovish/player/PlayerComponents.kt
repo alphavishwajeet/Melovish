@@ -3923,7 +3923,7 @@ fun QueueSheet(
                     }
 
                     // #7 Floating "Jump to Current Song" Glass Pill
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = jumpToCurrentDirection != 0 && undoRemovedItem == null && statusBannerText == null,
                         enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it / 2 }),
                         exit = fadeOut(tween(140)) + slideOutVertically(targetOffsetY = { it / 2 }),
@@ -3960,7 +3960,7 @@ fun QueueSheet(
                     }
 
                     // #1 Undo Pill for Swipe-Left Remove
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = undoRemovedItem != null,
                         enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
                         exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it }),
@@ -4010,7 +4010,7 @@ fun QueueSheet(
                     }
 
                     // Status Confirmation Pill (#2 Play Next / #8 / #10 / #11)
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = statusBannerText != null && undoRemovedItem == null,
                         enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
                         exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it }),
