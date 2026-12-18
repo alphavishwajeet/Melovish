@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +55,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.sqrt
 
@@ -471,6 +473,7 @@ fun MelovishPlayerScrubber(
     val context = LocalContext.current
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
+    val currentOnSeek by rememberUpdatedState(onSeek)
 
     // Synchronous RAM + 96-byte disk read on frame 1 -> zero flicker & 0ms delay when cached/prefetched
     val initialCached = remember(song.id) { WaveformCacheEngine.getCachedInstant(context, song.id) }
@@ -532,27 +535,58 @@ fun MelovishPlayerScrubber(
                 .fillMaxWidth()
                 .height(scrubberHeight)
                 .pointerInput(maxDuration, isWaveformEnabled) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    val horizontalLockSlop = touchSlop * 0.5f
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        isDragging = true
                         val padPx = trackPadDp.toPx()
                         val trackStart = padPx
                         val trackEnd = size.width - padPx
                         val trackWidth = (trackEnd - trackStart).coerceAtLeast(1f)
 
-                        dragFraction = ((down.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var isDraggingHorizontal = false
+                        var cancelledByVerticalScroll = false
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (change.pressed) {
-                                change.consume()
-                                dragFraction = ((change.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
-                            } else {
-                                isDragging = false
-                                onSeek((dragFraction * maxDuration).toLong())
-                                break
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                                if (!change.pressed) {
+                                    if (isDraggingHorizontal) {
+                                        isDragging = false
+                                        currentOnSeek((dragFraction * maxDuration).toLong())
+                                    } else if (!cancelledByVerticalScroll && !change.isConsumed) {
+                                        val tapFrac = ((change.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
+                                        currentOnSeek((tapFrac * maxDuration).toLong())
+                                    }
+                                    break
+                                }
+
+                                if (!isDraggingHorizontal) {
+                                    val delta = change.position - change.previousPosition
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+
+                                    if (change.isConsumed || (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx))) {
+                                        cancelledByVerticalScroll = true
+                                        break
+                                    }
+                                    if (abs(totalDx) > horizontalLockSlop && abs(totalDx) > abs(totalDy)) {
+                                        isDraggingHorizontal = true
+                                        isDragging = true
+                                        change.consume()
+                                        dragFraction = ((change.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
+                                    }
+                                } else {
+                                    change.consume()
+                                    dragFraction = ((change.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
+                                }
                             }
+                        } finally {
+                            isDragging = false
                         }
                     }
                 },
