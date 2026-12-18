@@ -63,7 +63,7 @@ class DualDeckController(
         ): AudioSink {
             return DefaultAudioSink.Builder(context)
                 .setAudioProcessors(arrayOf(channelMixer))
-                .setEnableFloatOutput(true)
+                .setEnableFloatOutput(false)
                 .build()
         }
     }
@@ -73,6 +73,7 @@ class DualDeckController(
             AudioAttributes.Builder()
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .setUsage(C.USAGE_MEDIA)
+                .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_NEVER)
                 .build(),
             false
         )
@@ -125,13 +126,15 @@ class DualDeckController(
 
     private fun applyPanMatrix(target: EarbudChannel) {
         try {
-            // Stereo (2ch -> 2ch): Sum L+R to mono and route strictly to target earbud
+            // Stereo (2ch -> 2ch): row-major [out0_in0, out0_in1, out1_in0, out1_in1]
+            // LEFT  -> only out0 (left) gets signal; out1 (right) is 0
+            // RIGHT -> only out1 (right) gets signal; out0 (left) is 0
             val stereoToEarbud = if (target == EarbudChannel.LEFT) {
-                ChannelMixingMatrix(2, 2, floatArrayOf(0.5f, 0.0f, 0.5f, 0.0f))
+                ChannelMixingMatrix(2, 2, floatArrayOf(1.0f, 0.0f, 0.0f, 0.0f))
             } else {
-                ChannelMixingMatrix(2, 2, floatArrayOf(0.0f, 0.5f, 0.0f, 0.5f))
+                ChannelMixingMatrix(2, 2, floatArrayOf(0.0f, 0.0f, 0.0f, 1.0f))
             }
-            // Mono (1ch -> 2ch): Route mono track strictly to target earbud
+            // Mono (1ch -> 2ch): route strictly to target earbud
             val monoToEarbud = if (target == EarbudChannel.LEFT) {
                 ChannelMixingMatrix(1, 2, floatArrayOf(1.0f, 0.0f))
             } else {
@@ -186,6 +189,7 @@ class DualDeckController(
         player.setMediaItems(mediaItems, startIdx, 0L)
         player.repeatMode = if (isRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
         player.volume = volume
+        applyPanMatrix(channel)
         player.prepare()
         player.play()
         isPlaying = true

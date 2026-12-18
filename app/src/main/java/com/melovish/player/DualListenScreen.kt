@@ -1,11 +1,16 @@
 package com.melovish.player
 
-import androidx.activity.compose.BackHandler
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -19,8 +24,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,11 +33,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,11 +64,16 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import java.util.Locale
@@ -78,6 +87,7 @@ fun DualListenScreen(
 ) {
     val context = LocalContext.current
     val isDark = manager.isDarkMode
+    val dynamicBg = manager.getCurrentBackgroundColor()
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
@@ -102,10 +112,6 @@ fun DualListenScreen(
     var pickerTargetDeck by remember { mutableStateOf<DualDeckController?>(null) }
     var pickerTitle by remember { mutableStateOf("") }
 
-    BackHandler(enabled = pickerTargetDeck != null) {
-        pickerTargetDeck = null
-    }
-
     val topDeck = DualListenEngine.topDeck
     val bottomDeck = DualListenEngine.bottomDeck
 
@@ -115,186 +121,267 @@ fun DualListenScreen(
         label = "topDeckFlip"
     )
 
-    val pickerBlur by animateDpAsState(
-        targetValue = if (pickerTargetDeck != null) 16.dp else 0.dp,
+    val isAnyModalOpen = pickerTargetDeck != null
+    val animatedBlur by animateDpAsState(
+        targetValue = if (isAnyModalOpen) 28.dp else 0.dp,
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-        label = "dualPickerBlur"
+        label = "dualRootBlur"
     )
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .blur(pickerBlur)
-                .padding(horizontal = 14.dp)
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    GlassBackButton(
-                        isDark = isDark,
-                        onClick = {
-                            manager.triggerHapticFeedback(false)
-                            DualListenEngine.releaseAll()
-                            onBack()
-                        }
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text("Friend Mode", color = textColor, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("Split L & R earbuds • 2 independent songs", color = Color(0xFF64748B), fontSize = 11.5.sp)
-                    }
-                }
+    // Full-screen edge-to-edge Dialog (same pattern as AudioStudioScreen)
+    Dialog(
+        onDismissRequest = {
+            if (pickerTargetDeck != null) {
+                pickerTargetDeck = null
+            } else {
+                DualListenEngine.releaseAll()
+                onBack()
             }
-
-            if (topDeck != null && bottomDeck != null) {
-                val topAccent = if (topDeck.channel == EarbudChannel.LEFT) leftAccent else rightAccent
-                DualEarbudDeckCard(
-                    deck = topDeck,
-                    deckOwnerLabel = "Friend",
-                    deckAccent = topAccent,
-                    manager = manager,
-                    isDark = isDark,
-                    onPickMusic = {
-                        manager.triggerHapticFeedback(false)
-                        pickerTitle = if (topDeck.channel == EarbudChannel.LEFT) "Pick Music — Left Earbud" else "Pick Music — Right Earbud"
-                        pickerTargetDeck = topDeck
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .graphicsLayer { rotationZ = topFlipRotation }
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false
+        )
+    ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.let { win ->
+                win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                win.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT
+                )
+                win.setDimAmount(0f)
+                win.addFlags(
+                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 )
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val isFlipped = DualListenEngine.isTopDeckFlipped
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isFlipped) accent.copy(alpha = 0.20f) else Color.Transparent)
-                            .border(
-                                1.dp,
-                                if (isFlipped) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable {
-                                manager.triggerHapticFeedback(false)
-                                DualListenEngine.isTopDeckFlipped = !DualListenEngine.isTopDeckFlipped
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (isFlipped) "↻ Unflip Top" else "↻ Flip Top 180°",
-                            color = if (isFlipped) accent else textColor,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
-
-                    val anyPlaying = topDeck.isPlaying || bottomDeck.isPlaying
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(accent)
-                            .clickable {
-                                manager.triggerHapticFeedback(true)
-                                if (manager.isPlaying) manager.togglePlayPause()
-                                DualListenEngine.togglePlayPauseBoth()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (anyPlaying) "⏸ Pause Both" else "▶ Play Both",
-                            color = Color.White,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Transparent)
-                            .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                            .clickable {
-                                manager.triggerHapticFeedback(true)
-                                DualListenEngine.swapChannels()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "⇄ Swap L / R",
-                            color = textColor,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
+                val lp = win.attributes
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    lp.fitInsetsTypes = 0
+                    lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
+                win.attributes = lp
 
-                val bottomAccent = if (bottomDeck.channel == EarbudChannel.LEFT) leftAccent else rightAccent
-                DualEarbudDeckCard(
-                    deck = bottomDeck,
-                    deckOwnerLabel = "You",
-                    deckAccent = bottomAccent,
-                    manager = manager,
-                    isDark = isDark,
-                    onPickMusic = {
-                        manager.triggerHapticFeedback(false)
-                        pickerTitle = if (bottomDeck.channel == EarbudChannel.LEFT) "Pick Music — Left Earbud" else "Pick Music — Right Earbud"
-                        pickerTargetDeck = bottomDeck
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    win.isStatusBarContrastEnforced = false
+                    win.isNavigationBarContrastEnforced = false
+                }
+                @Suppress("DEPRECATION")
+                win.statusBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                win.navigationBarColor = android.graphics.Color.TRANSPARENT
+                WindowCompat.setDecorFitsSystemWindows(win, false)
 
-                Spacer(modifier = Modifier.height(6.dp))
+                val controller = WindowCompat.getInsetsController(win, win.decorView)
+                controller.isAppearanceLightStatusBars = !isDark && !isAnyModalOpen
+                controller.isAppearanceLightNavigationBars = !isDark
             }
         }
 
-        if (pickerTargetDeck != null) {
-            val target = pickerTargetDeck!!
-            DualDeckMusicPickerModal(
-                title = pickerTitle,
-                manager = manager,
-                isDark = isDark,
-                onDismiss = { pickerTargetDeck = null },
-                onSelectSongs = { songs, startSong, label, shuffle ->
-                    if (manager.isPlaying) manager.togglePlayPause()
-                    target.loadAndPlay(
-                        songs = songs,
-                        startSong = startSong,
-                        label = label,
-                        shuffle = shuffle
-                    )
-                    pickerTargetDeck = null
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(dynamicBg)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(animatedBlur)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        GlassBackButton(
+                            isDark = isDark,
+                            onClick = {
+                                manager.triggerHapticFeedback(false)
+                                DualListenEngine.releaseAll()
+                                onBack()
+                            }
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text("Friend Mode", color = textColor, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("Split L & R earbuds • 2 independent songs", color = Color(0xFF64748B), fontSize = 11.5.sp)
+                        }
+                    }
                 }
-            )
+
+                if (topDeck != null && bottomDeck != null) {
+                    val topAccent = if (topDeck.channel == EarbudChannel.LEFT) leftAccent else rightAccent
+                    DualEarbudDeckCard(
+                        deck = topDeck,
+                        deckOwnerLabel = "Friend",
+                        deckAccent = topAccent,
+                        manager = manager,
+                        isDark = isDark,
+                        onPickMusic = {
+                            manager.triggerHapticFeedback(false)
+                            pickerTitle = if (topDeck.channel == EarbudChannel.LEFT) "Pick Music — Left Earbud" else "Pick Music — Right Earbud"
+                            pickerTargetDeck = topDeck
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .graphicsLayer { rotationZ = topFlipRotation }
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val isFlipped = DualListenEngine.isTopDeckFlipped
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isFlipped) accent.copy(alpha = 0.20f) else Color.Transparent)
+                                .border(
+                                    1.dp,
+                                    if (isFlipped) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    DualListenEngine.isTopDeckFlipped = !DualListenEngine.isTopDeckFlipped
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isFlipped) "↻ Unflip Top" else "↻ Flip Top 180°",
+                                color = if (isFlipped) accent else textColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+
+                        val anyPlaying = topDeck.isPlaying || bottomDeck.isPlaying
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(accent)
+                                .clickable {
+                                    manager.triggerHapticFeedback(true)
+                                    if (manager.isPlaying) manager.togglePlayPause()
+                                    DualListenEngine.togglePlayPauseBoth()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (anyPlaying) "⏸ Pause Both" else "▶ Play Both",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.Transparent)
+                                .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    manager.triggerHapticFeedback(true)
+                                    DualListenEngine.swapChannels()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "⇄ Swap L / R",
+                                color = textColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    val bottomAccent = if (bottomDeck.channel == EarbudChannel.LEFT) leftAccent else rightAccent
+                    DualEarbudDeckCard(
+                        deck = bottomDeck,
+                        deckOwnerLabel = "You",
+                        deckAccent = bottomAccent,
+                        manager = manager,
+                        isDark = isDark,
+                        onPickMusic = {
+                            manager.triggerHapticFeedback(false)
+                            pickerTitle = if (bottomDeck.channel == EarbudChannel.LEFT) "Pick Music — Left Earbud" else "Pick Music — Right Earbud"
+                            pickerTargetDeck = bottomDeck
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+
+            // Edge-to-edge continuous scrim (covers status bar seamlessly, identical to AudioStudioScreen)
+            AnimatedVisibility(
+                visible = isAnyModalOpen,
+                enter = fadeIn(tween(240)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.zIndex(100f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(if (isDark) Color(0x77000000) else Color(0x4D000000))
+                )
+            }
+
+            if (pickerTargetDeck != null) {
+                val target = pickerTargetDeck!!
+                Box(modifier = Modifier.fillMaxSize().zIndex(200f)) {
+                    DualDeckMusicPickerModal(
+                        title = pickerTitle,
+                        manager = manager,
+                        isDark = isDark,
+                        onDismiss = { pickerTargetDeck = null },
+                        onSelectSongs = { songs, startSong, label, shuffle ->
+                            if (manager.isPlaying) manager.togglePlayPause()
+                            target.loadAndPlay(
+                                songs = songs,
+                                startSong = startSong,
+                                label = label,
+                                shuffle = shuffle
+                            )
+                            pickerTargetDeck = null
+                        }
+                    )
+                }
+            }
         }
     }
 }
@@ -599,13 +686,9 @@ private fun DualDeckMusicPickerModal(
 ) {
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
+    val dialogSurface = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
-    val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-
-    val scrimAlpha = (0.18f + (manager.frostedGlassOpacity * 0.28f)).coerceIn(0.18f, 0.45f)
-    val scrimColor = if (isDark) Color.Black.copy(alpha = scrimAlpha + 0.14f) else Color.Black.copy(alpha = scrimAlpha)
-    val sheetColor = manager.getCurrentDialogColor()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -636,8 +719,6 @@ private fun DualDeckMusicPickerModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(999f)
-            .background(scrimColor)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -647,15 +728,14 @@ private fun DualDeckMusicPickerModal(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxSize()
-                .padding(top = statusBarTopPadding + 104.dp)
+                .fillMaxHeight(0.82f)
                 .imePadding()
-                .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(sheetColor)
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .background(dialogSurface)
+                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
-                .padding(18.dp)
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 28.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
@@ -677,8 +757,8 @@ private fun DualDeckMusicPickerModal(
                         Text(
                             text = openedFolder ?: openedPlaylist?.name ?: title,
                             color = textColor,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -686,7 +766,7 @@ private fun DualDeckMusicPickerModal(
                     Text(
                         text = "✕",
                         color = Color(0xFF64748B),
-                        fontSize = 18.sp,
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.clickable { onDismiss() }.padding(6.dp)
                     )
@@ -766,7 +846,7 @@ private fun DualDeckMusicPickerModal(
                         LazyColumn(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 16.dp)
+                            contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
                             items(folderSongs, key = { it.id }) { song ->
                                 PickerSongRow(
@@ -819,7 +899,7 @@ private fun DualDeckMusicPickerModal(
                         LazyColumn(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 16.dp)
+                            contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
                             items(plSongs, key = { it.id }) { song ->
                                 PickerSongRow(
@@ -838,7 +918,7 @@ private fun DualDeckMusicPickerModal(
                         LazyColumn(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 16.dp)
+                            contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
                             items(folders, key = { it.first }) { (folderName, songsInFolder) ->
                                 val fColor = manager.getFolderColor(folderName)
@@ -890,7 +970,7 @@ private fun DualDeckMusicPickerModal(
                             LazyColumn(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                                contentPadding = PaddingValues(bottom = 16.dp)
+                                contentPadding = PaddingValues(bottom = 12.dp)
                             ) {
                                 items(manager.customPlaylists, key = { it.id }) { pl ->
                                     val plSongs = pl.songIds.mapNotNull { songLookup[it] }
@@ -955,7 +1035,7 @@ private fun DualDeckMusicPickerModal(
                         LazyColumn(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 16.dp)
+                            contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
                             items(filteredAllSongs, key = { it.id }) { song ->
                                 PickerSongRow(
