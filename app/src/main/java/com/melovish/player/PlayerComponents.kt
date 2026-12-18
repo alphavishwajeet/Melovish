@@ -127,11 +127,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -155,6 +152,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -1591,7 +1589,6 @@ fun FullPlayerSheet(
                     // =====================================================
                     when (activeLayout) {
                         MusicPlayerLayout.EDGE -> {
-                            // Top Header Bar placed ABOVE cover (exact Classic alignment, no black scrim)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1635,7 +1632,6 @@ fun FullPlayerSheet(
                                 }
                             }
 
-                            // Edge-to-Edge crop-free cover anchored cleanly below the header with 18% bottom alpha melt
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1669,7 +1665,6 @@ fun FullPlayerSheet(
                                         }
                                         .drawWithContent {
                                             drawContent()
-                                            // Seamless alpha melt on ONLY the bottom 18% of the album art itself (top 82% stays 100% crisp)
                                             drawRect(
                                                 brush = Brush.verticalGradient(
                                                     0.0f to Color.Black,
@@ -2016,7 +2011,6 @@ fun FullPlayerSheet(
                                 )
                             }
 
-                            // Crisp Framed Cover floating over the Full-Screen Blurred Glass Backdrop
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2226,7 +2220,6 @@ fun FullPlayerSheet(
                                 )
                             }
 
-                            // Modernised Translucent Retro Cassette Deck with Dual Spinning Reels
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2268,7 +2261,6 @@ fun FullPlayerSheet(
                                         }
                                         .padding(14.dp)
                                 ) {
-                                    // Cassette Album Art Label Window
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -2287,7 +2279,6 @@ fun FullPlayerSheet(
                                             )
                                         }
 
-                                        // Top Cassette Side Strip
                                         Row(
                                             modifier = Modifier
                                                 .align(Alignment.TopCenter)
@@ -2301,7 +2292,6 @@ fun FullPlayerSheet(
                                             Text(pageSong.audioFormat, color = userAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
                                         }
 
-                                        // Center Dual-Reel Tape Bridge
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth(0.84f)
@@ -2326,7 +2316,6 @@ fun FullPlayerSheet(
                                             RetroCassetteReel(angleDeg = discAngleDeg, accent = userAccent, modifier = Modifier.size(48.dp))
                                         }
 
-                                        // Bottom Cassette Trapezoid Deck Accent
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.BottomCenter)
@@ -2344,7 +2333,6 @@ fun FullPlayerSheet(
                         }
 
                         else -> {
-                            // MusicPlayerLayout.CLASSIC
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2620,7 +2608,6 @@ fun FullPlayerSheet(
                             }
                         )
 
-                        // A-B Section Loop Compact Control Bar
                         AnimatedVisibility(
                             visible = isCurrentActiveTrack && (showAbLoopControls || manager.abLoopStartMs != null || manager.isAbLoopActive),
                             enter = expandVertically() + fadeIn(),
@@ -2709,7 +2696,6 @@ fun FullPlayerSheet(
                             }
                         }
 
-                        // Transport Controls with Spring Bounce & Play/Pause Squircle Morph
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -3018,7 +3004,7 @@ fun FullPlayerSheet(
     }
 }
 // --- END OF PART 1 (Append Part 2 directly below this line) ---
-// Queue Sheet with 120Hz Floating Drag, Smooth Window-Space Edge Auto-Scroll & Virtual Hover Swapping
+// Queue Sheet with 120Hz Floating Drag, Unclamped Symmetrical Auto-Edge Scroll & Virtual Hover Swapping
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -3039,8 +3025,10 @@ fun QueueSheet(
     val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
     val itemHeightPx = with(density) { 72.dp.toPx() }
-    val edgeZonePx = with(density) { 70.dp.toPx() }
-    val maxScrollSpeedPxPerSec = with(density) { 640.dp.toPx() }
+    val edgeZonePx = with(density) { 84.dp.toPx() }
+    val extraReachPx = with(density) { 180.dp.toPx() }
+    val minScrollSpeedPxPerSec = with(density) { 150.dp.toPx() }
+    val maxScrollSpeedPxPerSec = with(density) { 2100.dp.toPx() }
 
     val tempQueue = remember { mutableStateListOf<Song>() }
 
@@ -3061,14 +3049,15 @@ fun QueueSheet(
 
     var draggingSongId by remember { mutableStateOf<Long?>(null) }
     var containerHeightPx by remember { mutableFloatStateOf(0f) }
-    var containerTopInWindow by remember { mutableFloatStateOf(0f) }
-    var fingerYInList by remember { mutableFloatStateOf(-1f) }
+    var fingerYInList by remember { mutableFloatStateOf(0f) }
     var grabOffsetY by remember { mutableFloatStateOf(itemHeightPx / 2f) }
 
     LaunchedEffect(draggingSongId) {
         onReorderStateChange(draggingSongId != null)
         if (draggingSongId != null) {
+            var currentVelocity = 0f
             var lastFrameTimeNanos = 0L
+            val totalRampPx = (edgeZonePx + extraReachPx).coerceAtLeast(1f)
 
             while (draggingSongId != null) {
                 val dt = withFrameNanos { currentFrameTimeNanos ->
@@ -3076,30 +3065,44 @@ fun QueueSheet(
                         lastFrameTimeNanos = currentFrameTimeNanos
                         0f
                     } else {
-                        val delta = ((currentFrameTimeNanos - lastFrameTimeNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
+                        val delta = ((currentFrameTimeNanos - lastFrameTimeNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                         lastFrameTimeNanos = currentFrameTimeNanos
                         delta
                     }
                 }
-                if (dt <= 0f || fingerYInList < 0f) continue
+                if (dt <= 0f) continue
 
-                if (containerHeightPx > (edgeZonePx * 2f)) {
-                    val bottomTriggerY = containerHeightPx - edgeZonePx
-                    val scrollSpeed: Float = when {
-                        fingerYInList <= edgeZonePx && listState.canScrollBackward -> {
-                            val ratio = (1f - (fingerYInList.coerceAtLeast(0f) / edgeZonePx)).coerceIn(0f, 1f)
-                            -(maxScrollSpeedPxPerSec * (ratio * ratio))
+                if (containerHeightPx > 0f) {
+                    val y = fingerYInList
+                    val bottomEdgeStart = (containerHeightPx - edgeZonePx).coerceAtLeast(edgeZonePx)
+
+                    // Symmetrical unclamped velocity ramp:
+                    // Pushing above top card (y < 0) or below bottom card (y > containerHeightPx)
+                    // smoothly accelerates all the way to the screen edges and decelerates as you come back in.
+                    val targetVelocity = when {
+                        y < edgeZonePx && listState.canScrollBackward -> {
+                            val penetration = (edgeZonePx - y).coerceAtLeast(0f)
+                            val t = (penetration / totalRampPx).coerceIn(0f, 1f)
+                            -(minScrollSpeedPxPerSec + (maxScrollSpeedPxPerSec - minScrollSpeedPxPerSec) * t.pow(1.75f))
                         }
-                        fingerYInList >= bottomTriggerY && listState.canScrollForward -> {
-                            val distFromBottom = (containerHeightPx - fingerYInList).coerceAtLeast(0f)
-                            val ratio = (1f - (distFromBottom / edgeZonePx)).coerceIn(0f, 1f)
-                            (maxScrollSpeedPxPerSec * (ratio * ratio))
+                        y > bottomEdgeStart && listState.canScrollForward -> {
+                            val penetration = (y - bottomEdgeStart).coerceAtLeast(0f)
+                            val t = (penetration / totalRampPx).coerceIn(0f, 1f)
+                            +(minScrollSpeedPxPerSec + (maxScrollSpeedPxPerSec - minScrollSpeedPxPerSec) * t.pow(1.75f))
                         }
                         else -> 0f
                     }
 
-                    if (scrollSpeed != 0f) {
-                        listState.dispatchRawDelta(scrollSpeed * dt)
+                    // Frame-rate independent exponential damping for buttery acceleration & glide stop
+                    val responsiveness = if (targetVelocity == 0f) 18f else 12f
+                    val alpha = 1f - exp(-responsiveness * dt)
+                    currentVelocity += (targetVelocity - currentVelocity) * alpha
+                    if (targetVelocity == 0f && abs(currentVelocity) < 8f) {
+                        currentVelocity = 0f
+                    }
+
+                    if (abs(currentVelocity) > 0.5f) {
+                        listState.dispatchRawDelta(currentVelocity * dt)
                     }
                 }
 
@@ -3107,7 +3110,7 @@ fun QueueSheet(
                 val visibleItems = listState.layoutInfo.visibleItemsInfo
                 val fromIndex = tempQueue.indexOfFirst { it.id == currentId }
                 if (fromIndex != -1 && visibleItems.isNotEmpty()) {
-                    val clampedY = fingerYInList.coerceIn(0f, containerHeightPx)
+                    val clampedY = fingerYInList.coerceIn(0f, containerHeightPx.coerceAtLeast(1f))
                     val hovered = visibleItems.minByOrNull { item ->
                         abs(clampedY - (item.offset + (item.size / 2f)))
                     }
@@ -3208,7 +3211,7 @@ fun QueueSheet(
                                 color = manager.getCurrentTextColor()
                             )
                             Text(
-                                text = "Hold and drag bars to reorder tracks",
+                                text = "Hold and drag any track to reorder",
                                 fontSize = 12.sp,
                                 color = Color(0xFF64748B)
                             )
@@ -3225,13 +3228,61 @@ fun QueueSheet(
                     }
                 }
 
+                // Gesture is attached to the list container (not individual cards) so touch & hold NEVER drops
+                // even when dragging past the top/bottom cards all the way to the phone screen edges.
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .onGloballyPositioned { coordinates ->
-                            containerHeightPx = coordinates.size.height.toFloat()
-                            containerTopInWindow = coordinates.positionInWindow().y
+                        .onSizeChanged { containerHeightPx = it.height.toFloat() }
+                        .pointerInput(Unit) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffset ->
+                                    val touchedItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                        startOffset.y >= item.offset && startOffset.y <= (item.offset + item.size)
+                                    }
+                                    if (touchedItem != null && touchedItem.index in tempQueue.indices) {
+                                        manager.triggerHapticFeedback(true)
+                                        val song = tempQueue[touchedItem.index]
+                                        fingerYInList = startOffset.y
+                                        grabOffsetY = (startOffset.y - touchedItem.offset).coerceIn(0f, touchedItem.size.toFloat())
+                                        draggingSongId = song.id
+                                    }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    if (draggingSongId != null) {
+                                        change.consume()
+                                        fingerYInList += dragAmount.y
+                                    }
+                                },
+                                onDragEnd = {
+                                    val draggedId = draggingSongId
+                                    if (draggedId != null) {
+                                        manager.triggerHapticFeedback(true)
+                                        val finalIndex = tempQueue.indexOfFirst { it.id == draggedId }
+                                        val originalIndex = manager.playbackQueue.indexOfFirst { it.id == draggedId }
+                                        if (finalIndex != -1 && originalIndex != -1 && finalIndex != originalIndex) {
+                                            val moved = tempQueue[finalIndex]
+                                            manager.moveQueueItem(originalIndex, finalIndex)
+                                            onItemMoved(moved, finalIndex)
+                                        }
+                                    }
+                                    draggingSongId = null
+                                },
+                                onDragCancel = {
+                                    val draggedId = draggingSongId
+                                    if (draggedId != null) {
+                                        val finalIndex = tempQueue.indexOfFirst { it.id == draggedId }
+                                        val originalIndex = manager.playbackQueue.indexOfFirst { it.id == draggedId }
+                                        if (finalIndex != -1 && originalIndex != -1 && finalIndex != originalIndex) {
+                                            val moved = tempQueue[finalIndex]
+                                            manager.moveQueueItem(originalIndex, finalIndex)
+                                            onItemMoved(moved, finalIndex)
+                                        }
+                                    }
+                                    draggingSongId = null
+                                }
+                            )
                         }
                 ) {
                     LazyColumn(
@@ -3246,7 +3297,6 @@ fun QueueSheet(
                         ) { _, song ->
                             val isCur = song.id == manager.currentSong?.id
                             val isBeingDragged = draggingSongId == song.id
-                            var rowTopInParent by remember { mutableFloatStateOf(0f) }
 
                             var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
                             LaunchedEffect(song.id) {
@@ -3259,9 +3309,6 @@ fun QueueSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.90f))
-                                    .onGloballyPositioned { coordinates ->
-                                        rowTopInParent = coordinates.positionInParent().y
-                                    }
                                     .graphicsLayer {
                                         alpha = if (isBeingDragged) 0.20f else 1f
                                     }
@@ -3353,50 +3400,8 @@ fun QueueSheet(
 
                                 Spacer(modifier = Modifier.width(12.dp))
 
-                                var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                                 Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .onGloballyPositioned { handleCoords = it }
-                                        .pointerInput(song.id) {
-                                            detectDragGesturesAfterLongPress(
-                                                onDragStart = { offset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    val coords = handleCoords
-                                                    if (coords != null && coords.isAttached) {
-                                                        fingerYInList = coords.localToWindow(offset).y - containerTopInWindow
-                                                        grabOffsetY = (fingerYInList - rowTopInParent).coerceIn(0f, itemHeightPx)
-                                                    } else {
-                                                        grabOffsetY = offset.y
-                                                        fingerYInList = rowTopInParent + offset.y
-                                                    }
-                                                    draggingSongId = song.id
-                                                },
-                                                onDrag = { change, _ ->
-                                                    change.consume()
-                                                    val coords = handleCoords
-                                                    if (coords != null && coords.isAttached) {
-                                                        fingerYInList = coords.localToWindow(change.position).y - containerTopInWindow
-                                                    }
-                                                },
-                                                onDragEnd = {
-                                                    manager.triggerHapticFeedback(true)
-                                                    val finalIndex = tempQueue.indexOfFirst { it.id == song.id }
-                                                    val originalIndex = manager.playbackQueue.indexOfFirst { it.id == song.id }
-                                                    if (finalIndex != -1 && originalIndex != -1 && finalIndex != originalIndex) {
-                                                        manager.moveQueueItem(originalIndex, finalIndex)
-                                                        onItemMoved(song, finalIndex)
-                                                    }
-                                                    draggingSongId = null
-                                                    fingerYInList = -1f
-                                                },
-                                                onDragCancel = {
-                                                    draggingSongId = null
-                                                    fingerYInList = -1f
-                                                }
-                                            )
-                                        },
+                                    modifier = Modifier.size(48.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     ReorderDragHandle(
@@ -3408,12 +3413,12 @@ fun QueueSheet(
                         }
                     }
 
-                    if (draggingSongId != null && fingerYInList >= -150f) {
+                    if (draggingSongId != null) {
                         val draggedSong = tempQueue.find { it.id == draggingSongId }
                         if (draggedSong != null) {
                             val floatingTop = (fingerYInList - grabOffsetY).coerceIn(
-                                -20f,
-                                (containerHeightPx - itemHeightPx + 40f).coerceAtLeast(0f)
+                                -16f,
+                                (containerHeightPx - itemHeightPx + 16f).coerceAtLeast(0f)
                             )
                             val draggedBmp = manager.getCachedAlbumArt(draggedSong.id)
 
@@ -3659,7 +3664,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
     val isProMode = AudioEffectsManager.isProEqModeActive
     var selectedParametricIdx by remember { mutableIntStateOf(0) }
 
-    // Live Peak LED telemetry for Pro Studio Mode
     var livePeak by remember { mutableFloatStateOf(0f) }
     var liveClip by remember { mutableStateOf(false) }
 
@@ -3744,7 +3748,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Mode Switcher: Basic (5-Band HW) vs Pro Studio (32-Bit Biquad DSP)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3786,7 +3789,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     if (isProMode) {
-                        // 1. Live Frequency Response Curve + Peak LED
                         item(key = "pro_curve_card") {
                             val preampDb = AudioEffectsManager.proEqPreampDb
                             val curveRefreshKey = listOf(
@@ -3898,7 +3900,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                             }
                         }
 
-                        // 2. Pro Sub-Mode Selector: 10-Band Graphic vs Parametric
                         item(key = "pro_submode_row") {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ProEqMode.values().forEach { sub ->
@@ -4154,7 +4155,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                             }
                         }
 
-                        // 3. Preamp Gain & Soft-Knee Limiter Guard
                         item(key = "pro_preamp_limiter") {
                             Column(
                                 modifier = Modifier
@@ -4214,7 +4214,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                             }
                         }
                     } else {
-                        // BASIC 5-BAND HARDWARE MODE
                         item(key = "basic_presets") {
                             Text("Sound Presets", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(modifier = Modifier.height(8.dp))
@@ -4290,7 +4289,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         }
                     }
 
-                    // Shared Effects: Bass Boost, 3D Surround, Remove Vocals, Stop Bass
                     item(key = "shared_bass_virt") {
                         Column(
                             modifier = Modifier
@@ -4846,7 +4844,6 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     }
                 }
 
-                // Phase 2: Shake-to-Extend Section
                 Spacer(modifier = Modifier.height(16.dp))
                 Column(
                     modifier = Modifier
