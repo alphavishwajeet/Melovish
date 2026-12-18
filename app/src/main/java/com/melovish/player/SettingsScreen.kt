@@ -529,20 +529,6 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     SettingSwitchRow(
-                        icon = "〰️",
-                        title = "Waveform Seekbar",
-                        subtitle = "Real audio waveform with 3D liquid glass playhead.",
-                        checked = manager.isWaveformSeekbarEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.toggleWaveformSeekbar(it)
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    SettingSwitchRow(
                         icon = "💫",
                         title = "Reactive Album Glow",
                         subtitle = "Beat-synced ambient halo behind album art.",
@@ -552,6 +538,20 @@ fun SettingsScreen(
                     ) {
                         manager.triggerHapticFeedback(false)
                         manager.toggleReactiveGlow(it)
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    SettingSwitchRow(
+                        icon = "〰️",
+                        title = "Waveform Seekbar",
+                        subtitle = "Real audio waveform with 3D liquid glass playhead.",
+                        checked = manager.isWaveformSeekbarEnabled,
+                        textColor = textColor,
+                        accentColor = accent
+                    ) {
+                        manager.triggerHapticFeedback(false)
+                        manager.toggleWaveformSeekbar(it)
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
