@@ -324,9 +324,9 @@ object DualListenEngine {
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
 
-    var topDeck: DualDeckController? = null
+    var topDeck by mutableStateOf<DualDeckController?>(null)
         private set
-    var bottomDeck: DualDeckController? = null
+    var bottomDeck by mutableStateOf<DualDeckController?>(null)
         private set
 
     var isChannelsSwapped by mutableStateOf(false)
