@@ -1,9 +1,11 @@
 package com.melovish.player
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -17,7 +19,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -78,7 +83,6 @@ fun DualListenScreen(
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
 
-    // Distinct accent tints for Left & Right earbuds
     val leftAccent = accent
     val rightAccent = remember(accent) { Color(0xFF10B981) }
 
@@ -111,17 +115,21 @@ fun DualListenScreen(
         label = "topDeckFlip"
     )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 14.dp)
-            .navigationBarsPadding()
-    ) {
+    val pickerBlur by animateDpAsState(
+        targetValue = if (pickerTargetDeck != null) 22.dp else 0.dp,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "dualPickerBlur"
+    )
+
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .blur(pickerBlur)
+                .padding(horizontal = 14.dp)
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Top Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -147,7 +155,6 @@ fun DualListenScreen(
             }
 
             if (topDeck != null && bottomDeck != null) {
-                // TOP DECK (Friend / Flippable 180°)
                 val topAccent = if (topDeck.channel == EarbudChannel.LEFT) leftAccent else rightAccent
                 DualEarbudDeckCard(
                     deck = topDeck,
@@ -166,7 +173,6 @@ fun DualListenScreen(
                         .graphicsLayer { rotationZ = topFlipRotation }
                 )
 
-                // MIDDLE CONTROL BAR (Flip Top 180°, Play/Pause Both, Swap L↔R)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -250,7 +256,6 @@ fun DualListenScreen(
                     }
                 }
 
-                // BOTTOM DECK (You)
                 val bottomAccent = if (bottomDeck.channel == EarbudChannel.LEFT) leftAccent else rightAccent
                 DualEarbudDeckCard(
                     deck = bottomDeck,
@@ -272,7 +277,6 @@ fun DualListenScreen(
             }
         }
 
-        // MUSIC PICKER MODAL FOR SELECTED DECK
         if (pickerTargetDeck != null) {
             val target = pickerTargetDeck!!
             DualDeckMusicPickerModal(
@@ -308,7 +312,6 @@ private fun DualEarbudDeckCard(
 ) {
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
-    val glassBorderBrush = manager.getGlassBorderBrush()
     val song = deck.currentSong
 
     var artBmp by remember(song?.id) {
@@ -342,7 +345,6 @@ private fun DualEarbudDeckCard(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Row 1: Earbud Badge + Source + Pick Button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -388,7 +390,6 @@ private fun DualEarbudDeckCard(
             }
         }
 
-        // Row 2: Album Art + Track Title & Artist
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -446,7 +447,6 @@ private fun DualEarbudDeckCard(
             }
         }
 
-        // Row 3: Seekbar
         Column(modifier = Modifier.fillMaxWidth()) {
             val dur = deck.duration.coerceAtLeast(1L)
             MelovishPillSlider(
@@ -470,7 +470,6 @@ private fun DualEarbudDeckCard(
             }
         }
 
-        // Row 4: Transport Controls
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -555,7 +554,6 @@ private fun DualEarbudDeckCard(
             )
         }
 
-        // Row 5: Independent Earbud Volume Slider
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -601,9 +599,18 @@ private fun DualDeckMusicPickerModal(
 ) {
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
-    val dialogBg = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
+    val scrimAlpha = (0.48f + (manager.frostedGlassOpacity * 0.25f)).coerceIn(0.45f, 0.78f)
+    val sheetAlpha = (0.76f + (manager.frostedGlassOpacity * 0.20f)).coerceIn(0.76f, 0.96f)
+    val sheetColor = if (isDark) Color(0xFF0F172A).copy(alpha = sheetAlpha) else Color(0xFFF8FAFC).copy(alpha = sheetAlpha)
+    val backdropBrush = Brush.verticalGradient(
+        0.0f to (if (isDark) Color(0xFF090D16) else Color(0xFFE2E8F0)).copy(alpha = (scrimAlpha + 0.14f).coerceAtMost(0.90f)),
+        0.25f to Color.Black.copy(alpha = scrimAlpha),
+        1.0f to Color.Black.copy(alpha = (scrimAlpha + 0.10f).coerceAtMost(0.88f))
+    )
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -635,7 +642,7 @@ private fun DualDeckMusicPickerModal(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(999f)
-            .background(if (isDark) Color(0x88000000) else Color(0x55000000))
+            .background(backdropBrush)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -645,11 +652,12 @@ private fun DualDeckMusicPickerModal(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.84f)
+                .fillMaxSize()
+                .padding(top = statusBarTopPadding + 140.dp)
                 .imePadding()
                 .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(dialogBg)
+                .background(sheetColor)
                 .border(1.4.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
                 .padding(18.dp)
@@ -692,7 +700,6 @@ private fun DualDeckMusicPickerModal(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 if (openedFolder == null && openedPlaylist == null) {
-                    // Tab Switcher: Folders | Playlists | All Songs
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
