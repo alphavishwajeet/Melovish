@@ -116,7 +116,7 @@ fun DualListenScreen(
     )
 
     val pickerBlur by animateDpAsState(
-        targetValue = if (pickerTargetDeck != null) 22.dp else 0.dp,
+        targetValue = if (pickerTargetDeck != null) 16.dp else 0.dp,
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "dualPickerBlur"
     )
@@ -603,14 +603,9 @@ private fun DualDeckMusicPickerModal(
     val accent = manager.accentColor
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-    val scrimAlpha = (0.48f + (manager.frostedGlassOpacity * 0.25f)).coerceIn(0.45f, 0.78f)
-    val sheetAlpha = (0.76f + (manager.frostedGlassOpacity * 0.20f)).coerceIn(0.76f, 0.96f)
-    val sheetColor = if (isDark) Color(0xFF0F172A).copy(alpha = sheetAlpha) else Color(0xFFF8FAFC).copy(alpha = sheetAlpha)
-    val backdropBrush = Brush.verticalGradient(
-        0.0f to (if (isDark) Color(0xFF090D16) else Color(0xFFE2E8F0)).copy(alpha = (scrimAlpha + 0.14f).coerceAtMost(0.90f)),
-        0.25f to Color.Black.copy(alpha = scrimAlpha),
-        1.0f to Color.Black.copy(alpha = (scrimAlpha + 0.10f).coerceAtMost(0.88f))
-    )
+    val scrimAlpha = (0.18f + (manager.frostedGlassOpacity * 0.28f)).coerceIn(0.18f, 0.45f)
+    val scrimColor = if (isDark) Color.Black.copy(alpha = scrimAlpha + 0.14f) else Color.Black.copy(alpha = scrimAlpha)
+    val sheetColor = manager.getCurrentDialogColor()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -642,7 +637,7 @@ private fun DualDeckMusicPickerModal(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(999f)
-            .background(backdropBrush)
+            .background(scrimColor)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -653,12 +648,12 @@ private fun DualDeckMusicPickerModal(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxSize()
-                .padding(top = statusBarTopPadding + 140.dp)
+                .padding(top = statusBarTopPadding + 104.dp)
                 .imePadding()
                 .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(sheetColor)
-                .border(1.4.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
                 .padding(18.dp)
         ) {
