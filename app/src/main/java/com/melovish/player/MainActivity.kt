@@ -130,10 +130,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -160,6 +157,8 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -3342,7 +3341,7 @@ fun FolderSongsScreen(
 }
 
 // =========================================================================
-// 📌 MANAGE PLAYLISTS DIALOG (With 120Hz Floating Drag & Smooth Window-Space Edge Auto-Scroll)
+// 📌 MANAGE PLAYLISTS DIALOG (120Hz Floating Drag, Right-Handle Lock & Symmetrical Auto-Edge Scroll)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3360,8 +3359,10 @@ fun ManagePlaylistsDialog(
     val listState = rememberLazyListState()
 
     val itemHeightPx = with(density) { 68.dp.toPx() }
-    val edgeZonePx = with(density) { 60.dp.toPx() }
-    val maxScrollSpeedPxPerSec = with(density) { 640.dp.toPx() }
+    val edgeZonePx = with(density) { 84.dp.toPx() }
+    val extraReachPx = with(density) { 180.dp.toPx() }
+    val minScrollSpeedPxPerSec = with(density) { 150.dp.toPx() }
+    val maxScrollSpeedPxPerSec = with(density) { 2100.dp.toPx() }
 
     val tempList = remember { mutableStateListOf<Playlist>() }
 
@@ -3372,8 +3373,7 @@ fun ManagePlaylistsDialog(
 
     var draggingPlaylistId by remember { mutableStateOf<String?>(null) }
     var containerHeightPx by remember { mutableFloatStateOf(0f) }
-    var containerTopInWindow by remember { mutableFloatStateOf(0f) }
-    var fingerYInList by remember { mutableFloatStateOf(-1f) }
+    var fingerYInList by remember { mutableFloatStateOf(0f) }
     var grabOffsetY by remember { mutableFloatStateOf(itemHeightPx / 2f) }
 
     val dialogScrollInterceptor = remember {
@@ -3388,7 +3388,9 @@ fun ManagePlaylistsDialog(
 
     LaunchedEffect(draggingPlaylistId) {
         if (draggingPlaylistId != null) {
+            var currentVelocity = 0f
             var lastFrameTimeNanos = 0L
+            val totalRampPx = (edgeZonePx + extraReachPx).coerceAtLeast(1f)
 
             while (draggingPlaylistId != null) {
                 val dt = withFrameNanos { currentFrameTimeNanos ->
@@ -3396,30 +3398,44 @@ fun ManagePlaylistsDialog(
                         lastFrameTimeNanos = currentFrameTimeNanos
                         0f
                     } else {
-                        val delta = ((currentFrameTimeNanos - lastFrameTimeNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
+                        val delta = ((currentFrameTimeNanos - lastFrameTimeNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                         lastFrameTimeNanos = currentFrameTimeNanos
                         delta
                     }
                 }
-                if (dt <= 0f || fingerYInList < 0f) continue
+                if (dt <= 0f) continue
 
-                if (containerHeightPx > (edgeZonePx * 2.5f)) {
-                    val bottomTriggerY = containerHeightPx - edgeZonePx
-                    val scrollSpeed: Float = when {
-                        fingerYInList <= edgeZonePx && listState.canScrollBackward -> {
-                            val ratio = (1f - (fingerYInList.coerceAtLeast(0f) / edgeZonePx)).coerceIn(0f, 1f)
-                            -(maxScrollSpeedPxPerSec * (ratio * ratio))
+                if (containerHeightPx > 0f) {
+                    val y = fingerYInList
+                    val bottomEdgeStart = (containerHeightPx - edgeZonePx).coerceAtLeast(edgeZonePx)
+
+                    // Symmetrical unclamped velocity ramp:
+                    // Accelerates smoothly above the top card (y < 0) and below the bottom card (y > containerHeightPx)
+                    // all the way to the screen edges, and decelerates cleanly as you pull back inward.
+                    val targetVelocity = when {
+                        y < edgeZonePx && listState.canScrollBackward -> {
+                            val penetration = (edgeZonePx - y).coerceAtLeast(0f)
+                            val t = (penetration / totalRampPx).coerceIn(0f, 1f)
+                            -(minScrollSpeedPxPerSec + (maxScrollSpeedPxPerSec - minScrollSpeedPxPerSec) * t.pow(1.75f))
                         }
-                        fingerYInList >= bottomTriggerY && listState.canScrollForward -> {
-                            val distFromBottom = (containerHeightPx - fingerYInList).coerceAtLeast(0f)
-                            val ratio = (1f - (distFromBottom / edgeZonePx)).coerceIn(0f, 1f)
-                            (maxScrollSpeedPxPerSec * (ratio * ratio))
+                        y > bottomEdgeStart && listState.canScrollForward -> {
+                            val penetration = (y - bottomEdgeStart).coerceAtLeast(0f)
+                            val t = (penetration / totalRampPx).coerceIn(0f, 1f)
+                            +(minScrollSpeedPxPerSec + (maxScrollSpeedPxPerSec - minScrollSpeedPxPerSec) * t.pow(1.75f))
                         }
                         else -> 0f
                     }
 
-                    if (scrollSpeed != 0f) {
-                        listState.dispatchRawDelta(scrollSpeed * dt)
+                    // Frame-rate independent exponential damping for buttery acceleration & glide stop
+                    val responsiveness = if (targetVelocity == 0f) 18f else 12f
+                    val alpha = 1f - exp(-responsiveness * dt)
+                    currentVelocity += (targetVelocity - currentVelocity) * alpha
+                    if (targetVelocity == 0f && abs(currentVelocity) < 8f) {
+                        currentVelocity = 0f
+                    }
+
+                    if (abs(currentVelocity) > 0.5f) {
+                        listState.dispatchRawDelta(currentVelocity * dt)
                     }
                 }
 
@@ -3427,7 +3443,7 @@ fun ManagePlaylistsDialog(
                 val visibleItems = listState.layoutInfo.visibleItemsInfo
                 val fromIndex = tempList.indexOfFirst { it.id == currentId }
                 if (fromIndex != -1 && visibleItems.isNotEmpty()) {
-                    val clampedY = fingerYInList.coerceIn(0f, containerHeightPx)
+                    val clampedY = fingerYInList.coerceIn(0f, containerHeightPx.coerceAtLeast(1f))
                     val hovered = visibleItems.minByOrNull { item ->
                         abs(clampedY - (item.offset + (item.size / 2f)))
                     }
@@ -3488,7 +3504,7 @@ fun ManagePlaylistsDialog(
                 ) {
                     Column {
                         Text("Manage Playlists", color = textColor, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                        Text("Add, remove or reorder favourite items", color = Color(0xFF64748B), fontSize = 12.sp)
+                        Text("Hold and drag bars to reorder playlists", color = Color(0xFF64748B), fontSize = 12.sp)
                     }
                     Button(
                         onClick = {
@@ -3504,13 +3520,50 @@ fun ManagePlaylistsDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
+                // Gesture is attached to the list container (restricted to the right-side handle zone on start)
+                // so touch & hold NEVER drops even when dragging past the top/bottom cards to the phone screen edges.
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .onGloballyPositioned { coordinates ->
-                            containerHeightPx = coordinates.size.height.toFloat()
-                            containerTopInWindow = coordinates.positionInWindow().y
+                        .onSizeChanged { containerHeightPx = it.height.toFloat() }
+                        .pointerInput(Unit) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffset ->
+                                    val handleZoneWidthPx = 68.dp.toPx()
+                                    if (startOffset.x < size.width - handleZoneWidthPx) return@detectDragGesturesAfterLongPress
+
+                                    val touchedItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                        startOffset.y >= item.offset && startOffset.y <= (item.offset + item.size)
+                                    }
+                                    if (touchedItem != null && touchedItem.index in tempList.indices) {
+                                        manager.triggerHapticFeedback(true)
+                                        val pl = tempList[touchedItem.index]
+                                        fingerYInList = startOffset.y
+                                        grabOffsetY = (startOffset.y - touchedItem.offset).coerceIn(0f, touchedItem.size.toFloat())
+                                        draggingPlaylistId = pl.id
+                                    }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    if (draggingPlaylistId != null) {
+                                        change.consume()
+                                        fingerYInList += dragAmount.y
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (draggingPlaylistId != null) {
+                                        manager.triggerHapticFeedback(true)
+                                        manager.reorderCustomPlaylists(tempList)
+                                    }
+                                    draggingPlaylistId = null
+                                },
+                                onDragCancel = {
+                                    if (draggingPlaylistId != null) {
+                                        manager.reorderCustomPlaylists(tempList)
+                                    }
+                                    draggingPlaylistId = null
+                                }
+                            )
                         }
                 ) {
                     LazyColumn(
@@ -3523,15 +3576,11 @@ fun ManagePlaylistsDialog(
                             key = { _, pl -> pl.id }
                         ) { _, pl ->
                             val isBeingDragged = draggingPlaylistId == pl.id
-                            var rowTopInParent by remember { mutableFloatStateOf(0f) }
 
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.90f))
-                                    .onGloballyPositioned { coordinates ->
-                                        rowTopInParent = coordinates.positionInParent().y
-                                    }
                                     .graphicsLayer {
                                         alpha = if (isBeingDragged) 0.20f else 1f
                                     }
@@ -3562,9 +3611,11 @@ fun ManagePlaylistsDialog(
                                             .clip(CircleShape)
                                             .background(Color(0x1AEF4444))
                                             .clickable {
-                                                manager.triggerHapticFeedback(true)
-                                                manager.removePlaylist(pl)
-                                                tempList.remove(pl)
+                                                if (draggingPlaylistId == null) {
+                                                    manager.triggerHapticFeedback(true)
+                                                    manager.removePlaylist(pl)
+                                                    tempList.remove(pl)
+                                                }
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -3573,44 +3624,8 @@ fun ManagePlaylistsDialog(
 
                                     Spacer(modifier = Modifier.width(8.dp))
 
-                                    var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                                     Box(
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .onGloballyPositioned { handleCoords = it }
-                                            .pointerInput(pl.id) {
-                                                detectDragGesturesAfterLongPress(
-                                                    onDragStart = { offset ->
-                                                        manager.triggerHapticFeedback(true)
-                                                        val coords = handleCoords
-                                                        if (coords != null && coords.isAttached) {
-                                                            fingerYInList = coords.localToWindow(offset).y - containerTopInWindow
-                                                            grabOffsetY = (fingerYInList - rowTopInParent).coerceIn(0f, itemHeightPx)
-                                                        } else {
-                                                            grabOffsetY = offset.y
-                                                            fingerYInList = rowTopInParent + offset.y
-                                                        }
-                                                        draggingPlaylistId = pl.id
-                                                    },
-                                                    onDrag = { change, _ ->
-                                                        change.consume()
-                                                        val coords = handleCoords
-                                                        if (coords != null && coords.isAttached) {
-                                                            fingerYInList = coords.localToWindow(change.position).y - containerTopInWindow
-                                                        }
-                                                    },
-                                                    onDragEnd = {
-                                                        manager.triggerHapticFeedback(true)
-                                                        manager.reorderCustomPlaylists(tempList)
-                                                        draggingPlaylistId = null
-                                                        fingerYInList = -1f
-                                                    },
-                                                    onDragCancel = {
-                                                        draggingPlaylistId = null
-                                                        fingerYInList = -1f
-                                                    }
-                                                )
-                                            },
+                                        modifier = Modifier.size(42.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         ReorderDragHandle(
@@ -3623,12 +3638,12 @@ fun ManagePlaylistsDialog(
                         }
                     }
 
-                    if (draggingPlaylistId != null && fingerYInList >= -150f) {
+                    if (draggingPlaylistId != null) {
                         val draggedPl = tempList.find { it.id == draggingPlaylistId }
                         if (draggedPl != null) {
                             val floatingTop = (fingerYInList - grabOffsetY).coerceIn(
-                                -20f,
-                                (containerHeightPx - itemHeightPx + 40f).coerceAtLeast(0f)
+                                -16f,
+                                (containerHeightPx - itemHeightPx + 16f).coerceAtLeast(0f)
                             )
                             Row(
                                 modifier = Modifier
