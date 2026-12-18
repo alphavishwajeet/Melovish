@@ -13,8 +13,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.audio.ChannelMixingAudioProcessor
-import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -28,6 +28,135 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.nio.ByteBuffer
+
+/**
+ * Always-active real-time PCM L/R channel router & mono mixer.
+ * Shared by DualListenEngine (Friend Mode) and MusicManager (Mono Audio L/R balance).
+ */
+@UnstableApi
+class StereoPanAudioProcessor(
+    initialMixToMono: Boolean = false,
+    initialLeftGain: Float = 1f,
+    initialRightGain: Float = 1f
+) : BaseAudioProcessor() {
+
+    @Volatile
+    var mixToMono: Boolean = initialMixToMono
+
+    @Volatile
+    var leftGain: Float = initialLeftGain.coerceIn(0f, 1f)
+
+    @Volatile
+    var rightGain: Float = initialRightGain.coerceIn(0f, 1f)
+
+    fun setChannelRouting(mono: Boolean, left: Float, right: Float) {
+        mixToMono = mono
+        leftGain = left.coerceIn(0f, 1f)
+        rightGain = right.coerceIn(0f, 1f)
+    }
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        val encoding = inputAudioFormat.encoding
+        if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) {
+            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        }
+        val channels = inputAudioFormat.channelCount
+        if (channels != 1 && channels != 2) {
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+        // Always output 2-channel stereo so isActive() remains true and mono tracks can pan strictly L or R
+        return AudioProcessor.AudioFormat(
+            inputAudioFormat.sampleRate,
+            2,
+            encoding
+        )
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        var position = inputBuffer.position()
+        val limit = inputBuffer.limit()
+        val inputChannels = inputAudioFormat.channelCount
+        val encoding = inputAudioFormat.encoding
+        val bytesPerSample = if (encoding == C.ENCODING_PCM_FLOAT) 4 else 2
+        val frameCount = (limit - position) / (inputChannels * bytesPerSample)
+        if (frameCount <= 0) return
+
+        val outputSize = frameCount * 2 * bytesPerSample
+        val out = replaceOutputBuffer(outputSize)
+
+        val mono = mixToMono
+        val lGain = leftGain
+        val rGain = rightGain
+
+        if (encoding == C.ENCODING_PCM_16BIT) {
+            if (inputChannels == 2) {
+                while (position + 4 <= limit) {
+                    val rawL = inputBuffer.getShort(position).toFloat()
+                    val rawR = inputBuffer.getShort(position + 2).toFloat()
+                    val srcL: Float
+                    val srcR: Float
+                    if (mono) {
+                        val m = (rawL + rawR) * 0.5f
+                        srcL = m
+                        srcR = m
+                    } else {
+                        srcL = rawL
+                        srcR = rawR
+                    }
+                    val outL = (srcL * lGain).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    val outR = (srcR * rGain).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    out.putShort(outL)
+                    out.putShort(outR)
+                    position += 4
+                }
+            } else {
+                while (position + 2 <= limit) {
+                    val m = inputBuffer.getShort(position).toFloat()
+                    val outL = (m * lGain).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    val outR = (m * rGain).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    out.putShort(outL)
+                    out.putShort(outR)
+                    position += 2
+                }
+            }
+        } else if (encoding == C.ENCODING_PCM_FLOAT) {
+            if (inputChannels == 2) {
+                while (position + 8 <= limit) {
+                    val rawL = inputBuffer.getFloat(position)
+                    val rawR = inputBuffer.getFloat(position + 4)
+                    val srcL: Float
+                    val srcR: Float
+                    if (mono) {
+                        val m = (rawL + rawR) * 0.5f
+                        srcL = m
+                        srcR = m
+                    } else {
+                        srcL = rawL
+                        srcR = rawR
+                    }
+                    out.putFloat((srcL * lGain).coerceIn(-1f, 1f))
+                    out.putFloat((srcR * rGain).coerceIn(-1f, 1f))
+                    position += 8
+                }
+            } else {
+                while (position + 4 <= limit) {
+                    val m = inputBuffer.getFloat(position)
+                    out.putFloat((m * lGain).coerceIn(-1f, 1f))
+                    out.putFloat((m * rGain).coerceIn(-1f, 1f))
+                    position += 4
+                }
+            }
+        }
+
+        inputBuffer.position(position)
+        out.flip()
+    }
+}
 
 enum class EarbudChannel {
     LEFT, RIGHT
@@ -38,7 +167,11 @@ class DualDeckController(
     context: Context,
     initialChannel: EarbudChannel
 ) {
-    private val channelMixer = ChannelMixingAudioProcessor()
+    private val stereoPanProcessor = StereoPanAudioProcessor(
+        initialMixToMono = true,
+        initialLeftGain = if (initialChannel == EarbudChannel.LEFT) 1f else 0f,
+        initialRightGain = if (initialChannel == EarbudChannel.RIGHT) 1f else 0f
+    )
 
     var channel by mutableStateOf(initialChannel)
         private set
@@ -62,7 +195,7 @@ class DualDeckController(
             enableAudioTrackPlaybackParams: Boolean
         ): AudioSink {
             return DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf(channelMixer))
+                .setAudioProcessors(arrayOf(stereoPanProcessor))
                 .setEnableFloatOutput(false)
                 .build()
         }
@@ -85,7 +218,7 @@ class DualDeckController(
         }
 
     init {
-        applyPanMatrix(initialChannel)
+        applyPan(initialChannel)
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -121,28 +254,15 @@ class DualDeckController(
     @JvmName("updateChannel")
     fun setChannel(newChannel: EarbudChannel) {
         channel = newChannel
-        applyPanMatrix(newChannel)
+        applyPan(newChannel)
     }
 
-    private fun applyPanMatrix(target: EarbudChannel) {
-        try {
-            // Stereo (2ch -> 2ch): row-major [out0_in0, out0_in1, out1_in0, out1_in1]
-            // LEFT  -> only out0 (left) gets signal; out1 (right) is 0
-            // RIGHT -> only out1 (right) gets signal; out0 (left) is 0
-            val stereoToEarbud = if (target == EarbudChannel.LEFT) {
-                ChannelMixingMatrix(2, 2, floatArrayOf(1.0f, 0.0f, 0.0f, 0.0f))
-            } else {
-                ChannelMixingMatrix(2, 2, floatArrayOf(0.0f, 0.0f, 0.0f, 1.0f))
-            }
-            // Mono (1ch -> 2ch): route strictly to target earbud
-            val monoToEarbud = if (target == EarbudChannel.LEFT) {
-                ChannelMixingMatrix(1, 2, floatArrayOf(1.0f, 0.0f))
-            } else {
-                ChannelMixingMatrix(1, 2, floatArrayOf(0.0f, 1.0f))
-            }
-            channelMixer.putChannelMixingMatrix(stereoToEarbud)
-            channelMixer.putChannelMixingMatrix(monoToEarbud)
-        } catch (_: Exception) {}
+    private fun applyPan(target: EarbudChannel) {
+        if (target == EarbudChannel.LEFT) {
+            stereoPanProcessor.setChannelRouting(mono = true, left = 1f, right = 0f)
+        } else {
+            stereoPanProcessor.setChannelRouting(mono = true, left = 0f, right = 1f)
+        }
     }
 
     private fun buildMediaItem(song: Song): MediaItem {
@@ -189,7 +309,7 @@ class DualDeckController(
         player.setMediaItems(mediaItems, startIdx, 0L)
         player.repeatMode = if (isRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
         player.volume = volume
-        applyPanMatrix(channel)
+        applyPan(channel)
         player.prepare()
         player.play()
         isPlaying = true
