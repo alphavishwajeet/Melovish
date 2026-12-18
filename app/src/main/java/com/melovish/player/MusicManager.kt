@@ -900,6 +900,7 @@ class MusicManager(val context: Context) {
     var volumeBoostLevel by mutableFloatStateOf(prefs.getFloat("vol_boost", 100f))
     var isMonoAudio by mutableStateOf(prefs.getBoolean("mono", false))
     var monoChannelBalance by mutableFloatStateOf(prefs.getFloat("mono_channel_balance", 0f).coerceIn(-1f, 1f))
+        private set
 
     var userSelectedAudioOutput by mutableStateOf("Auto")
     var effectiveAudioOutput by mutableStateOf("Phone")
@@ -1862,6 +1863,7 @@ class MusicManager(val context: Context) {
         applyChannelMixing()
     }
 
+        @JvmName("updateMonoChannelBalance")
     fun setMonoChannelBalance(balance: Float) {
         val clamped = balance.coerceIn(-1f, 1f)
         monoChannelBalance = clamped

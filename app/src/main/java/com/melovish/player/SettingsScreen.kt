@@ -210,6 +210,10 @@ fun SettingsScreen(
             AudioStudioScreen(manager = manager, onBack = { activeSubScreen = null })
             return
         }
+        "friend_mode" -> {
+            DualListenScreen(manager = manager, onBack = { activeSubScreen = null })
+            return
+        }
     }
 
     val avatarPath = manager.profileImagePath
@@ -1006,6 +1010,38 @@ fun SettingsScreen(
                                 isDark = isDark,
                                 dotCount = 10
                             )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("🎧", fontSize = 20.sp)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text("Friend Mode", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Play different songs in L & R earbuds.", color = Color(0xFF64748B), fontSize = 12.sp)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(false)
+                                activeSubScreen = "friend_mode"
+                            },
+                            modifier = Modifier.width(92.dp).height(40.dp),
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
