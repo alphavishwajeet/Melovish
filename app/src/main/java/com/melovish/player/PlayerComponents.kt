@@ -3004,7 +3004,7 @@ fun FullPlayerSheet(
     }
 }
 // --- END OF PART 1 (Append Part 2 directly below this line) ---
-// Queue Sheet with 120Hz Floating Drag, Unclamped Symmetrical Auto-Edge Scroll & Virtual Hover Swapping
+// Queue Sheet with 120Hz Floating Drag, Right-Handle Lock, Unclamped Symmetrical Auto-Edge Scroll & Virtual Hover Swapping
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -3211,7 +3211,7 @@ fun QueueSheet(
                                 color = manager.getCurrentTextColor()
                             )
                             Text(
-                                text = "Hold and drag any track to reorder",
+                                text = "Hold and drag bars to reorder tracks",
                                 fontSize = 12.sp,
                                 color = Color(0xFF64748B)
                             )
@@ -3228,8 +3228,8 @@ fun QueueSheet(
                     }
                 }
 
-                // Gesture is attached to the list container (not individual cards) so touch & hold NEVER drops
-                // even when dragging past the top/bottom cards all the way to the phone screen edges.
+                // Gesture is attached to the list container (restricted to the right-side handle zone on start)
+                // so touch & hold NEVER drops even when dragging past the top/bottom cards to the phone screen edges.
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -3238,6 +3238,9 @@ fun QueueSheet(
                         .pointerInput(Unit) {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { startOffset ->
+                                    val handleZoneWidthPx = 72.dp.toPx()
+                                    if (startOffset.x < size.width - handleZoneWidthPx) return@detectDragGesturesAfterLongPress
+
                                     val touchedItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
                                         startOffset.y >= item.offset && startOffset.y <= (item.offset + item.size)
                                     }
