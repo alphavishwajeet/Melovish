@@ -1103,6 +1103,7 @@ fun SettingsScreen(
                                     .fillMaxWidth()
                                     .height(34.dp)
                                     .pointerInput(Unit) {
+                                        val touchSlop = viewConfiguration.touchSlop
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
                                             val trackPadding = 8.dp.toPx()
@@ -1122,16 +1123,39 @@ fun SettingsScreen(
                                                 manager.updateFrostedGlassOpacity(finalFrac)
                                             }
 
-                                            processPosition(down.position.x)
+                                            var totalDx = 0f
+                                            var totalDy = 0f
+                                            var isDraggingHorizontal = false
+                                            var cancelledByVerticalScroll = false
 
                                             while (true) {
                                                 val event = awaitPointerEvent()
-                                                val change = event.changes.firstOrNull() ?: break
-                                                if (change.pressed) {
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                                                if (!change.pressed) {
+                                                    if (!isDraggingHorizontal && !cancelledByVerticalScroll && !change.isConsumed) {
+                                                        processPosition(change.position.x)
+                                                    }
+                                                    break
+                                                }
+
+                                                if (!isDraggingHorizontal) {
+                                                    val delta = change.position - change.previousPosition
+                                                    totalDx += delta.x
+                                                    totalDy += delta.y
+
+                                                    if (change.isConsumed || (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx))) {
+                                                        cancelledByVerticalScroll = true
+                                                        break
+                                                    }
+                                                    if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
+                                                        isDraggingHorizontal = true
+                                                        change.consume()
+                                                        processPosition(change.position.x)
+                                                    }
+                                                } else {
                                                     change.consume()
                                                     processPosition(change.position.x)
-                                                } else {
-                                                    break
                                                 }
                                             }
                                         }

@@ -3015,7 +3015,7 @@ fun FullPlayerSheet(
         if (showAddToPlaylistDialog) AddToPlaylistDialog(manager = manager, song = activeSong, onDismiss = { showAddToPlaylistDialog = false })
     }
 }
-// --- END OF PART 1 (Keep Part 2 below this line unchanged) ---
+// --- END OF PART 1 (Append Part 2 directly below this line) ---
 // Queue Sheet with 120Hz Floating Drag, Symmetrical 3-Zone Edge Auto-Scroll & Virtual Hover Swapping
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
@@ -3536,6 +3536,7 @@ fun MelovishPillSlider(
             .height(34.dp)
             .pointerInput(enabled, valueRange) {
                 if (!enabled) return@pointerInput
+                val touchSlop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val trackPadding = 6.dp.toPx()
@@ -3546,15 +3547,39 @@ fun MelovishPillSlider(
                         currentOnValueChange(valueRange.start + (frac * rangeSpan))
                     }
 
-                    emitFromX(down.position.x)
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var isDraggingHorizontal = false
+                    var cancelledByVerticalScroll = false
+
                     while (true) {
                         val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        if (change.pressed) {
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                        if (!change.pressed) {
+                            if (!isDraggingHorizontal && !cancelledByVerticalScroll && !change.isConsumed) {
+                                emitFromX(change.position.x)
+                            }
+                            break
+                        }
+
+                        if (!isDraggingHorizontal) {
+                            val delta = change.position - change.previousPosition
+                            totalDx += delta.x
+                            totalDy += delta.y
+
+                            if (change.isConsumed || (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx))) {
+                                cancelledByVerticalScroll = true
+                                break
+                            }
+                            if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
+                                isDraggingHorizontal = true
+                                change.consume()
+                                emitFromX(change.position.x)
+                            }
+                        } else {
                             change.consume()
                             emitFromX(change.position.x)
-                        } else {
-                            break
                         }
                     }
                 }
@@ -5468,6 +5493,7 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         .fillMaxWidth()
                         .height(34.dp)
                         .pointerInput(prominentSteps) {
+                            val touchSlop = viewConfiguration.touchSlop
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val horizontalPaddingPx = 16.dp.toPx()
@@ -5491,15 +5517,39 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                                     }
                                 }
 
-                                updateFromX(down.position.x)
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var isDraggingHorizontal = false
+                                var cancelledByVerticalScroll = false
+
                                 while (true) {
                                     val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull() ?: break
-                                    if (change.pressed) {
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                                    if (!change.pressed) {
+                                        if (!isDraggingHorizontal && !cancelledByVerticalScroll && !change.isConsumed) {
+                                            updateFromX(change.position.x)
+                                        }
+                                        break
+                                    }
+
+                                    if (!isDraggingHorizontal) {
+                                        val delta = change.position - change.previousPosition
+                                        totalDx += delta.x
+                                        totalDy += delta.y
+
+                                        if (change.isConsumed || (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx))) {
+                                            cancelledByVerticalScroll = true
+                                            break
+                                        }
+                                        if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
+                                            isDraggingHorizontal = true
+                                            change.consume()
+                                            updateFromX(change.position.x)
+                                        }
+                                    } else {
                                         change.consume()
                                         updateFromX(change.position.x)
-                                    } else {
-                                        break
                                     }
                                 }
                             }
