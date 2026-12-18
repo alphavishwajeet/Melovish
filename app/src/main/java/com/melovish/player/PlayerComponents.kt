@@ -127,9 +127,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -3016,7 +3018,7 @@ fun FullPlayerSheet(
     }
 }
 // --- END OF PART 1 (Append Part 2 directly below this line) ---
-// Queue Sheet with 120Hz Floating Drag, Symmetrical 3-Zone Edge Auto-Scroll & Virtual Hover Swapping
+// Queue Sheet with 120Hz Floating Drag, Smooth Window-Space Edge Auto-Scroll & Virtual Hover Swapping
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -3038,7 +3040,7 @@ fun QueueSheet(
 
     val itemHeightPx = with(density) { 72.dp.toPx() }
     val edgeZonePx = with(density) { 70.dp.toPx() }
-    val maxScrollSpeedPxPerSec = with(density) { 850.dp.toPx() }
+    val maxScrollSpeedPxPerSec = with(density) { 640.dp.toPx() }
 
     val tempQueue = remember { mutableStateListOf<Song>() }
 
@@ -3059,6 +3061,7 @@ fun QueueSheet(
 
     var draggingSongId by remember { mutableStateOf<Long?>(null) }
     var containerHeightPx by remember { mutableFloatStateOf(0f) }
+    var containerTopInWindow by remember { mutableFloatStateOf(0f) }
     var fingerYInList by remember { mutableFloatStateOf(-1f) }
     var grabOffsetY by remember { mutableFloatStateOf(itemHeightPx / 2f) }
 
@@ -3068,57 +3071,61 @@ fun QueueSheet(
             var lastFrameTimeNanos = 0L
 
             while (draggingSongId != null) {
-                withFrameNanos { currentFrameTimeNanos ->
+                val dt = withFrameNanos { currentFrameTimeNanos ->
                     if (lastFrameTimeNanos == 0L) {
                         lastFrameTimeNanos = currentFrameTimeNanos
-                        return@withFrameNanos
+                        0f
+                    } else {
+                        val delta = ((currentFrameTimeNanos - lastFrameTimeNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
+                        lastFrameTimeNanos = currentFrameTimeNanos
+                        delta
                     }
-                    val dt = ((currentFrameTimeNanos - lastFrameTimeNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
-                    lastFrameTimeNanos = currentFrameTimeNanos
+                }
+                if (dt <= 0f || fingerYInList < 0f) continue
 
-                    if (containerHeightPx > (edgeZonePx * 2f)) {
-                        val bottomTriggerY = containerHeightPx - edgeZonePx
-
-                        val scrollSpeed: Float = when {
-                            fingerYInList <= edgeZonePx -> {
-                                val ratio = (1f - (fingerYInList.coerceAtLeast(0f) / edgeZonePx)).coerceIn(0f, 1f)
-                                -(maxScrollSpeedPxPerSec * (ratio * ratio))
-                            }
-                            fingerYInList >= bottomTriggerY -> {
-                                val distFromBottom = (containerHeightPx - fingerYInList).coerceAtLeast(0f)
-                                val ratio = (1f - (distFromBottom / edgeZonePx)).coerceIn(0f, 1f)
-                                (maxScrollSpeedPxPerSec * (ratio * ratio))
-                            }
-                            else -> 0f
+                if (containerHeightPx > (edgeZonePx * 2f)) {
+                    val bottomTriggerY = containerHeightPx - edgeZonePx
+                    val scrollSpeed: Float = when {
+                        fingerYInList <= edgeZonePx && listState.canScrollBackward -> {
+                            val ratio = (1f - (fingerYInList.coerceAtLeast(0f) / edgeZonePx)).coerceIn(0f, 1f)
+                            -(maxScrollSpeedPxPerSec * (ratio * ratio))
                         }
+                        fingerYInList >= bottomTriggerY && listState.canScrollForward -> {
+                            val distFromBottom = (containerHeightPx - fingerYInList).coerceAtLeast(0f)
+                            val ratio = (1f - (distFromBottom / edgeZonePx)).coerceIn(0f, 1f)
+                            (maxScrollSpeedPxPerSec * (ratio * ratio))
+                        }
+                        else -> 0f
+                    }
 
-                        if (scrollSpeed != 0f) {
-                            listState.dispatchRawDelta(scrollSpeed * dt)
+                    if (scrollSpeed != 0f) {
+                        listState.dispatchRawDelta(scrollSpeed * dt)
+                    }
+                }
 
-                            val currentId = draggingSongId
-                            if (currentId != null) {
-                                val visibleItems = listState.layoutInfo.visibleItemsInfo
-                                val fromIndex = tempQueue.indexOfFirst { it.id == currentId }
-
-                                if (fromIndex != -1 && visibleItems.isNotEmpty()) {
-                                    val targetIndex = when {
-                                        fingerYInList <= edgeZonePx -> visibleItems.first().index
-                                        fingerYInList >= bottomTriggerY -> visibleItems.last().index
-                                        else -> visibleItems.find { item ->
-                                            val itemCenter = item.offset + (item.size / 2f)
-                                            abs(fingerYInList - itemCenter) < (item.size * 0.45f)
-                                        }?.index
-                                    }
-
-                                    if (targetIndex != null) {
-                                        val clampedTarget = targetIndex.coerceIn(0, tempQueue.size - 1)
-                                        if (clampedTarget != fromIndex) {
-                                            manager.triggerHapticFeedback(false)
-                                            val movedSong = tempQueue.removeAt(fromIndex)
-                                            tempQueue.add(clampedTarget, movedSong)
-                                        }
-                                    }
-                                }
+                val currentId = draggingSongId ?: break
+                val visibleItems = listState.layoutInfo.visibleItemsInfo
+                val fromIndex = tempQueue.indexOfFirst { it.id == currentId }
+                if (fromIndex != -1 && visibleItems.isNotEmpty()) {
+                    val clampedY = fingerYInList.coerceIn(0f, containerHeightPx)
+                    val hovered = visibleItems.minByOrNull { item ->
+                        abs(clampedY - (item.offset + (item.size / 2f)))
+                    }
+                    if (hovered != null && hovered.index != fromIndex) {
+                        val toIndex = hovered.index.coerceIn(0, tempQueue.size - 1)
+                        val shouldSwap = if (toIndex < fromIndex) {
+                            clampedY < hovered.offset + (hovered.size * 0.65f)
+                        } else {
+                            clampedY > hovered.offset + (hovered.size * 0.35f)
+                        }
+                        if (shouldSwap) {
+                            val firstIdx = listState.firstVisibleItemIndex
+                            val firstOff = listState.firstVisibleItemScrollOffset
+                            manager.triggerHapticFeedback(false)
+                            val movedSong = tempQueue.removeAt(fromIndex)
+                            tempQueue.add(toIndex, movedSong)
+                            if (fromIndex == firstIdx || toIndex == firstIdx) {
+                                listState.scrollToItem(firstIdx, firstOff)
                             }
                         }
                     }
@@ -3224,6 +3231,7 @@ fun QueueSheet(
                         .fillMaxWidth()
                         .onGloballyPositioned { coordinates ->
                             containerHeightPx = coordinates.size.height.toFloat()
+                            containerTopInWindow = coordinates.positionInWindow().y
                         }
                 ) {
                     LazyColumn(
@@ -3345,39 +3353,31 @@ fun QueueSheet(
 
                                 Spacer(modifier = Modifier.width(12.dp))
 
+                                var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(RoundedCornerShape(12.dp))
+                                        .onGloballyPositioned { handleCoords = it }
                                         .pointerInput(song.id) {
                                             detectDragGesturesAfterLongPress(
                                                 onDragStart = { offset ->
                                                     manager.triggerHapticFeedback(true)
+                                                    val coords = handleCoords
+                                                    if (coords != null && coords.isAttached) {
+                                                        fingerYInList = coords.localToWindow(offset).y - containerTopInWindow
+                                                        grabOffsetY = (fingerYInList - rowTopInParent).coerceIn(0f, itemHeightPx)
+                                                    } else {
+                                                        grabOffsetY = offset.y
+                                                        fingerYInList = rowTopInParent + offset.y
+                                                    }
                                                     draggingSongId = song.id
-                                                    grabOffsetY = offset.y
-                                                    fingerYInList = rowTopInParent + offset.y
                                                 },
-                                                onDrag = { change, dragAmount ->
+                                                onDrag = { change, _ ->
                                                     change.consume()
-                                                    fingerYInList += dragAmount.y
-
-                                                    val currentId = draggingSongId
-                                                    val bottomTriggerY = containerHeightPx - edgeZonePx
-                                                    if (currentId != null && fingerYInList > edgeZonePx && fingerYInList < bottomTriggerY) {
-                                                        val visibleItems = listState.layoutInfo.visibleItemsInfo
-                                                        val hitItem = visibleItems.find { item ->
-                                                            val itemCenter = item.offset + (item.size / 2f)
-                                                            abs(fingerYInList - itemCenter) < (item.size * 0.45f)
-                                                        }
-                                                        if (hitItem != null && hitItem.key != currentId) {
-                                                            val fromIndex = tempQueue.indexOfFirst { it.id == currentId }
-                                                            val toIndex = hitItem.index.coerceIn(0, tempQueue.size - 1)
-                                                            if (fromIndex != -1 && fromIndex != toIndex) {
-                                                                manager.triggerHapticFeedback(false)
-                                                                val movedSong = tempQueue.removeAt(fromIndex)
-                                                                tempQueue.add(toIndex, movedSong)
-                                                            }
-                                                        }
+                                                    val coords = handleCoords
+                                                    if (coords != null && coords.isAttached) {
+                                                        fingerYInList = coords.localToWindow(change.position).y - containerTopInWindow
                                                     }
                                                 },
                                                 onDragEnd = {

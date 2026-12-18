@@ -880,6 +880,61 @@ fun SettingsScreen(
                         manager.toggleMonoAudio(it)
                     }
 
+                    AnimatedVisibility(
+                        visible = manager.isMonoAudio,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp, start = 4.dp, end = 4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Channel Output", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                val balLabel = when {
+                                    manager.monoChannelBalance <= -0.95f -> "Left Only"
+                                    manager.monoChannelBalance >= 0.95f -> "Right Only"
+                                    abs(manager.monoChannelBalance) <= 0.05f -> "Both (Center)"
+                                    manager.monoChannelBalance < 0f -> "Left (${((-manager.monoChannelBalance) * 100).roundToInt()}%)"
+                                    else -> "Right (${((manager.monoChannelBalance) * 100).roundToInt()}%)"
+                                }
+                                Text(balLabel, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            MelovishPillSlider(
+                                value = manager.monoChannelBalance,
+                                valueRange = -1f..1f,
+                                onValueChange = { raw ->
+                                    val snapped = when {
+                                        abs(raw) < 0.08f -> 0f
+                                        raw < -0.92f -> -1f
+                                        raw > 0.92f -> 1f
+                                        else -> (raw * 20f).roundToInt() / 20f
+                                    }
+                                    if (snapped != manager.monoChannelBalance) {
+                                        if (snapped == 0f || snapped == -1f || snapped == 1f) {
+                                            manager.triggerHapticFeedback(snapped == 0f)
+                                        }
+                                        manager.setMonoChannelBalance(snapped)
+                                    }
+                                },
+                                accent = accent,
+                                isDark = isDark,
+                                dotCount = 10
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp)
+                            ) {
+                                Text("Left (L)", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterStart))
+                                Text("Both", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center))
+                                Text("Right (R)", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterEnd))
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Row(

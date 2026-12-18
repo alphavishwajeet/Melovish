@@ -899,6 +899,7 @@ class MusicManager(val context: Context) {
     var isVolumeNormalized by mutableStateOf(prefs.getBoolean("vol_norm", false))
     var volumeBoostLevel by mutableFloatStateOf(prefs.getFloat("vol_boost", 100f))
     var isMonoAudio by mutableStateOf(prefs.getBoolean("mono", false))
+    var monoChannelBalance by mutableFloatStateOf(prefs.getFloat("mono_channel_balance", 0f).coerceIn(-1f, 1f))
 
     var userSelectedAudioOutput by mutableStateOf("Auto")
     var effectiveAudioOutput by mutableStateOf("Phone")
@@ -1861,6 +1862,15 @@ class MusicManager(val context: Context) {
         applyChannelMixing()
     }
 
+    fun setMonoChannelBalance(balance: Float) {
+        val clamped = balance.coerceIn(-1f, 1f)
+        monoChannelBalance = clamped
+        managerScope.launch(Dispatchers.IO) {
+            prefs.edit().putFloat("mono_channel_balance", clamped).apply()
+        }
+        applyChannelMixing()
+    }
+
     private fun applyChannelMixing() {
         try {
             val matrix = when {
@@ -1868,7 +1878,16 @@ class MusicManager(val context: Context) {
                     ChannelMixingMatrix(2, 2, floatArrayOf(0.707f, -0.707f, -0.707f, 0.707f))
                 }
                 isMonoAudio -> {
-                    ChannelMixingMatrix(2, 2, floatArrayOf(0.5f, 0.5f, 0.5f, 0.5f))
+                    val leftGain = 1f - monoChannelBalance.coerceIn(0f, 1f)
+                    val rightGain = 1f + monoChannelBalance.coerceIn(-1f, 0f)
+                    ChannelMixingMatrix(
+                        2,
+                        2,
+                        floatArrayOf(
+                            0.5f * leftGain, 0.5f * rightGain,
+                            0.5f * leftGain, 0.5f * rightGain
+                        )
+                    )
                 }
                 else -> {
                     ChannelMixingMatrix(2, 2, floatArrayOf(1.0f, 0.0f, 0.0f, 1.0f))
@@ -2012,7 +2031,7 @@ class MusicManager(val context: Context) {
             prefs.edit().putBoolean("always_play_enabled", enabled).apply()
         }
     }
-
+// --- END OF PART 1 (Append Part 2 directly below this line) ---
     // View Modes
     fun updateHomeViewMode(mode: GridViewMode) {
         homeViewMode = mode
@@ -4133,6 +4152,7 @@ class MusicManager(val context: Context) {
             put("persist_playback_speed", isPersistPlaybackSpeed)
             put("saved_playback_speed", playbackSpeed.toDouble())
             put("haptics_enabled", isHapticsEnabled)
+            put("mono_channel_balance", monoChannelBalance.toDouble())
             put("prof_name", profileName)
             put("prof_email", profileEmail)
         }
@@ -4259,6 +4279,7 @@ class MusicManager(val context: Context) {
                 if (s.has("headset_auto_resume")) toggleHeadsetAutoResume(s.getBoolean("headset_auto_resume"))
                 if (s.has("persist_playback_speed")) togglePersistPlaybackSpeed(s.getBoolean("persist_playback_speed"))
                 if (s.has("haptics_enabled")) toggleHaptics(s.getBoolean("haptics_enabled"))
+                if (s.has("mono_channel_balance")) setMonoChannelBalance(s.getDouble("mono_channel_balance").toFloat())
                 s.optString("prof_name").takeIf { it.isNotBlank() }?.let { name ->
                     savePermanentProfile(name, s.optString("prof_email", ""), null)
                 }
