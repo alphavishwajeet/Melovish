@@ -1863,7 +1863,7 @@ class MusicManager(val context: Context) {
         applyChannelMixing()
     }
 
-        @JvmName("updateMonoChannelBalance")
+    @JvmName("updateMonoChannelBalance")
     fun setMonoChannelBalance(balance: Float) {
         val clamped = balance.coerceIn(-1f, 1f)
         monoChannelBalance = clamped
@@ -2804,6 +2804,107 @@ class MusicManager(val context: Context) {
             }
             saveLastQueueState(currentSectionName, playbackQueue)
         }
+    }
+
+    // Queue Utilities: Swipe-to-Remove, Undo Insert, Clear Upcoming, Deduplicate & Shuffle Upcoming
+    fun removeQueueItem(index: Int): Song? {
+        if (index !in playbackQueue.indices) return null
+        val removed = playbackQueue[index]
+        if (removed.id == currentSong?.id) return null
+        try {
+            if (index < player.mediaItemCount) {
+                player.removeMediaItem(index)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+        }
+        playbackQueue.removeAt(index)
+        saveLastQueueState(currentSectionName, playbackQueue)
+        return removed
+    }
+
+    fun insertQueueItem(index: Int, song: Song) {
+        val safeIndex = index.coerceIn(0, playbackQueue.size)
+        playbackQueue.add(safeIndex, song)
+        try {
+            player.addMediaItem(safeIndex.coerceIn(0, player.mediaItemCount), buildMediaItem(song))
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+        }
+        saveLastQueueState(currentSectionName, playbackQueue)
+    }
+
+    fun clearUpcomingQueue(): Int {
+        val curIdx = playbackQueue.indexOfFirst { it.id == currentSong?.id }
+        if (curIdx == -1 || curIdx >= playbackQueue.lastIndex) return 0
+        val removeStart = curIdx + 1
+        val removedCount = playbackQueue.size - removeStart
+        try {
+            if (removeStart < player.mediaItemCount) {
+                player.removeMediaItems(removeStart, player.mediaItemCount)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+        }
+        while (playbackQueue.size > removeStart) {
+            playbackQueue.removeAt(playbackQueue.lastIndex)
+        }
+        saveLastQueueState(currentSectionName, playbackQueue)
+        return removedCount
+    }
+
+    fun removeDuplicateQueueItems(): Int {
+        if (playbackQueue.size <= 1) return 0
+        val curIdx = playbackQueue.indexOfFirst { it.id == currentSong?.id }
+        val seenIds = HashSet<Long>()
+        if (curIdx in playbackQueue.indices) {
+            seenIds.add(playbackQueue[curIdx].id)
+        }
+        val indicesToRemove = mutableListOf<Int>()
+        for (i in playbackQueue.indices) {
+            if (i == curIdx) continue
+            val id = playbackQueue[i].id
+            if (!seenIds.add(id)) {
+                indicesToRemove.add(i)
+            }
+        }
+        for (idx in indicesToRemove.asReversed()) {
+            try {
+                if (idx < player.mediaItemCount) {
+                    player.removeMediaItem(idx)
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+            }
+            if (idx in playbackQueue.indices) {
+                playbackQueue.removeAt(idx)
+            }
+        }
+        if (indicesToRemove.isNotEmpty()) {
+            saveLastQueueState(currentSectionName, playbackQueue)
+        }
+        return indicesToRemove.size
+    }
+
+    fun shuffleUpcomingQueue(): Int {
+        val curIdx = playbackQueue.indexOfFirst { it.id == currentSong?.id }
+        val startIdx = if (curIdx == -1) 0 else curIdx + 1
+        if (startIdx >= playbackQueue.lastIndex) return 0
+        val upcoming = playbackQueue.subList(startIdx, playbackQueue.size).toList().shuffled()
+        try {
+            if (startIdx < player.mediaItemCount) {
+                player.removeMediaItems(startIdx, player.mediaItemCount)
+            }
+            player.addMediaItems(upcoming.map { buildMediaItem(it) })
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+        }
+        while (playbackQueue.size > startIdx) {
+            playbackQueue.removeAt(playbackQueue.lastIndex)
+        }
+        playbackQueue.addAll(upcoming)
+        saveLastQueueState(currentSectionName, playbackQueue)
+        return upcoming.size
     }
 
     fun playNextInQueue(song: Song) {

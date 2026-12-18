@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -127,7 +129,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -3004,7 +3005,20 @@ fun FullPlayerSheet(
     }
 }
 // --- END OF PART 1 (Append Part 2 directly below this line) ---
-// Queue Sheet with 120Hz Floating Drag, Right-Handle Lock, Unclamped Symmetrical Auto-Edge Scroll & Virtual Hover Swapping
+private fun formatRemainingQueueTime(totalMs: Long): String {
+    val totalSec = (totalMs / 1000L).coerceAtLeast(0L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return when {
+        hrs > 0L -> "${hrs}h ${mins}m left"
+        mins > 0L -> "${mins}m ${secs}s left"
+        else -> "${secs}s left"
+    }
+}
+
+// Queue Sheet with Hybrid Swipe-to-Dismiss (Option C), 120Hz Floating Drag, Swipe Left/Right Actions,
+// Remaining Time, Jump-to-Current Pill, Quick Search, Save-as-Playlist & Queue Utilities
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -3022,6 +3036,7 @@ fun QueueSheet(
     onDismiss: () -> Unit
 ) {
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
     val itemHeightPx = with(density) { 72.dp.toPx() }
@@ -3029,6 +3044,8 @@ fun QueueSheet(
     val extraReachPx = with(density) { 180.dp.toPx() }
     val minScrollSpeedPxPerSec = with(density) { 150.dp.toPx() }
     val maxScrollSpeedPxPerSec = with(density) { 2100.dp.toPx() }
+    val swipeThresholdPx = with(density) { 86.dp.toPx() }
+    val maxSwipePx = with(density) { 132.dp.toPx() }
 
     val tempQueue = remember { mutableStateListOf<Song>() }
 
@@ -3047,11 +3064,101 @@ fun QueueSheet(
         }
     }
 
+    // Search (#12), Header Menu (#8, #9, #10, #11), Save Playlist (#9), Undo Banner (#1 & #2)
+    var isSearchVisible by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showQueueMenu by remember { mutableStateOf(false) }
+    var showSavePlaylistModal by remember { mutableStateOf(false) }
+    var savePlaylistName by remember { mutableStateOf("") }
+
+    var undoRemovedItem by remember { mutableStateOf<Pair<Int, Song>?>(null) }
+    var statusBannerText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(undoRemovedItem) {
+        if (undoRemovedItem != null) {
+            delay(4200L)
+            undoRemovedItem = null
+        }
+    }
+
+    LaunchedEffect(statusBannerText) {
+        if (statusBannerText != null) {
+            delay(2400L)
+            statusBannerText = null
+        }
+    }
+
+    val isSearching = isSearchVisible && searchQuery.isNotBlank()
+    val displayedQueue: List<Song> = remember(tempQueue.toList(), searchQuery, isSearchVisible) {
+        val q = searchQuery.trim()
+        if (!isSearchVisible || q.isEmpty()) {
+            tempQueue.toList()
+        } else {
+            tempQueue.filter {
+                it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    // #6 Remaining Queue Time
+    val currentSongIndex = tempQueue.indexOfFirst { it.id == manager.currentSong?.id }
+    val remainingQueueMs = remember(tempQueue.toList(), currentSongIndex, manager.currentPosition / 1000L) {
+        if (tempQueue.isEmpty()) 0L
+        else if (currentSongIndex == -1) tempQueue.sumOf { it.duration.coerceAtLeast(0L) }
+        else {
+            val currentLeft = (tempQueue[currentSongIndex].duration - manager.currentPosition).coerceAtLeast(0L)
+            var upcomingMs = 0L
+            for (i in (currentSongIndex + 1) until tempQueue.size) {
+                upcomingMs += tempQueue[i].duration.coerceAtLeast(0L)
+            }
+            currentLeft + upcomingMs
+        }
+    }
+
+    // Drag-to-Reorder State
     var draggingSongId by remember { mutableStateOf<Long?>(null) }
     var containerHeightPx by remember { mutableFloatStateOf(0f) }
     var fingerYInList by remember { mutableFloatStateOf(0f) }
     var grabOffsetY by remember { mutableFloatStateOf(itemHeightPx / 2f) }
 
+    // #7 Jump-to-Current-Song visibility & direction
+    val jumpToCurrentDirection by remember(listState, currentSongIndex, draggingSongId, isSearching) {
+        derivedStateOf {
+            if (currentSongIndex == -1 || draggingSongId != null || isSearching) return@derivedStateOf 0
+            val visible = listState.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) return@derivedStateOf 0
+            val firstVis = visible.first().index
+            val lastVis = visible.last().index
+            when {
+                currentSongIndex < firstVis -> -1 // Above viewport
+                currentSongIndex > lastVis -> 1   // Below viewport
+                else -> 0
+            }
+        }
+    }
+
+    // Option C (Hybrid): Sheet Drag Offset + Two-Swipe Top Lock
+    val sheetDragOffsetY = remember { Animatable(0f) }
+    var sheetHeightPx by remember { mutableFloatStateOf(1f) }
+    var canDismissFromListTop by remember { mutableStateOf(false) }
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            Triple(
+                listState.isScrollInProgress,
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset
+            )
+        }.collect { (scrolling, firstIdx, firstOff) ->
+            if (firstIdx > 0 || firstOff > 0) {
+                canDismissFromListTop = false
+            } else if (!scrolling) {
+                canDismissFromListTop = true
+            }
+        }
+    }
+
+    // 120Hz Symmetrical Unclamped Auto-Edge Scroll + Virtual Hover Swapping
     LaunchedEffect(draggingSongId) {
         onReorderStateChange(draggingSongId != null)
         if (draggingSongId != null) {
@@ -3076,9 +3183,6 @@ fun QueueSheet(
                     val y = fingerYInList
                     val bottomEdgeStart = (containerHeightPx - edgeZonePx).coerceAtLeast(edgeZonePx)
 
-                    // Symmetrical unclamped velocity ramp:
-                    // Pushing above top card (y < 0) or below bottom card (y > containerHeightPx)
-                    // smoothly accelerates all the way to the screen edges and decelerates as you come back in.
                     val targetVelocity = when {
                         y < edgeZonePx && listState.canScrollBackward -> {
                             val penetration = (edgeZonePx - y).coerceAtLeast(0f)
@@ -3093,7 +3197,6 @@ fun QueueSheet(
                         else -> 0f
                     }
 
-                    // Frame-rate independent exponential damping for buttery acceleration & glide stop
                     val responsiveness = if (targetVelocity == 0f) 18f else 12f
                     val alpha = 1f - exp(-responsiveness * dt)
                     currentVelocity += (targetVelocity - currentVelocity) * alpha
@@ -3137,24 +3240,48 @@ fun QueueSheet(
         }
     }
 
+    // Two-Swipe Top Lock + Fast Flick NestedScrollConnection for the track list
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.y > 0 && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 && draggingSongId == null) {
-                    if (available.y > 20f) {
-                        onDismiss()
-                        return available
+                if (draggingSongId != null || showSavePlaylistModal) return Offset.Zero
+                val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                if (available.y > 0f && atTop && canDismissFromListTop && source == NestedScrollSource.UserInput) {
+                    scope.launch {
+                        sheetDragOffsetY.snapTo((sheetDragOffsetY.value + available.y).coerceAtLeast(0f))
                     }
+                    return Offset(0f, available.y)
+                }
+                if (available.y < 0f && sheetDragOffsetY.value > 0f) {
+                    val nextOffset = (sheetDragOffsetY.value + available.y).coerceAtLeast(0f)
+                    val consumedY = nextOffset - sheetDragOffsetY.value
+                    scope.launch { sheetDragOffsetY.snapTo(nextOffset) }
+                    return Offset(0f, consumedY)
                 }
                 return Offset.Zero
             }
 
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset = available
-
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (available.y > 350f && listState.firstVisibleItemIndex == 0 && draggingSongId == null) {
-                    onDismiss()
+                if (sheetDragOffsetY.value > 0f) {
+                    val fastFlick = available.y > 1400f
+                    val draggedFarEnough = sheetDragOffsetY.value > (sheetHeightPx * 0.28f)
+                    if (fastFlick || draggedFarEnough) {
+                        onDismiss()
+                    } else {
+                        sheetDragOffsetY.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.82f))
+                    }
                     return available
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (sheetDragOffsetY.value > 0f) {
+                    if (sheetDragOffsetY.value > (sheetHeightPx * 0.28f)) {
+                        onDismiss()
+                    } else {
+                        sheetDragOffsetY.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.82f))
+                    }
                 }
                 return Velocity.Zero
             }
@@ -3169,73 +3296,246 @@ fun QueueSheet(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
-            ) { if (draggingSongId == null) onDismiss() },
+            ) {
+                if (draggingSongId == null && !showSavePlaylistModal) onDismiss()
+            },
         contentAlignment = Alignment.BottomCenter
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.88f)
+                .onSizeChanged { sheetHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                .graphicsLayer { translationY = sheetDragOffsetY.value }
                 .imePadding()
                 .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
                 .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .nestedScroll(nestedScrollConnection)
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures { _, dragAmount ->
-                        if (dragAmount > 26f && draggingSongId == null) {
-                            onDismiss()
-                        }
-                    }
-                }
                 .clickable(enabled = false) {}
-                .padding(20.dp)
+                .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                Row(
+                // Option C Hybrid: Top Header & Grab Pill ALWAYS swipe down to minimize
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        GlassBackButton(isDark = isDark, onClick = onDismiss)
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column {
-                            Text(
-                                text = "Playing Queue (${tempQueue.size})",
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = manager.getCurrentTextColor()
-                            )
-                            Text(
-                                text = "Hold and drag bars to reorder tracks",
-                                fontSize = 12.sp,
-                                color = Color(0xFF64748B)
+                        .pointerInput(Unit) {
+                            var lastDragDelta = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { lastDragDelta = 0f },
+                                onVerticalDrag = { change, dragAmount ->
+                                    if (draggingSongId == null) {
+                                        change.consume()
+                                        lastDragDelta = dragAmount
+                                        scope.launch {
+                                            sheetDragOffsetY.snapTo((sheetDragOffsetY.value + dragAmount).coerceAtLeast(0f))
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    scope.launch {
+                                        if (lastDragDelta > 16f || sheetDragOffsetY.value > sheetHeightPx * 0.18f) {
+                                            onDismiss()
+                                        } else {
+                                            sheetDragOffsetY.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.82f))
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch {
+                                        sheetDragOffsetY.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.82f))
+                                    }
+                                }
                             )
                         }
-                    }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(bottom = 10.dp)
+                            .width(44.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xFF64748B).copy(alpha = 0.45f))
+                    )
 
-                    Button(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = manager.getCurrentSurfaceColor()),
-                        border = BorderStroke(1.2.dp, manager.getGlassBorderBrush())
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Close", color = manager.getCurrentTextColor(), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            GlassBackButton(isDark = isDark, onClick = onDismiss)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Playing Queue",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = manager.getCurrentTextColor(),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${tempQueue.size} tracks • ${formatRemainingQueueTime(remainingQueueMs)}",
+                                    fontSize = 12.sp,
+                                    color = accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // #12 Quick Queue Search Toggle
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSearchVisible) accent.copy(alpha = 0.20f) else manager.getCurrentSurfaceColor())
+                                    .border(
+                                        1.2.dp,
+                                        if (isSearchVisible) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush(),
+                                        CircleShape
+                                    )
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        isSearchVisible = !isSearchVisible
+                                        if (!isSearchVisible) searchQuery = ""
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("🔍", fontSize = 15.sp)
+                            }
+
+                            // Header ⋮ Queue Utilities Menu (#8, #9, #10, #11)
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(manager.getCurrentSurfaceColor())
+                                        .border(1.2.dp, manager.getGlassBorderBrush(), CircleShape)
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            showQueueMenu = true
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("⋮", color = manager.getCurrentTextColor(), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+
+                                GlassmorphicDropdownMenu(
+                                    expanded = showQueueMenu,
+                                    onDismissRequest = { showQueueMenu = false },
+                                    manager = manager
+                                ) {
+                                    GlassDropdownMenuItem(
+                                        text = "🔀 Shuffle Upcoming",
+                                        isSelected = false,
+                                        manager = manager,
+                                        onClick = {
+                                            showQueueMenu = false
+                                            manager.triggerHapticFeedback(true)
+                                            val count = manager.shuffleUpcomingQueue()
+                                            statusBannerText = if (count > 0) "Shuffled $count upcoming tracks" else "Nothing upcoming to shuffle"
+                                        }
+                                    )
+                                    GlassDropdownMenuItem(
+                                        text = "💾 Save Queue as Playlist",
+                                        isSelected = false,
+                                        manager = manager,
+                                        onClick = {
+                                            showQueueMenu = false
+                                            manager.triggerHapticFeedback(false)
+                                            savePlaylistName = "Queue (${tempQueue.size})"
+                                            showSavePlaylistModal = true
+                                        }
+                                    )
+                                    GlassDropdownMenuItem(
+                                        text = "✨ Remove Duplicates",
+                                        isSelected = false,
+                                        manager = manager,
+                                        onClick = {
+                                            showQueueMenu = false
+                                            manager.triggerHapticFeedback(false)
+                                            val removed = manager.removeDuplicateQueueItems()
+                                            statusBannerText = if (removed > 0) "Removed $removed duplicate track(s)" else "No duplicates found"
+                                        }
+                                    )
+                                    GlassDropdownMenuItem(
+                                        text = "🧹 Clear Upcoming",
+                                        isSelected = false,
+                                        manager = manager,
+                                        onClick = {
+                                            showQueueMenu = false
+                                            manager.triggerHapticFeedback(true)
+                                            val cleared = manager.clearUpcomingQueue()
+                                            statusBannerText = if (cleared > 0) "Cleared $cleared upcoming track(s)" else "No upcoming tracks to clear"
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
-                // Gesture is attached to the list container (restricted to the right-side handle zone on start)
-                // so touch & hold NEVER drops even when dragging past the top/bottom cards to the phone screen edges.
+                // #12 Collapsible Quick Queue Search Bar
+                AnimatedVisibility(
+                    visible = isSearchVisible,
+                    enter = expandVertically() + fadeIn(tween(150)),
+                    exit = shrinkVertically() + fadeOut(tween(120))
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Filter queue tracks...", color = Color(0xFF64748B), fontSize = 13.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = manager.getCurrentTextColor(),
+                            unfocusedTextColor = manager.getCurrentTextColor(),
+                            focusedContainerColor = manager.getCurrentSurfaceColor(),
+                            unfocusedContainerColor = manager.getCurrentSurfaceColor(),
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = manager.getCurrentBorderColor(),
+                            cursorColor = accent
+                        ),
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                Text(
+                                    text = "✕",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clickable { searchQuery = "" }
+                                        .padding(8.dp)
+                                )
+                            }
+                        }
+                    )
+                }
+
+                // List Container: Drag-to-Reorder locked to right handle (72.dp), paused while searching
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .onSizeChanged { containerHeightPx = it.height.toFloat() }
-                        .pointerInput(Unit) {
+                        .pointerInput(isSearching) {
+                            if (isSearching) return@pointerInput
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { startOffset ->
                                     val handleZoneWidthPx = 72.dp.toPx()
@@ -3291,15 +3591,17 @@ fun QueueSheet(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 64.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         itemsIndexed(
-                            items = tempQueue,
-                            key = { _, song -> song.id },
+                            items = displayedQueue,
+                            key = { idx, song -> "${song.id}_$idx" },
                             contentType = { _, _ -> "queue_item_row" }
                         ) { _, song ->
                             val isCur = song.id == manager.currentSong?.id
                             val isBeingDragged = draggingSongId == song.id
+                            val swipeOffsetX = remember(song.id) { Animatable(0f) }
 
                             var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
                             LaunchedEffect(song.id) {
@@ -3308,114 +3610,237 @@ fun QueueSheet(
                                 }
                             }
 
-                            Row(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.90f))
-                                    .graphicsLayer {
-                                        alpha = if (isBeingDragged) 0.20f else 1f
-                                    }
                                     .clip(RoundedCornerShape(18.dp))
-                                    .background(
-                                        if (isBeingDragged) accent.copy(alpha = 0.12f)
-                                        else if (isCur) accent.copy(alpha = 0.20f)
-                                        else manager.getCurrentSurfaceColor()
-                                    )
-                                    .border(
-                                        width = if (isBeingDragged || isCur) 1.5.dp else 1.2.dp,
-                                        brush = if (isBeingDragged || isCur) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush(),
-                                        shape = RoundedCornerShape(18.dp)
-                                    )
-                                    .clickable {
-                                        if (draggingSongId == null) {
-                                            manager.triggerHapticFeedback(false)
-                                            manager.playSong(
-                                                song = song,
-                                                queue = manager.playbackQueue.toList(),
-                                                section = manager.currentSectionName,
-                                                preserveShuffleState = true,
-                                                isAlreadyShuffled = manager.isShuffleOn
-                                            )
-                                        }
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0xFF1E293B))
-                                        .border(
-                                            width = if (isCur) 1.5.dp else 0.8.dp,
-                                            color = if (isCur) accent else Color.White.copy(alpha = 0.20f),
-                                            shape = RoundedCornerShape(10.dp)
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (albumArtBitmap != null) {
-                                        Image(
-                                            bitmap = albumArtBitmap!!.asImageBitmap(),
-                                            contentDescription = "Cover",
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentScale = ContentScale.Crop
+                                // Swipe-reveal background: Right = Play Next (#2), Left = Remove (#1)
+                                if (abs(swipeOffsetX.value) > 4f) {
+                                    val isRightSwipe = swipeOffsetX.value > 0f
+                                    val armed = abs(swipeOffsetX.value) >= swipeThresholdPx
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .background(
+                                                if (isRightSwipe) accent.copy(alpha = if (armed) 0.88f else 0.45f)
+                                                else Color(0xFFEF4444).copy(alpha = if (armed) 0.90f else 0.48f)
+                                            )
+                                            .padding(horizontal = 20.dp),
+                                        contentAlignment = if (isRightSwipe) Alignment.CenterStart else Alignment.CenterEnd
+                                    ) {
+                                        Text(
+                                            text = if (isRightSwipe) "▶≡ Play Next" else "🗑 Remove",
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.ExtraBold
                                         )
-                                    } else {
-                                        Text("🎵", fontSize = 18.sp)
                                     }
+                                }
 
-                                    if (isCur) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(Color.Black.copy(alpha = 0.45f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (manager.isPlaying) {
-                                                LiveAudioWaveEqualizer(isAnimating = true, accentColor = Color.White)
-                                            } else {
-                                                Text("▶", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            translationX = swipeOffsetX.value
+                                            alpha = if (isBeingDragged) 0.20f else 1f
+                                        }
+                                        .pointerInput(song.id, isCur, draggingSongId) {
+                                            if (isCur || draggingSongId != null) return@pointerInput
+                                            val touchSlop = viewConfiguration.touchSlop
+                                            val handleGuardPx = 68.dp.toPx()
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                if (down.position.x > size.width - handleGuardPx) return@awaitEachGesture
+
+                                                var totalDx = 0f
+                                                var totalDy = 0f
+                                                var isSwipingH = false
+                                                var triggeredThresholdHaptic = false
+
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!change.pressed) {
+                                                        if (isSwipingH) {
+                                                            val finalX = swipeOffsetX.value
+                                                            if (finalX <= -swipeThresholdPx) {
+                                                                // #1 Swipe Left -> Remove from Queue
+                                                                val queueIdx = tempQueue.indexOfFirst { it.id == song.id }
+                                                                if (queueIdx != -1) {
+                                                                    manager.triggerHapticFeedback(true)
+                                                                    val removed = manager.removeQueueItem(queueIdx)
+                                                                    if (removed != null) {
+                                                                        if (queueIdx in tempQueue.indices && tempQueue[queueIdx].id == removed.id) {
+                                                                            tempQueue.removeAt(queueIdx)
+                                                                        }
+                                                                        undoRemovedItem = queueIdx to removed
+                                                                    }
+                                                                }
+                                                                scope.launch { swipeOffsetX.snapTo(0f) }
+                                                            } else if (finalX >= swipeThresholdPx) {
+                                                                // #2 Swipe Right -> Play Next
+                                                                val fromIdx = tempQueue.indexOfFirst { it.id == song.id }
+                                                                val curIdxNow = tempQueue.indexOfFirst { it.id == manager.currentSong?.id }
+                                                                if (fromIdx != -1 && curIdxNow != -1 && fromIdx != curIdxNow) {
+                                                                    val targetIdx = if (fromIdx < curIdxNow) curIdxNow else (curIdxNow + 1).coerceAtMost(tempQueue.lastIndex)
+                                                                    if (fromIdx != targetIdx) {
+                                                                        manager.triggerHapticFeedback(true)
+                                                                        val moved = tempQueue.removeAt(fromIdx)
+                                                                        tempQueue.add(targetIdx, moved)
+                                                                        manager.moveQueueItem(fromIdx, targetIdx)
+                                                                        statusBannerText = "Playing next: ${song.title}"
+                                                                    } else {
+                                                                        statusBannerText = "Already playing next"
+                                                                    }
+                                                                }
+                                                                scope.launch {
+                                                                    swipeOffsetX.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.8f))
+                                                                }
+                                                            } else {
+                                                                scope.launch {
+                                                                    swipeOffsetX.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.8f))
+                                                                }
+                                                            }
+                                                        }
+                                                        break
+                                                    }
+
+                                                    val delta = change.position - change.previousPosition
+                                                    if (!isSwipingH) {
+                                                        totalDx += delta.x
+                                                        totalDy += delta.y
+                                                        if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
+                                                            break
+                                                        }
+                                                        if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.25f) {
+                                                            isSwipingH = true
+                                                            change.consume()
+                                                        }
+                                                    } else {
+                                                        change.consume()
+                                                        val nextX = (swipeOffsetX.value + delta.x).coerceIn(-maxSwipePx, maxSwipePx)
+                                                        if (!triggeredThresholdHaptic && abs(nextX) >= swipeThresholdPx) {
+                                                            triggeredThresholdHaptic = true
+                                                            manager.triggerHapticFeedback(false)
+                                                        } else if (triggeredThresholdHaptic && abs(nextX) < swipeThresholdPx * 0.8f) {
+                                                            triggeredThresholdHaptic = false
+                                                        }
+                                                        scope.launch { swipeOffsetX.snapTo(nextX) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(
+                                            if (isBeingDragged) accent.copy(alpha = 0.12f)
+                                            else if (isCur) accent.copy(alpha = 0.20f)
+                                            else manager.getCurrentSurfaceColor()
+                                        )
+                                        .border(
+                                            width = if (isBeingDragged || isCur) 1.5.dp else 1.2.dp,
+                                            brush = if (isBeingDragged || isCur) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush(),
+                                            shape = RoundedCornerShape(18.dp)
+                                        )
+                                        .clickable {
+                                            if (draggingSongId == null) {
+                                                manager.triggerHapticFeedback(false)
+                                                manager.playSong(
+                                                    song = song,
+                                                    queue = manager.playbackQueue.toList(),
+                                                    section = manager.currentSectionName,
+                                                    preserveShuffleState = true,
+                                                    isAlreadyShuffled = manager.isShuffleOn
+                                                )
+                                                if (isSearching) {
+                                                    isSearchVisible = false
+                                                    searchQuery = ""
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF1E293B))
+                                            .border(
+                                                width = if (isCur) 1.5.dp else 0.8.dp,
+                                                color = if (isCur) accent else Color.White.copy(alpha = 0.20f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (albumArtBitmap != null) {
+                                            Image(
+                                                bitmap = albumArtBitmap!!.asImageBitmap(),
+                                                contentDescription = "Cover",
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                        } else {
+                                            Text("🎵", fontSize = 18.sp)
+                                        }
+
+                                        if (isCur) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color.Black.copy(alpha = 0.45f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (manager.isPlaying) {
+                                                    LiveAudioWaveEqualizer(isAnimating = true, accentColor = Color.White)
+                                                } else {
+                                                    Text("▶", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                }
                                             }
                                         }
                                     }
-                                }
 
-                                Spacer(modifier = Modifier.width(12.dp))
+                                    Spacer(modifier = Modifier.width(12.dp))
 
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = song.title,
-                                        color = if (isCur) accent else manager.getCurrentTextColor(),
-                                        fontSize = 14.5.sp,
-                                        fontWeight = if (isCur) FontWeight.Bold else FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "${formatFileSize(song.size)} • ${if (song.artist.isNotBlank()) song.artist else "Unknown Artist"}",
-                                        color = Color(0xFF64748B),
-                                        fontSize = 11.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = song.title,
+                                            color = if (isCur) accent else manager.getCurrentTextColor(),
+                                            fontSize = 14.5.sp,
+                                            fontWeight = if (isCur) FontWeight.Bold else FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "${formatFileSize(song.size)} • ${if (song.artist.isNotBlank()) song.artist else "Unknown Artist"}",
+                                            color = Color(0xFF64748B),
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
 
-                                Spacer(modifier = Modifier.width(12.dp))
+                                    Spacer(modifier = Modifier.width(12.dp))
 
-                                Box(
-                                    modifier = Modifier.size(48.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    ReorderDragHandle(
-                                        tint = if (isCur) accent else Color(0xFF64748B),
-                                        modifier = Modifier.size(24.dp)
-                                    )
+                                    if (!isSearching) {
+                                        Box(
+                                            modifier = Modifier.size(48.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ReorderDragHandle(
+                                                tint = if (isCur) accent else Color(0xFF64748B),
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
+                    // Floating Dragged Card Overlay
                     if (draggingSongId != null) {
                         val draggedSong = tempQueue.find { it.id == draggingSongId }
                         if (draggedSong != null) {
@@ -3496,15 +3921,132 @@ fun QueueSheet(
                             }
                         }
                     }
+
+                    // #7 Floating "Jump to Current Song" Glass Pill
+                    AnimatedVisibility(
+                        visible = jumpToCurrentDirection != 0 && undoRemovedItem == null && statusBannerText == null,
+                        enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it / 2 }),
+                        exit = fadeOut(tween(140)) + slideOutVertically(targetOffsetY = { it / 2 }),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 12.dp)
+                            .zIndex(50f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .shadow(12.dp, RoundedCornerShape(22.dp), spotColor = accent.copy(alpha = 0.45f))
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(accent)
+                                .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    if (currentSongIndex in tempQueue.indices) {
+                                        scope.launch {
+                                            listState.animateScrollToItem((currentSongIndex - 1).coerceAtLeast(0))
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (jumpToCurrentDirection < 0) "↑ Now Playing" else "↓ Now Playing",
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+
+                    // #1 Undo Pill for Swipe-Left Remove
+                    AnimatedVisibility(
+                        visible = undoRemovedItem != null,
+                        enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
+                        exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it }),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp)
+                            .zIndex(60f)
+                    ) {
+                        val removedPair = undoRemovedItem
+                        if (removedPair != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .shadow(14.dp, RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
+                                    .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Removed \"${removedPair.second.title}\"",
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "UNDO",
+                                    color = accent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier
+                                        .clickable {
+                                            manager.triggerHapticFeedback(true)
+                                            manager.insertQueueItem(removedPair.first, removedPair.second)
+                                            undoRemovedItem = null
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Status Confirmation Pill (#2 Play Next / #8 / #10 / #11)
+                    AnimatedVisibility(
+                        visible = statusBannerText != null && undoRemovedItem == null,
+                        enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
+                        exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it }),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp)
+                            .zIndex(55f)
+                    ) {
+                        val msg = statusBannerText ?: ""
+                        Box(
+                            modifier = Modifier
+                                .shadow(12.dp, RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
+                                .border(1.2.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 16.dp, vertical = 9.dp)
+                        ) {
+                            Text(
+                                text = msg,
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
+                        .height(48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = manager.getCurrentSurfaceColor()),
                     border = BorderStroke(1.2.dp, manager.getGlassBorderBrush()),
                     shape = RoundedCornerShape(14.dp)
@@ -3515,6 +4057,86 @@ fun QueueSheet(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+
+            // #9 Inline Frosted "Save Queue as Playlist" Modal
+            if (showSavePlaylistModal) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(200f)
+                        .background(Color(0x88000000))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { showSavePlaylistModal = false },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth(0.92f)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(manager.getCurrentDialogColor())
+                            .border(1.4.dp, manager.getGlassBorderBrush(), RoundedCornerShape(22.dp))
+                            .clickable(enabled = false) {}
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text(
+                            text = "Save Queue as Playlist",
+                            color = manager.getCurrentTextColor(),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        OutlinedTextField(
+                            value = savePlaylistName,
+                            onValueChange = { savePlaylistName = it },
+                            placeholder = { Text("Playlist Name", color = Color(0xFF64748B)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = manager.getCurrentTextColor(),
+                                unfocusedTextColor = manager.getCurrentTextColor(),
+                                focusedContainerColor = manager.getCurrentSurfaceColor(),
+                                unfocusedContainerColor = manager.getCurrentSurfaceColor(),
+                                focusedBorderColor = accent,
+                                unfocusedBorderColor = manager.getCurrentBorderColor(),
+                                cursorColor = accent
+                            )
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = { showSavePlaylistModal = false },
+                                modifier = Modifier.weight(1f).height(46.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = manager.getCurrentSurfaceColor()),
+                                border = BorderStroke(1.2.dp, manager.getGlassBorderBrush()),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Cancel", color = manager.getCurrentTextColor(), fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = {
+                                    val cleanName = savePlaylistName.trim()
+                                    if (cleanName.isNotEmpty() && tempQueue.isNotEmpty()) {
+                                        manager.triggerHapticFeedback(true)
+                                        manager.createPlaylistAndAddSongs(cleanName, tempQueue.map { it.id })
+                                        showSavePlaylistModal = false
+                                        statusBannerText = "Saved \"$cleanName\" (${tempQueue.size} tracks)"
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).height(46.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
             }
         }
