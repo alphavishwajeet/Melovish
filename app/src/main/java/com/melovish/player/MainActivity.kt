@@ -345,6 +345,43 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // --- TEMPORARY CRASH VIEWER (Remove after fixing) ---
+        val crashPrefs = getSharedPreferences("melovish_crash_log", Context.MODE_PRIVATE)
+        val previousCrash = crashPrefs.getString("last_crash", null)
+        if (previousCrash != null) {
+            setContent {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0F172A))
+                        .padding(16.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Spacer(Modifier.height(32.dp))
+                    Text("Melovish Crash Log", color = Color(0xFFEF4444), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = {
+                        crashPrefs.edit().remove("last_crash").commit()
+                        recreate()
+                    }) { Text("Clear & Retry") }
+                    Spacer(Modifier.height(12.dp))
+                    Text(previousCrash, color = Color.White, fontSize = 11.sp)
+                }
+            }
+            return
+        }
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                crashPrefs.edit()
+                    .putString("last_crash", android.util.Log.getStackTraceString(throwable))
+                    .commit()
+            } catch (_: Exception) {}
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+        // --- END TEMPORARY CRASH VIEWER ---
+
         viewModel.manager.attachActivity(this)
         viewModel.manager.writeRequestLauncher = scopedStorageWriteLauncher
         viewModel.manager.deleteRequestLauncher = scopedStorageDeleteLauncher
