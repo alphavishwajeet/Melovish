@@ -573,7 +573,7 @@ private fun DualEarbudDeckCard(
     var dynamicDeckAccent by remember(song?.id, deckAccent) { mutableStateOf(deckAccent) }
     LaunchedEffect(song?.id, artBmp, isDark, deckAccent) {
         dynamicDeckAccent = if (artBmp != null && manager.isColorfulPlayer) {
-            extractMaterialYouPaletteAsync(artBmp, isDark = true, fallbackAccent = deckAccent).primaryAccent
+            extractMaterialYouPaletteAsync(artBmp, isDarkMode = true, fallbackAccent = deckAccent).primaryAccent
         } else {
             deckAccent
         }
@@ -1486,9 +1486,13 @@ private fun DualDeckVolumeCapsule(
                 else Color(0x0D0F172A)
             )
             .border(
-                1.dp,
-                if (hasArtBackdrop) Color.White.copy(alpha = 0.18f) else manager.getGlassBorderBrush(),
-                RoundedCornerShape(14.dp)
+                width = 1.dp,
+                brush = if (hasArtBackdrop) {
+                    Brush.linearGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.10f)))
+                } else {
+                    manager.getGlassBorderBrush()
+                },
+                shape = RoundedCornerShape(14.dp)
             )
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
