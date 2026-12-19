@@ -492,7 +492,7 @@ class MusicManager(val context: Context) {
     var isAbLoopActive by mutableStateOf(false)
 
     var isShakeToExtendEnabled by mutableStateOf(prefs.getBoolean("shake_to_extend_sleep", true))
-    var shakeExtendMinutes by mutableIntStateOf(prefs.getInt("shake_extend_minutes", 10).coerceIn(5, 30))
+    var shakeExtendMinutes by mutableIntStateOf(prefs.getInt("shake_extend_minutes", 15).coerceIn(15, 60))
 
     val shuffleBlacklistedSongIds = mutableStateListOf<Long>()
     val shuffleBlacklistedFolders = mutableStateListOf<String>()
@@ -1156,7 +1156,7 @@ class MusicManager(val context: Context) {
     }
 
     fun setShakeExtendDuration(minutes: Int) {
-        val clamped = minutes.coerceIn(5, 30)
+        val clamped = minutes.coerceIn(15, 60)
         shakeExtendMinutes = clamped
         managerScope.launch(Dispatchers.IO) {
             prefs.edit().putInt("shake_extend_minutes", clamped).apply()

@@ -5576,7 +5576,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                             modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(5, 10, 15, 20).forEach { mins ->
+                            listOf(15, 30, 45, 60).forEach { mins ->
                                 val isSel = manager.shakeExtendMinutes == mins
                                 Box(
                                     modifier = Modifier
