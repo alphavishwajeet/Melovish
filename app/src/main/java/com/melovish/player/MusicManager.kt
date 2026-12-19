@@ -2269,7 +2269,6 @@ class MusicManager(val context: Context) {
             val cachedJson = prefs.getString("cached_songs_catalog", null)
             if (cachedJson.isNullOrBlank()) {
                 withContext(Dispatchers.Main.immediate) { isInitialLoading = false }
-                scanStorage()
                 return@withContext
             }
 
@@ -2328,7 +2327,9 @@ class MusicManager(val context: Context) {
             } catch (_: Exception) {}
             withContext(Dispatchers.Main.immediate) { isInitialLoading = false }
         } finally {
-            scanStorage()
+            withContext(Dispatchers.Main.immediate) {
+                scanStorage()
+            }
         }
     }
 
@@ -2392,6 +2393,15 @@ class MusicManager(val context: Context) {
     }
 
     fun scanStorage() {
+        val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            android.Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            android.Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (ContextCompat.checkSelfPermission(context, audioPerm) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            isInitialLoading = false
+            return
+        }
         if (isScanningStorage) {
             hasPendingScanRequest = true
             return
