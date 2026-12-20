@@ -1,6 +1,7 @@
 package com.melovish.player
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +29,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,11 +40,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,7 +58,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,9 +70,24 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+
+@Immutable
+private data class TopArtistSummary(
+    val name: String,
+    val totalPlays: Int,
+    val songs: ImmutableList<Song>
+)
+
+@Immutable
+private data class TopFolderSummary(
+    val name: String,
+    val totalPlays: Int,
+    val songs: ImmutableList<Song>
+)
 
 @UnstableApi
 @Composable
@@ -78,6 +100,8 @@ fun ProfileScreen(
     onSongLongClick: (Song) -> Unit = {},
     onToggleSongSelection: (Song) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
@@ -85,29 +109,87 @@ fun ProfileScreen(
     val accent = manager.accentColor
     val isSelectionMode = selectedSongIds.isNotEmpty()
 
+    LaunchedEffect(Unit) {
+        ListeningStatsManager.ensureStarted(context)
+        ArtistDataManager.init(context)
+        if (manager.parsedArtistsList.isEmpty() && manager.allSongs.isNotEmpty()) {
+            manager.refreshArtistsInBackground()
+        }
+    }
+
     var isEditMode by remember { mutableStateOf(false) }
     var editName by remember { mutableStateOf(manager.profileName) }
     var editEmail by remember { mutableStateOf(manager.profileEmail) }
     var pickedImageUri by remember { mutableStateOf<Uri?>(null) }
     var showBigPicturePreview by remember { mutableStateOf(false) }
     var viewingAllType by remember { mutableStateOf<String?>(null) }
+    var viewingCustomTitle by remember { mutableStateOf<String?>(null) }
+    var viewingCustomSongs by remember { mutableStateOf<ImmutableList<Song>>(persistentListOf()) }
 
-    // Persistent scroll states for expanded sub-views (Most Played / Least Played / History)
+    var isBackupBusy by remember { mutableStateOf(false) }
+    var backupStatusMessage by remember { mutableStateOf<String?>(null) }
+
+    // Persistent scroll states for expanded sub-views
     val mostPlayedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val lessPlayedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val historySubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val recentlyAddedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val customGroupSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
     BackHandler(enabled = !isSelectionMode && (viewingAllType != null || showBigPicturePreview)) {
         if (showBigPicturePreview) {
             showBigPicturePreview = false
         } else {
             viewingAllType = null
+            viewingCustomTitle = null
         }
     }
 
     val photoPicker = rememberLauncherForActivityResult(contract = ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             pickedImageUri = uri
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null && !isBackupBusy) {
+            isBackupBusy = true
+            backupStatusMessage = "Exporting full Melovish backup..."
+            coroutineScope.launch {
+                val res = MelovishBackupManager.exportFullBackup(context, manager, uri)
+                isBackupBusy = false
+                res.onSuccess { summary ->
+                    val msg = "Exported ${summary.playlistsCount} playlists, ${summary.playCountEntries} play stats & ${summary.prefsFilesCount} settings modules."
+                    backupStatusMessage = "✓ $msg"
+                    Toast.makeText(context, "Backup saved!", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    backupStatusMessage = "⚠ Export failed: ${err.message ?: "Unknown error"}"
+                    Toast.makeText(context, "Backup failed", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && !isBackupBusy) {
+            isBackupBusy = true
+            backupStatusMessage = "Restoring Melovish backup..."
+            coroutineScope.launch {
+                val res = MelovishBackupManager.importFullBackup(context, manager, uri)
+                isBackupBusy = false
+                res.onSuccess { summary ->
+                    val msg = "Restored ${summary.playlistsCount} playlists, DSP effects, stats & ${summary.prefsFilesCount} settings modules. Restart app to apply all theme prefs."
+                    backupStatusMessage = "✓ $msg"
+                    Toast.makeText(context, "Backup restored!", Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    backupStatusMessage = "⚠ Restore failed: ${err.message ?: "Invalid file"}"
+                    Toast.makeText(context, "Restore failed", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -150,10 +232,85 @@ fun ProfileScreen(
         }
     }
 
+    val recentlyAdded: ImmutableList<Song> by produceState<ImmutableList<Song>>(
+        initialValue = persistentListOf(),
+        manager.libraryVersion
+    ) {
+        val snapshot = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            snapshot.sortedByDescending { it.id }
+                .take(150)
+                .toImmutableList()
+        }
+    }
+
+    val topArtists: ImmutableList<TopArtistSummary> by produceState<ImmutableList<TopArtistSummary>>(
+        initialValue = persistentListOf(),
+        manager.libraryVersion,
+        manager.historyVersion,
+        manager.parsedArtistsList.size
+    ) {
+        val artistsSnap = manager.parsedArtistsList.toList()
+        val songsSnap = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            if (artistsSnap.isNotEmpty()) {
+                artistsSnap
+                    .filter { !it.name.equals("Unknown Artist", ignoreCase = true) && !it.name.equals("Others", ignoreCase = true) }
+                    .map { a ->
+                        TopArtistSummary(
+                            name = a.name,
+                            totalPlays = a.songs.sumOf { it.playCount },
+                            songs = a.songs
+                        )
+                    }
+                    .sortedWith(compareByDescending<TopArtistSummary> { it.totalPlays }.thenByDescending { it.songs.size })
+                    .take(5)
+                    .toImmutableList()
+            } else {
+                songsSnap
+                    .groupBy { it.artist.ifBlank { "Unknown Artist" } }
+                    .filterKeys { !it.equals("Unknown Artist", ignoreCase = true) }
+                    .map { (name, list) ->
+                        TopArtistSummary(
+                            name = name,
+                            totalPlays = list.sumOf { it.playCount },
+                            songs = list.toImmutableList()
+                        )
+                    }
+                    .sortedWith(compareByDescending<TopArtistSummary> { it.totalPlays }.thenByDescending { it.songs.size })
+                    .take(5)
+                    .toImmutableList()
+            }
+        }
+    }
+
+    val topFolders: ImmutableList<TopFolderSummary> by produceState<ImmutableList<TopFolderSummary>>(
+        initialValue = persistentListOf(),
+        manager.libraryVersion,
+        manager.historyVersion
+    ) {
+        val songsSnap = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            songsSnap
+                .groupBy { it.folderName.ifBlank { "Music" } }
+                .map { (name, list) ->
+                    TopFolderSummary(
+                        name = name,
+                        totalPlays = list.sumOf { it.playCount },
+                        songs = list.sortedBy { it.title.lowercase(Locale.getDefault()) }.toImmutableList()
+                    )
+                }
+                .sortedWith(compareByDescending<TopFolderSummary> { it.totalPlays }.thenByDescending { it.songs.size })
+                .take(5)
+                .toImmutableList()
+        }
+    }
+
     val historyList: ImmutableList<Song> = remember(manager.historyVersion, manager.historySongs.size) {
         manager.historySongs.toImmutableList()
     }
 
+    val resumeTargetSong = manager.currentSong ?: historyList.firstOrNull()
     val isAnyProfileDialogOpen = showBigPicturePreview
 
     val animatedProfileBlur by animateDpAsState(
@@ -165,9 +322,14 @@ fun ProfileScreen(
     if (viewingAllType != null) {
         val isMostPlayedView = viewingAllType == "most_played"
         val isLessPlayedView = viewingAllType == "less_played"
+        val isRecentlyAddedView = viewingAllType == "recently_added"
+        val isCustomGroupView = viewingAllType == "custom_group"
+
         val rawList = when {
             isMostPlayedView -> mostPlayed
             isLessPlayedView -> lessPlayed
+            isRecentlyAddedView -> recentlyAdded
+            isCustomGroupView -> viewingCustomSongs
             else -> historyList
         }
         val fullList: ImmutableList<Song> = remember(rawList) {
@@ -177,12 +339,16 @@ fun ProfileScreen(
         val pageTitle = when {
             isMostPlayedView -> "Most Played"
             isLessPlayedView -> "Least Played"
+            isRecentlyAddedView -> "Recently Added"
+            isCustomGroupView -> viewingCustomTitle ?: "Tracks"
             else -> "History"
         }
 
         val activeSubListState = when {
             isMostPlayedView -> mostPlayedSubListState
             isLessPlayedView -> lessPlayedSubListState
+            isRecentlyAddedView -> recentlyAddedSubListState
+            isCustomGroupView -> customGroupSubListState
             else -> historySubListState
         }
 
@@ -192,12 +358,13 @@ fun ProfileScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     GlassBackButton(
                         isDark = isDark,
                         onClick = {
                             manager.triggerHapticFeedback(false)
                             viewingAllType = null
+                            viewingCustomTitle = null
                         }
                     )
                     Spacer(modifier = Modifier.width(14.dp))
@@ -206,13 +373,15 @@ fun ProfileScreen(
                             text = pageTitle,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = textColor
+                            color = textColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text("${fullList.size} tracks available", fontSize = 12.sp, color = Color(0xFF64748B))
                     }
                 }
 
-                if (!isMostPlayedView && !isLessPlayedView && fullList.isNotEmpty()) {
+                if (viewingAllType == "history" && fullList.isNotEmpty()) {
                     Button(
                         onClick = {
                             manager.triggerHapticFeedback(true)
@@ -300,6 +469,7 @@ fun ProfileScreen(
                 }
             }
 
+            // 1. Profile Info Card
             item(key = "profile_info_card", contentType = "user_info_card") {
                 Column(
                     modifier = Modifier
@@ -433,6 +603,307 @@ fun ProfileScreen(
                 }
             }
 
+            // 2. Listening Stats & Streak Card
+            item(key = "profile_listening_stats", contentType = "stats_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(cardBg)
+                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Listening Stats", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text("Tracked offline on this device.", color = Color(0xFF64748B), fontSize = 12.sp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0x22F59E0B))
+                                .border(1.dp, Color(0x66F59E0B), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "🔥 ${ListeningStatsManager.currentStreakDays}d Streak",
+                                color = Color(0xFFF59E0B),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ProfileStatTile(
+                            label = "Today",
+                            value = ListeningStatsManager.formatDuration(ListeningStatsManager.todayListeningSec),
+                            accent = accent,
+                            textColor = textColor,
+                            cardBg = cardBg,
+                            borderBrush = glassBorderBrush,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ProfileStatTile(
+                            label = "This Week",
+                            value = ListeningStatsManager.formatDuration(ListeningStatsManager.weekListeningSec),
+                            accent = accent,
+                            textColor = textColor,
+                            cardBg = cardBg,
+                            borderBrush = glassBorderBrush,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ProfileStatTile(
+                            label = "All-Time",
+                            value = ListeningStatsManager.formatDuration(ListeningStatsManager.allTimeListeningSec),
+                            accent = accent,
+                            textColor = textColor,
+                            cardBg = cardBg,
+                            borderBrush = glassBorderBrush,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (ListeningStatsManager.bestStreakDays > 0) {
+                        Text(
+                            text = "Best listening streak: ${ListeningStatsManager.bestStreakDays} ${if (ListeningStatsManager.bestStreakDays == 1) "day" else "days"}",
+                            color = Color(0xFF64748B),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            // 3. Top Artists & Top Folders Strip
+            if (topArtists.isNotEmpty() || topFolders.isNotEmpty()) {
+                item(key = "profile_top_artists_folders", contentType = "top_groups_card") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        if (topArtists.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Top Artists", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(topArtists, key = { it.name }) { artist ->
+                                        ProfileTopArtistPill(
+                                            artist = artist,
+                                            manager = manager,
+                                            accent = accent,
+                                            textColor = textColor,
+                                            cardBg = cardBg,
+                                            borderBrush = glassBorderBrush,
+                                            onClick = {
+                                                manager.triggerHapticFeedback(false)
+                                                viewingCustomTitle = artist.name
+                                                viewingCustomSongs = artist.songs
+                                                viewingAllType = "custom_group"
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (topFolders.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Top Folders", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(topFolders, key = { it.name }) { folder ->
+                                        val folderColor = manager.getFolderColor(folder.name)
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(cardBg)
+                                                .border(1.1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    viewingCustomTitle = folder.name
+                                                    viewingCustomSongs = folder.songs
+                                                    viewingAllType = "custom_group"
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            GlassmorphicFolderIcon(folderColor = folderColor, modifier = Modifier.size(30.dp))
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column {
+                                                Text(
+                                                    text = folder.name,
+                                                    color = textColor,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = if (folder.totalPlays > 0) "${folder.totalPlays} plays • ${folder.songs.size} tracks"
+                                                    else "${folder.songs.size} tracks",
+                                                    color = Color(0xFF64748B),
+                                                    fontSize = 10.5.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Recently Played + One-Tap Resume Strip
+            item(key = "profile_history", contentType = "analytics_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(cardBg)
+                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Recently Played", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text("Jump back into your recent sessions.", color = Color(0xFF64748B), fontSize = 12.sp)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (resumeTargetSong != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(accent)
+                                        .clickable {
+                                            manager.triggerHapticFeedback(true)
+                                            if (manager.currentSong?.id == resumeTargetSong.id) {
+                                                if (!manager.isPlaying) manager.togglePlayPause()
+                                            } else {
+                                                val list = if (historyList.isNotEmpty()) historyList else listOf(resumeTargetSong)
+                                                manager.playSong(resumeTargetSong, list, "Recently Played")
+                                            }
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                                ) {
+                                    Text("▶ Resume", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        viewingAllType = "history"
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    if (historyList.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxWidth().height(76.dp), contentAlignment = Alignment.Center) {
+                            Text("No playback history yet.", color = Color(0xFF64748B), fontSize = 13.sp)
+                        }
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(historyList.take(12), key = { it.id }) { song ->
+                                ProfileCompactSongCard(
+                                    song = song,
+                                    manager = manager,
+                                    accent = accent,
+                                    textColor = textColor,
+                                    cardBg = cardBg,
+                                    borderBrush = glassBorderBrush,
+                                    onClick = {
+                                        manager.triggerHapticFeedback(false)
+                                        manager.playSong(song, historyList, "History")
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Recently Added Strip
+            if (recentlyAdded.isNotEmpty()) {
+                item(key = "profile_recently_added", contentType = "analytics_card") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("Recently Added", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                Text("Newest tracks discovered on your device.", color = Color(0xFF64748B), fontSize = 12.sp)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        viewingAllType = "recently_added"
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(recentlyAdded.take(12), key = { it.id }) { song ->
+                                ProfileCompactSongCard(
+                                    song = song,
+                                    manager = manager,
+                                    accent = accent,
+                                    textColor = textColor,
+                                    cardBg = cardBg,
+                                    borderBrush = glassBorderBrush,
+                                    onClick = {
+                                        manager.triggerHapticFeedback(false)
+                                        manager.playSong(song, recentlyAdded, "Recently Added")
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Most Played Card
             item(key = "profile_most_played", contentType = "analytics_card") {
                 Column(
                     modifier = Modifier
@@ -502,6 +973,7 @@ fun ProfileScreen(
                 }
             }
 
+            // 7. Least Played Card
             item(key = "profile_less_played", contentType = "analytics_card") {
                 Column(
                     modifier = Modifier
@@ -571,68 +1043,77 @@ fun ProfileScreen(
                 }
             }
 
-            item(key = "profile_history", contentType = "analytics_card") {
+            // 8. 1-Tap Local Backup & Restore (Full JSON)
+            item(key = "profile_backup_card", contentType = "backup_card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(24.dp))
                         .background(cardBg)
                         .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                        .padding(20.dp)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Column {
+                        Text("Local Backup & Restore", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Saves playlists, play counts, stats & streak, artist rules, DSP & EQ curves, themes, folder colours & all preferences into one JSON file.",
+                            color = Color(0xFF64748B),
+                            fontSize = 12.sp
+                        )
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column {
-                            Text("History", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text("Your recently played songs.", color = Color(0xFF64748B), fontSize = 12.sp)
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(true)
+                                exportBackupLauncher.launch(MelovishBackupManager.defaultBackupFileName())
+                            },
+                            enabled = !isBackupBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f).height(46.dp)
+                        ) {
+                            Text(
+                                text = if (isBackupBusy) "Working..." else "Export JSON",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
+
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    manager.triggerHapticFeedback(false)
-                                    viewingAllType = "history"
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                .clickable(enabled = !isBackupBusy) {
+                                    manager.triggerHapticFeedback(true)
+                                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text("View all ›", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Restore JSON",
+                                color = textColor,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    if (historyList.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxWidth().height(90.dp), contentAlignment = Alignment.Center) {
-                            Text("No playback history yet.", color = Color(0xFF64748B), fontSize = 13.sp)
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            historyList.take(5).forEach { song ->
-                                ProfileSongRow(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    accent = accent,
-                                    showPlayCount = false,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onClick = {
-                                        if (isSelectionMode) {
-                                            onToggleSongSelection(song)
-                                        } else {
-                                            manager.playSong(song, historyList, "History")
-                                        }
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
-                            }
-                        }
+                    if (!backupStatusMessage.isNullOrBlank()) {
+                        Text(
+                            text = backupStatusMessage!!,
+                            color = if (backupStatusMessage!!.startsWith("✓")) accent else Color(0xFFEF4444),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -674,6 +1155,192 @@ fun ProfileScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ProfileStatTile(
+    label: String,
+    value: String,
+    accent: Color,
+    textColor: Color,
+    cardBg: Color,
+    borderBrush: Brush,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(cardBg)
+            .border(1.dp, borderBrush, RoundedCornerShape(16.dp))
+            .padding(vertical = 12.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = value,
+            color = accent,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            color = Color(0xFF64748B),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@UnstableApi
+@Composable
+private fun ProfileTopArtistPill(
+    artist: TopArtistSummary,
+    manager: MusicManager,
+    accent: Color,
+    textColor: Color,
+    cardBg: Color,
+    borderBrush: Brush,
+    onClick: () -> Unit
+) {
+    val customImgPath = ArtistDataManager.customArtistImages[artist.name]
+    val existingCustomFile by produceState<File?>(initialValue = null, key1 = customImgPath) {
+        value = if (customImgPath.isNullOrBlank()) null
+        else withContext(Dispatchers.IO) { File(customImgPath).takeIf { it.exists() } }
+    }
+    val firstSong = artist.songs.firstOrNull()
+    var artBmp by remember(firstSong?.id, customImgPath) {
+        mutableStateOf(if (customImgPath == null && firstSong != null) manager.getCachedAlbumArt(firstSong.id) else null)
+    }
+    LaunchedEffect(firstSong?.id, customImgPath) {
+        if (customImgPath == null && firstSong != null && (artBmp == null || artBmp?.isRecycled == true)) {
+            artBmp = manager.loadAlbumArtAsync(firstSong)
+        }
+    }
+    val safeBmp = artBmp?.takeIf { !it.isRecycled }
+
+    Column(
+        modifier = Modifier
+            .width(86.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(cardBg)
+            .border(1.dp, borderBrush, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.14f))
+                .border(1.4.dp, accent.copy(alpha = 0.55f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (existingCustomFile != null) {
+                AsyncImage(
+                    model = existingCustomFile,
+                    contentDescription = artist.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (safeBmp != null) {
+                Image(
+                    bitmap = safeBmp.asImageBitmap(),
+                    contentDescription = artist.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text("🎙️", fontSize = 20.sp)
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = artist.name,
+            color = textColor,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = if (artist.totalPlays > 0) "${artist.totalPlays} plays" else "${artist.songs.size} tracks",
+            color = Color(0xFF64748B),
+            fontSize = 10.sp,
+            maxLines = 1
+        )
+    }
+}
+
+@UnstableApi
+@Composable
+private fun ProfileCompactSongCard(
+    song: Song,
+    manager: MusicManager,
+    accent: Color,
+    textColor: Color,
+    cardBg: Color,
+    borderBrush: Brush,
+    onClick: () -> Unit
+) {
+    val isPlayingThis = manager.currentSong?.id == song.id
+    var artBmp by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
+    LaunchedEffect(song.id) {
+        if (artBmp == null || artBmp?.isRecycled == true) {
+            artBmp = manager.loadAlbumArtAsync(song)
+        }
+    }
+    val safeBmp = artBmp?.takeIf { !it.isRecycled }
+    val activeBorder = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+
+    Column(
+        modifier = Modifier
+            .width(126.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (isPlayingThis) accent.copy(alpha = 0.14f) else cardBg)
+            .border(1.1.dp, if (isPlayingThis) activeBorder else borderBrush, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(9.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(94.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(Color(0xFF1E293B)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (safeBmp != null) {
+                Image(
+                    bitmap = safeBmp.asImageBitmap(),
+                    contentDescription = song.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text("🎵", fontSize = 26.sp)
+            }
+        }
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = song.title,
+            color = if (isPlayingThis) accent else textColor,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = song.artist.ifBlank { "Unknown Artist" },
+            color = Color(0xFF64748B),
+            fontSize = 10.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

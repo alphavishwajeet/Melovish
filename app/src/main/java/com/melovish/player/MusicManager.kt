@@ -257,10 +257,7 @@ class MusicManager(val context: Context) {
                 .setAudioProcessors(
                     arrayOf(
                         channelMixingAudioProcessor,
-                        AudioEffectsManager.proEqProcessor,
-                        AudioEffectsManager.spatialProcessor,
-                        AudioEffectsManager.lofiProcessor,
-                        AudioEffectsManager.visualizerProcessor
+                        *AudioEffectsManager.allAudioProcessors()
                     )
                 )
                 .setEnableFloatOutput(true)
@@ -1101,6 +1098,7 @@ class MusicManager(val context: Context) {
         activeInstance = this
         MelovishApp.registerTrimMemoryListener(trimMemoryListener)
         AudioEffectsManager.init(context)
+        ListeningStatsManager.ensureStarted(context)
         AudioEffectsManager.syncMasterEqEnabled(isEqEnabled)
         player.repeatMode = repeatModeState
         player.shuffleModeEnabled = false
@@ -1140,7 +1138,10 @@ class MusicManager(val context: Context) {
         }
 
         if (AudioEffectsManager.isLofiEnabled.value) {
-            player.playbackParameters = PlaybackParameters(0.83f, 0.88f)
+            val spd = AudioEffectsManager.lofiSpeed.floatValue
+            val pit = AudioEffectsManager.lofiPitch.floatValue
+            playbackSpeed = spd
+            player.playbackParameters = PlaybackParameters(spd, pit)
         } else if (isPersistPlaybackSpeed && playbackSpeed != 1.0f) {
             player.playbackParameters = PlaybackParameters(playbackSpeed, 1.0f)
         }
@@ -2888,8 +2889,10 @@ class MusicManager(val context: Context) {
                 player.prepare()
 
                 if (AudioEffectsManager.isLofiEnabled.value) {
-                    playbackSpeed = 0.83f
-                    player.playbackParameters = PlaybackParameters(0.83f, 0.88f)
+                    val spd = AudioEffectsManager.lofiSpeed.floatValue
+                    val pit = AudioEffectsManager.lofiPitch.floatValue
+                    playbackSpeed = spd
+                    player.playbackParameters = PlaybackParameters(spd, pit)
                 } else if (isPersistPlaybackSpeed) {
                     player.playbackParameters = PlaybackParameters(playbackSpeed, 1.0f)
                 } else {
@@ -5040,7 +5043,7 @@ class MusicManager(val context: Context) {
                             isFolderPinned = isFolder,
                             folderName = folderName,
                             icon = icon,
-                            iconColorHex = iconColorHex
+                            iconColorHex = icon ColorHex
                         )
                     )
                 }
