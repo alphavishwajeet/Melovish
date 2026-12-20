@@ -5043,7 +5043,7 @@ class MusicManager(val context: Context) {
                             isFolderPinned = isFolder,
                             folderName = folderName,
                             icon = icon,
-                            iconColorHex = icon ColorHex
+                            iconColorHex = iconColorHex
                         )
                     )
                 }
