@@ -4,7 +4,7 @@ import android.net.Uri
 import androidx.compose.runtime.Immutable
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
-import java.util.Locale
+import kotlin.math.roundToLong
 
 @Immutable
 data class Song(
@@ -132,7 +132,7 @@ enum class PagerTransitionEffect(val label: String) {
     PAGE("Page")
 }
 
-val EQUALIZER_32_BANDS = listOf(
+val EQUALIZER_32_BANDS: ImmutableList<String> = persistentListOf(
     "20 Hz", "25 Hz", "31.5 Hz", "40 Hz", "50 Hz", "63 Hz", "80 Hz", "100 Hz",
     "125 Hz", "160 Hz", "200 Hz", "250 Hz", "315 Hz", "400 Hz", "500 Hz", "630 Hz",
     "800 Hz", "1 kHz", "1.25 kHz", "1.6 kHz", "2 kHz", "2.5 kHz", "3.15 kHz", "4 kHz",
@@ -140,44 +140,68 @@ val EQUALIZER_32_BANDS = listOf(
 )
 
 /**
- * Millisecond Time Formatter (mm:ss or h:mm:ss)
- * Displays track durations under an hour as mm:ss and longer audio tracks as h:mm:ss.
+ * Zero-Formatter Millisecond Time Formatter (mm:ss or h:mm:ss).
+ * Avoids java.util.Formatter allocations in 120Hz lists and playback progress ticks.
  */
 fun formatTime(ms: Long): String {
-    val totalSeconds = (ms / 1000).coerceAtLeast(0L)
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
+    val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
 
-    return if (hours > 0) {
-        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    return buildString(8) {
+        if (hours > 0L) {
+            append(hours)
+            append(':')
+        }
+        if (minutes < 10L) append('0')
+        append(minutes)
+        append(':')
+        if (seconds < 10L) append('0')
+        append(seconds)
     }
 }
 
 /**
- * Adaptive file size formatter.
- * Automatically displays in GB for sizes >= 1024 MB, in MB for sizes >= 1 MB, and in KB for smaller files.
+ * Allocation-light adaptive file size formatter.
+ * Automatically displays GB (>= 1024 MB), MB (>= 1 MB), KB (>= 1 KB), or B without Formatter regex parsing.
  */
 fun formatFileSize(bytes: Long): String {
     if (bytes <= 0L) return "0.0 MB"
     val kilo = 1024.0
-    val mega = kilo * 1024.0
-    val giga = mega * 1024.0
+    val mega = 1_048_576.0
+    val giga = 1_073_741_824.0
 
     return when {
-        bytes >= giga -> {
-            val gb = bytes / giga
-            String.format(Locale.US, "%.2f GB", gb)
+        bytes >= 1_073_741_824L -> {
+            val scaled = ((bytes * 100.0) / giga).roundToLong()
+            val whole = scaled / 100L
+            val frac = scaled % 100L
+            buildString(10) {
+                append(whole)
+                append('.')
+                if (frac < 10L) append('0')
+                append(frac)
+                append(" GB")
+            }
         }
-        bytes >= mega -> {
-            val mb = bytes / mega
-            String.format(Locale.US, "%.1f MB", mb)
+        bytes >= 1_048_576L -> {
+            val scaled = ((bytes * 10.0) / mega).roundToLong()
+            buildString(10) {
+                append(scaled / 10L)
+                append('.')
+                append(scaled % 10L)
+                append(" MB")
+            }
         }
-        bytes >= kilo -> {
-            val kb = bytes / kilo
-            String.format(Locale.US, "%.1f KB", kb)
+        bytes >= 1024L -> {
+            val scaled = ((bytes * 10.0) / kilo).roundToLong()
+            buildString(10) {
+                append(scaled / 10L)
+                append('.')
+                append(scaled % 10L)
+                append(" KB")
+            }
         }
         else -> "$bytes B"
     }

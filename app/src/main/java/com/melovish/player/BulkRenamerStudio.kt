@@ -1,5 +1,6 @@
 package com.melovish.player
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -31,9 +31,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,8 +51,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 enum class BulkRenameMode(val label: String, val desc: String) {
@@ -66,6 +76,7 @@ enum class RenameCaseStyle(val label: String) {
     SENTENCE("Sentence")
 }
 
+@Immutable
 data class BulkRenamePlan(
     val song: Song,
     val newTitle: String,
@@ -73,6 +84,7 @@ data class BulkRenamePlan(
     val newFileNameNoExt: String
 )
 
+@Immutable
 data class UndoRenameEntry(
     val songId: Long,
     val oldTitle: String,
@@ -98,6 +110,29 @@ object BulkRenamerEngine {
     private val illegalFileCharRegex = Regex("""[\\/:*?"<>|]""")
     private val leadingNumberJunkRegex = Regex("""^\s*\d{1,3}\s*[-._)]\s*""")
 
+    // Hoisted separator cleanup regexes (zero per-track regex compilation)
+    private val multiSpaceRegex = Regex("""\s{2,}""")
+    private val leadingSepRegex = Regex("""^[\s\-–—_.,|]+""")
+    private val trailingSepRegex = Regex("""[\s\-–—_.,|]+$""")
+    private val multiDashRegex = Regex("""\s*[-–—]\s*[-–—]+\s*""")
+    private val dashSplitRegex = Regex("""\s+[-–—]\s+""")
+
+    private val yearFormatter = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyy", Locale.ENGLISH)
+    }
+
+    internal fun extractFileNameNoExt(path: String): String {
+        if (path.isBlank()) return ""
+        val lastSlash = path.lastIndexOf(File.separatorChar)
+        val fileName = if (lastSlash >= 0 && lastSlash < path.length - 1) {
+            path.substring(lastSlash + 1)
+        } else {
+            path
+        }
+        val lastDot = fileName.lastIndexOf('.')
+        return if (lastDot > 0) fileName.substring(0, lastDot) else fileName
+    }
+
     fun cleanDownloadJunk(raw: String): String {
         var s = raw.replace('_', ' ')
         s = domainRegex.replace(s, " ")
@@ -117,11 +152,11 @@ object BulkRenamerEngine {
     }
 
     fun cleanupDanglingSeparators(raw: String): String {
-        var s = raw.replace(Regex("""\s{2,}"""), " ").trim()
-        s = s.replace(Regex("""^[\s\-–—_.,|]+"""), "")
-        s = s.replace(Regex("""[\s\-–—_.,|]+$"""), "")
-        s = s.replace(Regex("""\s*[-–—]\s*[-–—]+\s*"""), " - ")
-        s = s.replace(Regex("""\s{2,}"""), " ").trim()
+        var s = multiSpaceRegex.replace(raw, " ").trim()
+        s = leadingSepRegex.replace(s, "")
+        s = trailingSepRegex.replace(s, "")
+        s = multiDashRegex.replace(s, " - ")
+        s = multiSpaceRegex.replace(s, " ").trim()
         return s
     }
 
@@ -140,6 +175,7 @@ object BulkRenamerEngine {
                 lower.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
             }
             RenameCaseStyle.TITLE_CASE -> {
+                val locale = Locale.getDefault()
                 text.split(" ").joinToString(" ") { word ->
                     if (word.isEmpty()) word
                     else {
@@ -147,8 +183,8 @@ object BulkRenamerEngine {
                         if (firstIdx == -1) word
                         else {
                             val prefix = word.substring(0, firstIdx)
-                            val core = word.substring(firstIdx).lowercase(Locale.getDefault())
-                                .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+                            val core = word.substring(firstIdx).lowercase(locale)
+                                .replaceFirstChar { it.titlecase(locale) }
                             prefix + core
                         }
                     }
@@ -162,21 +198,28 @@ object BulkRenamerEngine {
         if (parsed <= 0L) return ""
         val millis = if (parsed < 10_000_000_000L) parsed * 1000L else parsed
         return try {
-            SimpleDateFormat("yyyy", Locale.ENGLISH).format(millis)
+            yearFormatter.get()?.format(Date(millis)) ?: ""
         } catch (_: Exception) {
             ""
         }
     }
 
     fun extractArtistAndTitleFromFileName(song: Song, autoClean: Boolean): Pair<String, String> {
-        val rawName = File(song.path).nameWithoutExtension.ifBlank { song.title }
+        val rawName = extractFileNameNoExt(song.path).ifBlank { song.title }
         val base = if (autoClean) cleanDownloadJunk(rawName) else rawName.trim()
-        val splitParts = base.split(Regex("""\s+[-–—]\s+"""), limit = 2)
+        val splitParts = base.split(dashSplitRegex, limit = 2)
         return if (splitParts.size == 2 && splitParts[0].isNotBlank() && splitParts[1].isNotBlank()) {
             cleanupDanglingSeparators(splitParts[0]) to cleanupDanglingSeparators(splitParts[1])
         } else {
             (song.artist.ifBlank { "Unknown Artist" }) to base.ifBlank { song.title }
         }
+    }
+
+    fun hasPlanChange(plan: BulkRenamePlan, mode: BulkRenameMode): Boolean {
+        if (plan.newTitle != plan.song.title) return true
+        if (plan.newArtist != plan.song.artist) return true
+        return mode == BulkRenameMode.TITLE_FILE_ID3 &&
+            extractFileNameNoExt(plan.song.path) != plan.newFileNameNoExt
     }
 
     fun buildPreviewPlans(
@@ -189,12 +232,16 @@ object BulkRenamerEngine {
         caseStyle: RenameCaseStyle,
         customOverrides: Map<Long, String>
     ): List<BulkRenamePlan> {
-        val usedFileNames = HashMap<String, Int>()
-        return songs.mapIndexed { index, song ->
-            val counterStr = String.format(Locale.US, "%02d", index + 1)
+        val usedFileNames = HashMap<String, Int>(songs.size)
+        val result = ArrayList<BulkRenamePlan>(songs.size)
+
+        for (index in songs.indices) {
+            val song = songs[index]
+            val num = index + 1
+            val counterStr = if (num < 10) "0$num" else "$num"
             val overrideVal = customOverrides[song.id]
 
-            var computedTitle: String
+            val computedTitle: String
             var computedArtist = song.artist
 
             if (overrideVal != null) {
@@ -233,13 +280,16 @@ object BulkRenamerEngine {
             usedFileNames[folderKey] = seenCount
             val safeFileName = if (seenCount > 1) "$computedTitle ($seenCount)" else computedTitle
 
-            BulkRenamePlan(
-                song = song,
-                newTitle = computedTitle,
-                newArtist = computedArtist,
-                newFileNameNoExt = safeFileName
+            result.add(
+                BulkRenamePlan(
+                    song = song,
+                    newTitle = computedTitle,
+                    newArtist = computedArtist,
+                    newFileNameNoExt = safeFileName
+                )
             )
         }
+        return result
     }
 }
 
@@ -254,10 +304,26 @@ fun BulkRenamerStudioScreen(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
-
-    val folders = remember(manager.allSongs.size) {
-        listOf("All Songs") + manager.allSongs.map { it.folderName }.distinct().sorted()
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val changedBorderBrush = remember(accent) {
+        Brush.linearGradient(listOf(accent.copy(alpha = 0.7f), accent.copy(alpha = 0.3f)))
     }
+    val renameModes = remember { BulkRenameMode.values().toList() }
+    val caseStyles = remember { RenameCaseStyle.values().toList() }
+    val tokenChips = remember {
+        listOf("{Title}", "{Artist}", "{Album}", "{Year}", "{Folder}", "{TrackNo}", "{Counter}")
+    }
+
+    val folders: ImmutableList<String> by produceState(
+        initialValue = persistentListOf("All Songs"),
+        manager.libraryVersion
+    ) {
+        val snapshot = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            (listOf("All Songs") + snapshot.map { it.folderName }.distinct().sorted()).toImmutableList()
+        }
+    }
+
     var selectedFolder by remember { mutableStateOf("All Songs") }
     var renameMode by remember { mutableStateOf(BulkRenameMode.TITLE_FILE_ID3) }
     var formatValue by remember { mutableStateOf(TextFieldValue("{Title}")) }
@@ -267,38 +333,73 @@ fun BulkRenamerStudioScreen(
     var caseStyle by remember { mutableStateOf(RenameCaseStyle.KEEP) }
 
     val customOverrides = remember { mutableStateMapOf<Long, String>() }
+    var overridesVersion by remember { mutableIntStateOf(0) }
     val excludedIds = remember { mutableStateMapOf<Long, Boolean>() }
+    var exclusionsVersion by remember { mutableIntStateOf(0) }
     var inlineEditingSongId by remember { mutableStateOf<Long?>(null) }
 
-    val scopeSongs = remember(selectedFolder, manager.allSongs.size) {
-        if (selectedFolder == "All Songs") manager.allSongs.toList()
-        else manager.allSongs.filter { it.folderName == selectedFolder }
+    BackHandler(enabled = inlineEditingSongId != null) {
+        inlineEditingSongId = null
     }
 
-    val previewPlans = remember(
-        scopeSongs, renameMode, formatValue.text, autoCleanJunk,
-        findText, replaceText, caseStyle, customOverrides.toMap()
+    val scopeSongs: ImmutableList<Song> by produceState(
+        initialValue = persistentListOf(),
+        selectedFolder,
+        manager.libraryVersion
     ) {
-        BulkRenamerEngine.buildPreviewPlans(
-            songs = scopeSongs,
-            mode = renameMode,
-            pattern = formatValue.text,
-            autoCleanJunk = autoCleanJunk,
-            findText = findText,
-            replaceText = replaceText,
-            caseStyle = caseStyle,
-            customOverrides = customOverrides.toMap()
-        )
+        val snapshot = manager.allSongs.toList()
+        val folder = selectedFolder
+        value = withContext(Dispatchers.Default) {
+            if (folder == "All Songs") snapshot.toImmutableList()
+            else snapshot.filter { it.folderName == folder }.toImmutableList()
+        }
     }
 
-    val changedPlans = remember(previewPlans, renameMode, excludedIds.toMap()) {
-        previewPlans.filter { plan ->
-            val isIncluded = excludedIds[plan.song.id] != true
-            val titleChanged = plan.newTitle != plan.song.title
-            val artistChanged = plan.newArtist != plan.song.artist
-            val fileChanged = renameMode == BulkRenameMode.TITLE_FILE_ID3 &&
-                File(plan.song.path).nameWithoutExtension != plan.newFileNameNoExt
-            isIncluded && (titleChanged || artistChanged || fileChanged)
+    val previewPlans: ImmutableList<BulkRenamePlan> by produceState(
+        initialValue = persistentListOf(),
+        scopeSongs,
+        renameMode,
+        formatValue.text,
+        autoCleanJunk,
+        findText,
+        replaceText,
+        caseStyle,
+        overridesVersion
+    ) {
+        val overridesSnapshot = HashMap(customOverrides)
+        val patternText = formatValue.text
+        val findSnap = findText
+        val replaceSnap = replaceText
+        if (patternText != "{Title}" || findSnap.isNotEmpty() || replaceSnap.isNotEmpty() || overridesSnapshot.isNotEmpty()) {
+            delay(60L)
+        }
+        value = withContext(Dispatchers.Default) {
+            BulkRenamerEngine.buildPreviewPlans(
+                songs = scopeSongs,
+                mode = renameMode,
+                pattern = patternText,
+                autoCleanJunk = autoCleanJunk,
+                findText = findSnap,
+                replaceText = replaceSnap,
+                caseStyle = caseStyle,
+                customOverrides = overridesSnapshot
+            ).toImmutableList()
+        }
+    }
+
+    val changedPlans: ImmutableList<BulkRenamePlan> by produceState(
+        initialValue = persistentListOf(),
+        previewPlans,
+        renameMode,
+        exclusionsVersion
+    ) {
+        val excludedSnapshot = HashMap(excludedIds)
+        val modeSnap = renameMode
+        value = withContext(Dispatchers.Default) {
+            previewPlans.filter { plan ->
+                excludedSnapshot[plan.song.id] != true &&
+                    BulkRenamerEngine.hasPlanChange(plan, modeSnap)
+            }.toImmutableList()
         }
     }
 
@@ -318,7 +419,6 @@ fun BulkRenamerStudioScreen(
             .imePadding()
             .padding(horizontal = 16.dp)
     ) {
-        // Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -356,8 +456,7 @@ fun BulkRenamerStudioScreen(
             contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Folder Scope Chips
-            item(key = "renamer_scope") {
+            item(key = "renamer_scope", contentType = "scope_card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -377,7 +476,7 @@ fun BulkRenamerStudioScreen(
                                     .background(if (isSel) accent else cardBg)
                                     .border(
                                         1.dp,
-                                        if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        if (isSel) accentBorderBrush else glassBorderBrush,
                                         RoundedCornerShape(10.dp)
                                     )
                                     .clickable {
@@ -393,8 +492,7 @@ fun BulkRenamerStudioScreen(
                 }
             }
 
-            // 2. Rename Mode (3 Modes)
-            item(key = "renamer_mode") {
+            item(key = "renamer_mode", contentType = "mode_card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -406,7 +504,7 @@ fun BulkRenamerStudioScreen(
                     Text("2. Rename Scope", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        BulkRenameMode.values().forEach { m ->
+                        renameModes.forEach { m ->
                             val isSel = renameMode == m
                             Box(
                                 modifier = Modifier
@@ -415,7 +513,7 @@ fun BulkRenamerStudioScreen(
                                     .background(if (isSel) accent.copy(alpha = 0.18f) else cardBg)
                                     .border(
                                         1.2.dp,
-                                        if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        if (isSel) accentBorderBrush else glassBorderBrush,
                                         RoundedCornerShape(10.dp)
                                     )
                                     .clickable {
@@ -441,8 +539,7 @@ fun BulkRenamerStudioScreen(
                 }
             }
 
-            // 3. Pattern Builder, Token Chips, Auto-Clean, Find & Replace, Case Pills
-            item(key = "renamer_rules") {
+            item(key = "renamer_rules", contentType = "rules_card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -492,7 +589,7 @@ fun BulkRenamerStudioScreen(
                         )
 
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(listOf("{Title}", "{Artist}", "{Album}", "{Year}", "{Folder}", "{TrackNo}", "{Counter}")) { token ->
+                            items(tokenChips, key = { it }) { token ->
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
@@ -546,7 +643,7 @@ fun BulkRenamerStudioScreen(
 
                     Text("Case Formatter", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(RenameCaseStyle.values()) { style ->
+                        items(caseStyles, key = { it.name }) { style ->
                             val isSel = caseStyle == style
                             Box(
                                 modifier = Modifier
@@ -554,7 +651,7 @@ fun BulkRenamerStudioScreen(
                                     .background(if (isSel) accent else cardBg)
                                     .border(
                                         1.dp,
-                                        if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        if (isSel) accentBorderBrush else glassBorderBrush,
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
@@ -570,8 +667,7 @@ fun BulkRenamerStudioScreen(
                 }
             }
 
-            // 4. Before -> After Live Diff Checklist with Inline Override
-            item(key = "renamer_diff_header") {
+            item(key = "renamer_diff_header", contentType = "diff_header") {
                 Text(
                     text = "Live Before → After Preview (Tap ✎ to type custom name)",
                     color = textColor,
@@ -581,14 +677,13 @@ fun BulkRenamerStudioScreen(
                 )
             }
 
-            itemsIndexed(
+            items(
                 items = previewPlans,
-                key = { _, p -> p.song.id }
-            ) { _, plan ->
+                key = { it.song.id },
+                contentType = { "renamer_diff_row" }
+            ) { plan ->
                 val isIncluded = excludedIds[plan.song.id] != true
-                val hasChange = plan.newTitle != plan.song.title ||
-                    plan.newArtist != plan.song.artist ||
-                    (renameMode == BulkRenameMode.TITLE_FILE_ID3 && File(plan.song.path).nameWithoutExtension != plan.newFileNameNoExt)
+                val hasChange = BulkRenamerEngine.hasPlanChange(plan, renameMode)
                 val isEditingThis = inlineEditingSongId == plan.song.id
 
                 Column(
@@ -598,7 +693,7 @@ fun BulkRenamerStudioScreen(
                         .background(if (hasChange && isIncluded) accent.copy(alpha = 0.08f) else cardBg)
                         .border(
                             1.1.dp,
-                            if (hasChange && isIncluded) Brush.linearGradient(listOf(accent.copy(alpha = 0.7f), accent.copy(alpha = 0.3f))) else glassBorderBrush,
+                            if (hasChange && isIncluded) changedBorderBrush else glassBorderBrush,
                             RoundedCornerShape(14.dp)
                         )
                         .padding(12.dp)
@@ -613,6 +708,7 @@ fun BulkRenamerStudioScreen(
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     excludedIds[plan.song.id] = isIncluded
+                                    exclusionsVersion++
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -668,7 +764,10 @@ fun BulkRenamerStudioScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
                             value = customOverrides[plan.song.id] ?: plan.newTitle,
-                            onValueChange = { customOverrides[plan.song.id] = it },
+                            onValueChange = {
+                                customOverrides[plan.song.id] = it
+                                overridesVersion++
+                            },
                             placeholder = { Text("Custom title for this track...") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
@@ -688,7 +787,6 @@ fun BulkRenamerStudioScreen(
             }
         }
 
-        // Apply Bar
         Button(
             onClick = {
                 if (changedPlans.isNotEmpty()) {

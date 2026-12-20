@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -41,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -60,7 +60,10 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
 import coil.compose.AsyncImage
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -89,8 +92,7 @@ fun ProfileScreen(
     var showBigPicturePreview by remember { mutableStateOf(false) }
     var viewingAllType by remember { mutableStateOf<String?>(null) }
 
-    // Persistent scroll state for expanded sub-views (Most Played / Least Played / History)
-    val expandedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    // Persistent scroll states for expanded sub-views (Most Played / Least Played / History)
     val mostPlayedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val lessPlayedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val historySubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
@@ -110,21 +112,45 @@ fun ProfileScreen(
     }
 
     val savedAvatarPath = manager.profileImagePath
-    val avatarModel: Any? = pickedImageUri ?: if (!savedAvatarPath.isNullOrBlank() && File(savedAvatarPath).exists()) {
-        File(savedAvatarPath)
-    } else {
-        null
+    val existingAvatarFile by produceState<File?>(initialValue = null, key1 = savedAvatarPath) {
+        value = if (savedAvatarPath.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                File(savedAvatarPath).takeIf { it.exists() }
+            }
+        }
+    }
+    val avatarModel: Any? = pickedImageUri ?: existingAvatarFile
+
+    val mostPlayed: ImmutableList<Song> by produceState(
+        initialValue = persistentListOf(),
+        manager.libraryVersion,
+        manager.historyVersion
+    ) {
+        val snapshot = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            snapshot.filter { it.playCount > 0 }
+                .sortedByDescending { it.playCount }
+                .take(999)
+                .toImmutableList()
+        }
     }
 
-    val mostPlayed: ImmutableList<Song> = remember(manager.allSongs.size, manager.historySongs.size) {
-        manager.getMostPlayedSongs().toImmutableList()
+    val lessPlayed: ImmutableList<Song> by produceState(
+        initialValue = persistentListOf(),
+        manager.libraryVersion,
+        manager.historyVersion
+    ) {
+        val snapshot = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            snapshot.sortedWith(
+                compareBy<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
+            ).take(999).toImmutableList()
+        }
     }
-    val lessPlayed: ImmutableList<Song> = remember(manager.allSongs.size, manager.historySongs.size) {
-        manager.allSongs.sortedWith(
-            compareBy<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
-        ).toImmutableList()
-    }
-    val historyList: ImmutableList<Song> = remember(manager.historySongs.size, manager.historySongs.toList()) {
+
+    val historyList: ImmutableList<Song> = remember(manager.historyVersion, manager.historySongs.size) {
         manager.historySongs.toImmutableList()
     }
 
@@ -144,7 +170,9 @@ fun ProfileScreen(
             isLessPlayedView -> lessPlayed
             else -> historyList
         }
-        val fullList: ImmutableList<Song> = rawList.take(999).toImmutableList()
+        val fullList: ImmutableList<Song> = remember(rawList) {
+            if (rawList.size <= 999) rawList else rawList.take(999).toImmutableList()
+        }
 
         val pageTitle = when {
             isMostPlayedView -> "Most Played"
@@ -294,6 +322,8 @@ fun ProfileScreen(
                                     manager.savePermanentProfile(editName, editEmail, pickedImageUri)
                                     isEditMode = false
                                 } else {
+                                    editName = manager.profileName
+                                    editEmail = manager.profileEmail
                                     isEditMode = true
                                 }
                             },
@@ -312,7 +342,7 @@ fun ProfileScreen(
                                 .size(76.dp)
                                 .shadow(6.dp, CircleShape, spotColor = accent)
                                 .clip(CircleShape)
-                                .background(manager.getCurrentSurfaceColor())
+                                .background(cardBg)
                                 .border(2.dp, accent, CircleShape)
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
@@ -672,14 +702,16 @@ fun ProfileSongRow(
         isPlayingThis -> accent.copy(alpha = 0.12f)
         else -> manager.getCurrentSurfaceColor()
     }
-    val glassBorderBrush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush()
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val glassBorderBrush = if (isSelected || isPlayingThis) accentBorderBrush else manager.getGlassBorderBrush()
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
 
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null) {
+        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
             albumArtBitmap = manager.loadAlbumArtAsync(song)
         }
     }
+    val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
 
     Row(
         modifier = Modifier
@@ -717,9 +749,9 @@ fun ProfileSongRow(
                 .background(Color(0xFF1E293B)),
             contentAlignment = Alignment.Center
         ) {
-            if (albumArtBitmap != null) {
+            if (safeBmp != null) {
                 Image(
-                    bitmap = albumArtBitmap!!.asImageBitmap(),
+                    bitmap = safeBmp.asImageBitmap(),
                     contentDescription = "Art",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop

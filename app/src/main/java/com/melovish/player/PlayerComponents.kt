@@ -129,7 +129,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -147,6 +146,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -164,12 +164,16 @@ import kotlin.math.sin
 // 📌 SORT-AWARE FLOATING FAST SCROLLER (TRUE OVERLAY, 120Hz)
 // =========================================================================
 
+private val monthYearFormatter = ThreadLocal.withInitial {
+    SimpleDateFormat("MMM yyyy", Locale.ENGLISH)
+}
+
 private fun formatTimestampMonthYear(rawDate: String): String {
     val parsed = rawDate.toLongOrNull() ?: return "Recent"
     if (parsed <= 0L) return "Recent"
     val millis = if (parsed < 10_000_000_000L) parsed * 1000L else parsed
     return try {
-        SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date(millis))
+        monthYearFormatter.get()?.format(Date(millis)) ?: "Recent"
     } catch (_: Exception) {
         "Recent"
     }
@@ -378,6 +382,9 @@ private fun MelovishFastScrollerCore(
     val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
     val usableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
     val thumbTopOffsetPx = (activeFraction * usableTrackPx).roundToInt()
+    val dragBorderBrush = remember {
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.3f)))
+    }
 
     Box(
         modifier = modifier
@@ -475,7 +482,7 @@ private fun MelovishFastScrollerCore(
                         .background(if (isDragging) accentColor else dialogBg.copy(alpha = 0.88f))
                         .border(
                             width = 1.dp,
-                            brush = if (isDragging) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.3f))) else glassBorderBrush,
+                            brush = if (isDragging) dragBorderBrush else glassBorderBrush,
                             shape = CircleShape
                         )
                 )
@@ -592,9 +599,28 @@ fun Modifier.bounceClick(
         )
 }
 
-// Live Animated 4-Bar Equalizer
+// Live Animated 4-Bar Equalizer (Pauses infinite transition cleanly when not animating)
 @Composable
 fun LiveAudioWaveEqualizer(isAnimating: Boolean, accentColor: Color, modifier: Modifier = Modifier) {
+    if (!isAnimating) {
+        Row(
+            modifier = modifier.height(16.dp).width(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            listOf(0.3f, 0.4f, 0.35f, 0.25f).forEach { frac ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(frac)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(accentColor)
+                )
+            }
+        }
+        return
+    }
+
     val infiniteTransition = rememberInfiniteTransition(label = "audioWave")
     val h1 by infiniteTransition.animateFloat(0.25f, 0.95f, infiniteRepeatable(tween(480, easing = LinearEasing), RepeatMode.Reverse), label = "h1")
     val h2 by infiniteTransition.animateFloat(0.85f, 0.20f, infiniteRepeatable(tween(560, easing = LinearEasing), RepeatMode.Reverse), label = "h2")
@@ -606,8 +632,7 @@ fun LiveAudioWaveEqualizer(isAnimating: Boolean, accentColor: Color, modifier: M
         horizontalArrangement = Arrangement.spacedBy(2.5.dp),
         verticalAlignment = Alignment.Bottom
     ) {
-        val heights = if (isAnimating) listOf(h1, h2, h3, h4) else listOf(0.3f, 0.4f, 0.35f, 0.25f)
-        heights.forEach { frac ->
+        listOf(h1, h2, h3, h4).forEach { frac ->
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -663,7 +688,7 @@ fun GlassBackButton(isDark: Boolean, onClick: () -> Unit, modifier: Modifier = M
     }
 }
 
-// Glassmorphic Folder Icon
+// Glassmorphic Folder Icon (Fixed smooth top-right & glass panel corners)
 @Composable
 fun GlassmorphicFolderIcon(folderColor: Color, modifier: Modifier = Modifier) {
     Spacer(
@@ -677,7 +702,7 @@ fun GlassmorphicFolderIcon(folderColor: Color, modifier: Modifier = Modifier) {
                 quadraticBezierTo(w * 0.48f, h * 0.14f, w * 0.52f, h * 0.22f)
                 lineTo(w * 0.56f, h * 0.28f)
                 lineTo(w * 0.82f, h * 0.28f)
-                quadraticBezierTo(w * 0.88f, h * 0.88f, w * 0.88f, h * 0.35f)
+                quadraticBezierTo(w * 0.88f, h * 0.28f, w * 0.88f, h * 0.35f)
                 lineTo(w * 0.88f, h * 0.82f)
                 quadraticBezierTo(w * 0.88f, h * 0.88f, w * 0.80f, h * 0.88f)
                 lineTo(w * 0.18f, h * 0.88f)
@@ -685,10 +710,10 @@ fun GlassmorphicFolderIcon(folderColor: Color, modifier: Modifier = Modifier) {
                 close()
             }
             val glassPath = Path().apply {
-                moveTo(w * 0.15f, h * 0.38f)
-                quadraticBezierTo(w * 0.13f, h * 0.38f, w * 0.18f, h * 0.38f)
-                lineTo(w * 0.87f, h * 0.38f)
-                quadraticBezierTo(w * 0.93f, h * 0.46f, w * 0.91f, h * 0.46f)
+                moveTo(w * 0.15f, h * 0.44f)
+                quadraticBezierTo(w * 0.15f, h * 0.38f, w * 0.21f, h * 0.38f)
+                lineTo(w * 0.86f, h * 0.38f)
+                quadraticBezierTo(w * 0.92f, h * 0.38f, w * 0.91f, h * 0.46f)
                 lineTo(w * 0.83f, h * 0.88f)
                 quadraticBezierTo(w * 0.81f, h * 0.92f, w * 0.75f, h * 0.92f)
                 lineTo(w * 0.15f, h * 0.92f)
@@ -779,7 +804,7 @@ suspend fun extractMaterialYouPaletteAsync(bitmap: Bitmap?, isDarkMode: Boolean,
     android.graphics.Color.colorToHSV(fallbackAccent.toArgb(), fallbackHsv)
     val defaultOrbs = buildHarmoniousMeshOrbs(fallbackHsv[0], fallbackHsv[1].coerceIn(0.45f, 0.85f), isDarkMode)
 
-    if (bitmap == null) {
+    if (bitmap == null || bitmap.isRecycled) {
         return@withContext if (isDarkMode) {
             MaterialYouPalette(
                 Color(0xFF1E1F28), Color(0xFF0B0C10), fallbackAccent, Color(0x33FFFFFF),
@@ -794,8 +819,9 @@ suspend fun extractMaterialYouPaletteAsync(bitmap: Bitmap?, isDarkMode: Boolean,
             )
         }
     }
+    var scaled: Bitmap? = null
     try {
-        val scaled = Bitmap.createScaledBitmap(bitmap, 16, 16, false)
+        scaled = Bitmap.createScaledBitmap(bitmap, 16, 16, false)
         var totalR = 0L; var totalG = 0L; var totalB = 0L; var count = 0
         var maxSat = -1f; var vibrantColor = android.graphics.Color.WHITE
         var secondSat = -1f; var secondColor = android.graphics.Color.WHITE
@@ -879,10 +905,14 @@ suspend fun extractMaterialYouPaletteAsync(bitmap: Bitmap?, isDarkMode: Boolean,
             meshOrb2 = defaultOrbs.second,
             meshOrb3 = defaultOrbs.third
         )
+    } finally {
+        if (scaled != null && scaled !== bitmap && !scaled.isRecycled) {
+            try { scaled.recycle() } catch (_: Exception) {}
+        }
     }
 }
 
-// Fluid Animated Mesh Gradient Aura (Drifts smoothly when playing, freezes cleanly when paused)
+// Fluid Animated Mesh Gradient Aura (Draw-phase only: zero recompositions per frame)
 @Composable
 fun AnimatedMeshBackdrop(
     isPlaying: Boolean,
@@ -891,16 +921,16 @@ fun AnimatedMeshBackdrop(
     orb3Color: Color,
     modifier: Modifier = Modifier
 ) {
-    var phase by remember { mutableFloatStateOf(0f) }
+    val phaseState = remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(isPlaying) {
         if (isPlaying) {
             var lastNanos = 0L
-            while (true) {
+            while (isActive) {
                 withFrameNanos { frameNanos ->
                     if (lastNanos != 0L) {
                         val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                        phase = (phase + dt * 0.42f) % (Math.PI.toFloat() * 2f)
+                        phaseState.floatValue = (phaseState.floatValue + dt * 0.42f) % (Math.PI.toFloat() * 2f)
                     }
                     lastNanos = frameNanos
                 }
@@ -909,6 +939,7 @@ fun AnimatedMeshBackdrop(
     }
 
     Canvas(modifier = modifier.fillMaxSize()) {
+        val phase = phaseState.floatValue
         val w = size.width
         val h = size.height
         val maxDim = maxOf(w, h)
@@ -954,6 +985,166 @@ fun AnimatedMeshBackdrop(
             radius = maxDim * 0.54f,
             center = c3
         )
+    }
+}
+
+// Leaf Reactive Glow Halo (Draw-phase 30Hz polling — zero parent recompositions)
+@UnstableApi
+@Composable
+private fun ReactiveAlbumGlowHalo(
+    isActiveGlow: Boolean,
+    glowTint: Color,
+    userAccent: Color,
+    maxGlowAlpha: Float = 0.48f,
+    maxAccentAlpha: Float = 0.28f,
+    scaleMultiplier: Float = 0.16f,
+    baseScale: Float = 1.05f,
+    includeAccentStop: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    if (!isActiveGlow) return
+    val energyState = remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            val target = AudioEffectsManager.visualizerProcessor.bassEnergy.coerceIn(0f, 1f)
+            val cur = energyState.floatValue
+            energyState.floatValue = cur + (target - cur) * 0.35f
+            delay(33L)
+        }
+    }
+
+    Canvas(
+        modifier = modifier.graphicsLayer {
+            val e = energyState.floatValue
+            val s = baseScale + (e * scaleMultiplier)
+            scaleX = s
+            scaleY = s
+        }
+    ) {
+        val e = energyState.floatValue
+        if (e <= 0.02f) return@Canvas
+        val r = size.minDimension * 0.54f
+        val colors = if (includeAccentStop) {
+            listOf(
+                glowTint.copy(alpha = (0.38f * e).coerceIn(0f, maxGlowAlpha)),
+                userAccent.copy(alpha = (0.20f * e).coerceIn(0f, maxAccentAlpha)),
+                Color.Transparent
+            )
+        } else {
+            listOf(
+                glowTint.copy(alpha = (0.36f * e).coerceIn(0f, maxGlowAlpha)),
+                Color.Transparent
+            )
+        }
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = colors,
+                center = center,
+                radius = r
+            ),
+            radius = r,
+            center = center
+        )
+    }
+}
+
+// Draw-phase Beat Pulse + Play/Pause Scale Modifier (Zero composition invalidation)
+@UnstableApi
+private fun Modifier.reactiveBeatArtScale(
+    baseScale: Float,
+    isPulseActive: Boolean,
+    compositingOffscreen: Boolean = false
+): Modifier = composed {
+    val beatEnergyState = remember { mutableFloatStateOf(0f) }
+    val latestBaseScale by rememberUpdatedState(baseScale)
+
+    LaunchedEffect(isPulseActive) {
+        if (isPulseActive) {
+            while (isActive) {
+                val target = AudioEffectsManager.visualizerProcessor.bassEnergy.coerceIn(0f, 1f)
+                val cur = beatEnergyState.floatValue
+                beatEnergyState.floatValue = cur + (target - cur) * 0.35f
+                delay(33L)
+            }
+        } else {
+            beatEnergyState.floatValue = 0f
+        }
+    }
+
+    this.graphicsLayer {
+        val combined = latestBaseScale * (1f + (beatEnergyState.floatValue * 0.018f))
+        scaleX = combined
+        scaleY = combined
+        if (compositingOffscreen) {
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
+    }
+}
+
+// Leaf Scrubber Wrapper (Isolates 120ms manager.currentPosition updates from the full player page)
+@UnstableApi
+@Composable
+private fun PlayerScrubberSection(
+    manager: MusicManager,
+    pageSong: Song,
+    isCurrentActiveTrack: Boolean,
+    accentColor: Color,
+    textColor: Color,
+    isDark: Boolean
+) {
+    val displayedPos = if (isCurrentActiveTrack) manager.currentPosition else 0L
+    val displayedDuration = pageSong.duration.coerceAtLeast(1L)
+
+    MelovishPlayerScrubber(
+        song = pageSong,
+        currentPositionMs = displayedPos,
+        durationMs = displayedDuration,
+        accentColor = accentColor,
+        textColor = textColor,
+        isDark = isDark,
+        isWaveformEnabled = manager.isWaveformSeekbarEnabled,
+        loopStartMs = if (isCurrentActiveTrack) manager.abLoopStartMs else null,
+        loopEndMs = if (isCurrentActiveTrack) manager.abLoopEndMs else null,
+        isAbLoopActive = isCurrentActiveTrack && manager.isAbLoopActive,
+        onSeek = {
+            manager.triggerHapticFeedback(false)
+            manager.seekTo(it)
+        }
+    )
+}
+
+// Leaf Sleep Timer Dock Button (Isolates 1s countdown updates from the full player page)
+@UnstableApi
+@Composable
+private fun SleepTimerDockButton(
+    manager: MusicManager,
+    userAccent: Color,
+    defaultTint: Color,
+    onClick: () -> Unit
+) {
+    val remaining = manager.sleepTimerRemainingSeconds
+    val isTimerActive = remaining > 0
+    val timerTint = if (isTimerActive) userAccent else defaultTint
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        SleepTimerClockIcon(
+            isActive = isTimerActive,
+            tint = timerTint,
+            modifier = Modifier.size(24.dp)
+        )
+        if (isTimerActive) {
+            Text(
+                text = "${remaining / 60}m",
+                fontSize = 13.sp,
+                color = userAccent,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
     }
 }
 
@@ -1144,15 +1335,15 @@ private fun DoubleTapSeekOverlay(
     }
 }
 
-// Spinning Cassette Tape Reel for Retro Layout
+// Spinning Cassette Tape Reel for Retro Layout (Draw-phase rotation via angle provider)
 @Composable
 private fun RetroCassetteReel(
-    angleDeg: Float,
+    angleProvider: () -> Float,
     accent: Color,
     modifier: Modifier = Modifier
 ) {
     Canvas(
-        modifier = modifier.graphicsLayer { rotationZ = angleDeg }
+        modifier = modifier.graphicsLayer { rotationZ = angleProvider() }
     ) {
         val r = size.minDimension / 2f
         val c = center
@@ -1189,7 +1380,7 @@ fun FullPlayerSheet(
     val userAccent = manager.accentColor
     val monoColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
 
-    val currentQueue = remember(manager.playbackQueue.size, manager.playbackQueue.toList()) {
+    val currentQueue = remember(manager.queueVersion, manager.playbackQueue.size, manager.currentSong?.id) {
         if (manager.playbackQueue.isNotEmpty()) manager.playbackQueue.toList()
         else if (manager.currentSong != null) listOf(manager.currentSong!!)
         else emptyList()
@@ -1218,24 +1409,6 @@ fun FullPlayerSheet(
     var showLyricsDialog by remember { mutableStateOf(false) }
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     var showAbLoopControls by remember { mutableStateOf(false) }
-
-    // Zero-Permission Reactive Glow Audio Telemetry
-    var liveBassEnergy by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(manager.isPlaying, manager.isReactiveGlowEnabled) {
-        if (manager.isPlaying && manager.isReactiveGlowEnabled) {
-            while (true) {
-                liveBassEnergy = AudioEffectsManager.visualizerProcessor.bassEnergy.coerceIn(0f, 1f)
-                delay(33L)
-            }
-        } else {
-            liveBassEnergy = 0f
-        }
-    }
-    val smoothGlowEnergy by animateFloatAsState(
-        targetValue = liveBassEnergy,
-        animationSpec = tween(durationMillis = 85, easing = LinearEasing),
-        label = "reactiveGlowEnergy"
-    )
 
     LaunchedEffect(manager.currentSong?.id, currentQueue) {
         val targetIdx = currentQueue.indexOfFirst { it.id == manager.currentSong?.id }
@@ -1282,13 +1455,13 @@ fun FullPlayerSheet(
 
     LaunchedEffect(showSeekLeftAnim) {
         if (showSeekLeftAnim) {
-            delay(500)
+            delay(500L)
             showSeekLeftAnim = false
         }
     }
     LaunchedEffect(showSeekRightAnim) {
         if (showSeekRightAnim) {
-            delay(500)
+            delay(500L)
             showSeekRightAnim = false
         }
     }
@@ -1304,7 +1477,9 @@ fun FullPlayerSheet(
     }
     var albumArtBitmap by remember(activeSong.id) { mutableStateOf(manager.getCachedAlbumArt(activeSong.id)) }
     LaunchedEffect(activeSong.id) {
-        if (albumArtBitmap == null) albumArtBitmap = manager.loadAlbumArtAsync(activeSong)
+        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+            albumArtBitmap = manager.loadAlbumArtAsync(activeSong)
+        }
     }
 
     val defaultAccentHsv = remember(userAccent) {
@@ -1314,29 +1489,33 @@ fun FullPlayerSheet(
         buildHarmoniousMeshOrbs(defaultAccentHsv[0], defaultAccentHsv[1].coerceIn(0.45f, 0.85f), isDark)
     }
 
-    val defaultDarkPalette = MaterialYouPalette(
-        bgTop = Color(0xFF1E1F28),
-        bgBottom = Color(0xFF0B0C10),
-        primaryAccent = userAccent,
-        surface = Color(0x33FFFFFF),
-        textPrimary = Color(0xFFF8FAFC),
-        textSecondary = Color(0xFF94A3B8),
-        meshOrb1 = defaultMeshOrbs.first,
-        meshOrb2 = defaultMeshOrbs.second,
-        meshOrb3 = defaultMeshOrbs.third
-    )
+    val defaultDarkPalette = remember(userAccent, defaultMeshOrbs) {
+        MaterialYouPalette(
+            bgTop = Color(0xFF1E1F28),
+            bgBottom = Color(0xFF0B0C10),
+            primaryAccent = userAccent,
+            surface = Color(0x33FFFFFF),
+            textPrimary = Color(0xFFF8FAFC),
+            textSecondary = Color(0xFF94A3B8),
+            meshOrb1 = defaultMeshOrbs.first,
+            meshOrb2 = defaultMeshOrbs.second,
+            meshOrb3 = defaultMeshOrbs.third
+        )
+    }
 
-    val defaultLightPalette = MaterialYouPalette(
-        bgTop = Color(0xFFFAF7F2),
-        bgBottom = Color(0xFFEBE5DB),
-        primaryAccent = userAccent,
-        surface = Color(0x66FFFFFF),
-        textPrimary = Color(0xFF0F172A),
-        textSecondary = Color(0xFF475569),
-        meshOrb1 = defaultMeshOrbs.first,
-        meshOrb2 = defaultMeshOrbs.second,
-        meshOrb3 = defaultMeshOrbs.third
-    )
+    val defaultLightPalette = remember(userAccent, defaultMeshOrbs) {
+        MaterialYouPalette(
+            bgTop = Color(0xFFFAF7F2),
+            bgBottom = Color(0xFFEBE5DB),
+            primaryAccent = userAccent,
+            surface = Color(0x66FFFFFF),
+            textPrimary = Color(0xFF0F172A),
+            textSecondary = Color(0xFF475569),
+            meshOrb1 = defaultMeshOrbs.first,
+            meshOrb2 = defaultMeshOrbs.second,
+            meshOrb3 = defaultMeshOrbs.third
+        )
+    }
 
     var targetPalette by remember(activeSong.id, isDark, userAccent) {
         mutableStateOf(if (isDark) defaultDarkPalette else defaultLightPalette)
@@ -1375,7 +1554,7 @@ fun FullPlayerSheet(
     }
 
     val isAnyPlayerDialogOpen = showMenuModal || showSpeedDialog || showSleepDialog ||
-            showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog || showQueueSheet
+        showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog || showQueueSheet
 
     val animatedPlayerBlur by animateDpAsState(
         targetValue = if (isAnyPlayerDialogOpen) 22.dp else 0.dp,
@@ -1389,6 +1568,7 @@ fun FullPlayerSheet(
     val effectiveTextSecondary = if (isGlassLayout) Color.White.copy(alpha = 0.78f) else animTextSecondary
     val effectiveMonoColor = if (isGlassLayout) Color.White else monoColor
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val safeBackdropBitmap = albumArtBitmap?.takeIf { !it.isRecycled }
 
     Box(
         modifier = Modifier
@@ -1405,9 +1585,9 @@ fun FullPlayerSheet(
             }
     ) {
         // Glass Layout: Full-Screen Blurred Album Art Backdrop
-        if (isGlassLayout && albumArtBitmap != null) {
+        if (isGlassLayout && safeBackdropBitmap != null) {
             Image(
-                bitmap = albumArtBitmap!!.asImageBitmap(),
+                bitmap = safeBackdropBitmap.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -1480,8 +1660,11 @@ fun FullPlayerSheet(
 
                 var pageBmp by remember(pageSong.id) { mutableStateOf(manager.getCachedAlbumArt(pageSong.id)) }
                 LaunchedEffect(pageSong.id) {
-                    if (pageBmp == null) pageBmp = manager.loadAlbumArtAsync(pageSong)
+                    if (pageBmp == null || pageBmp?.isRecycled == true) {
+                        pageBmp = manager.loadAlbumArtAsync(pageSong)
+                    }
                 }
+                val safePageBmp = pageBmp?.takeIf { !it.isRecycled }
 
                 val pageOffset by remember(pageIndex) {
                     derivedStateOf {
@@ -1491,8 +1674,9 @@ fun FullPlayerSheet(
 
                 val isCurrentActiveTrack = pageSong.id == manager.currentSong?.id
                 val isThisSongPlaying = manager.isPlaying && isCurrentActiveTrack
+                val isReactivePulseActive = isThisSongPlaying && manager.isReactiveGlowEnabled
 
-                // Expressive Album Art Scale-on-Pause + Beat Pulse (snappy pop on play, clear shrink on pause)
+                // Expressive Album Art Scale-on-Pause (beat pulse layered in draw phase via reactiveBeatArtScale)
                 val playPauseArtScale by animateFloatAsState(
                     targetValue = if (isThisSongPlaying) 1.0f else 0.84f,
                     animationSpec = spring(stiffness = 340f, dampingRatio = 0.68f),
@@ -1503,25 +1687,18 @@ fun FullPlayerSheet(
                     animationSpec = spring(stiffness = 340f, dampingRatio = 0.68f),
                     label = "edgeArtPlayPauseScale"
                 )
-                val beatPulse = if (isCurrentActiveTrack && manager.isReactiveGlowEnabled) {
-                    1f + (smoothGlowEnergy * 0.018f)
-                } else {
-                    1f
-                }
-                val combinedArtScale = playPauseArtScale * beatPulse
-                val edgeCombinedScale = edgePlayPauseScale * beatPulse
 
-                // Smooth rotation for Vinyl disc and Retro cassette reels (freezes cleanly at current angle on pause)
-                var discAngleDeg by remember(pageSong.id) { mutableFloatStateOf(0f) }
+                // Draw-phase rotation for Vinyl disc and Retro cassette reels (zero recompositions per frame)
+                val discAngleState = remember(pageSong.id) { mutableFloatStateOf(0f) }
                 LaunchedEffect(isThisSongPlaying, activeLayout) {
                     if (isThisSongPlaying && (activeLayout == MusicPlayerLayout.VINYL || activeLayout == MusicPlayerLayout.RETRO)) {
                         var lastNanos = 0L
                         val degPerSec = if (activeLayout == MusicPlayerLayout.RETRO) 72f else 36f
-                        while (true) {
+                        while (isActive) {
                             withFrameNanos { frameNanos ->
                                 if (lastNanos != 0L) {
                                     val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                                    discAngleDeg = (discAngleDeg + dt * degPerSec) % 360f
+                                    discAngleState.floatValue = (discAngleState.floatValue + dt * degPerSec) % 360f
                                 }
                                 lastNanos = frameNanos
                             }
@@ -1625,10 +1802,9 @@ fun FullPlayerSheet(
                                 )
                             }
 
-                            val artAspectRatio = remember(pageBmp) {
-                                val bmp = pageBmp
-                                if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-                                    (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.65f, 1.8f)
+                            val artAspectRatio = remember(safePageBmp) {
+                                if (safePageBmp != null && safePageBmp.width > 0 && safePageBmp.height > 0) {
+                                    (safePageBmp.width.toFloat() / safePageBmp.height.toFloat()).coerceIn(0.65f, 1.8f)
                                 } else {
                                     1f
                                 }
@@ -1660,11 +1836,11 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(artAspectRatio)
-                                        .graphicsLayer {
-                                            scaleX = edgeCombinedScale
-                                            scaleY = edgeCombinedScale
-                                            compositingStrategy = CompositingStrategy.Offscreen
-                                        }
+                                        .reactiveBeatArtScale(
+                                            baseScale = edgePlayPauseScale,
+                                            isPulseActive = isReactivePulseActive,
+                                            compositingOffscreen = true
+                                        )
                                         .drawWithContent {
                                             drawContent()
                                             drawRect(
@@ -1680,9 +1856,9 @@ fun FullPlayerSheet(
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (pageBmp != null) {
+                                    if (safePageBmp != null) {
                                         Image(
-                                            bitmap = pageBmp!!.asImageBitmap(),
+                                            bitmap = safePageBmp.asImageBitmap(),
                                             contentDescription = "Art",
                                             contentScale = ContentScale.Fit,
                                             modifier = Modifier.fillMaxSize()
@@ -1742,42 +1918,23 @@ fun FullPlayerSheet(
                                     .padding(vertical = 4.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (isCurrentActiveTrack && manager.isReactiveGlowEnabled && smoothGlowEnergy > 0.02f) {
-                                    Canvas(
-                                        modifier = Modifier
-                                            .fillMaxHeight()
-                                            .aspectRatio(1f)
-                                            .graphicsLayer {
-                                                val s = 1.05f + (smoothGlowEnergy * 0.16f)
-                                                scaleX = s
-                                                scaleY = s
-                                            }
-                                    ) {
-                                        val r = size.minDimension * 0.54f
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                colors = listOf(
-                                                    glowTint.copy(alpha = (0.38f * smoothGlowEnergy).coerceIn(0f, 0.48f)),
-                                                    userAccent.copy(alpha = (0.20f * smoothGlowEnergy).coerceIn(0f, 0.28f)),
-                                                    Color.Transparent
-                                                ),
-                                                center = center,
-                                                radius = r
-                                            ),
-                                            radius = r,
-                                            center = center
-                                        )
-                                    }
-                                }
+                                ReactiveAlbumGlowHalo(
+                                    isActiveGlow = isReactivePulseActive,
+                                    glowTint = glowTint,
+                                    userAccent = userAccent,
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .aspectRatio(1f)
+                                )
 
                                 Box(
                                     modifier = Modifier
                                         .fillMaxHeight()
                                         .aspectRatio(1f)
-                                        .graphicsLayer {
-                                            scaleX = combinedArtScale
-                                            scaleY = combinedArtScale
-                                        }
+                                        .reactiveBeatArtScale(
+                                            baseScale = playPauseArtScale,
+                                            isPulseActive = isReactivePulseActive
+                                        )
                                         .shadow(if (isThisSongPlaying) 22.dp else 10.dp, CircleShape, spotColor = userAccent)
                                         .clip(CircleShape)
                                         .background(Color(0xFF12141A))
@@ -1801,7 +1958,7 @@ fun FullPlayerSheet(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .graphicsLayer { rotationZ = discAngleDeg },
+                                            .graphicsLayer { rotationZ = discAngleState.floatValue },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1836,9 +1993,9 @@ fun FullPlayerSheet(
                                                 .border(2.dp, Color.Black.copy(alpha = 0.55f), CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            if (pageBmp != null) {
+                                            if (safePageBmp != null) {
                                                 Image(
-                                                    bitmap = pageBmp!!.asImageBitmap(),
+                                                    bitmap = safePageBmp.asImageBitmap(),
                                                     contentDescription = "Vinyl Art",
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
@@ -1909,42 +2066,25 @@ fun FullPlayerSheet(
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (isCurrentActiveTrack && manager.isReactiveGlowEnabled && smoothGlowEnergy > 0.02f) {
-                                    Canvas(
-                                        modifier = Modifier
-                                            .fillMaxHeight(0.84f)
-                                            .aspectRatio(1f)
-                                            .graphicsLayer {
-                                                val s = 1.05f + (smoothGlowEnergy * 0.16f)
-                                                scaleX = s
-                                                scaleY = s
-                                            }
-                                    ) {
-                                        val r = size.minDimension * 0.54f
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                colors = listOf(
-                                                    glowTint.copy(alpha = (0.36f * smoothGlowEnergy).coerceIn(0f, 0.46f)),
-                                                    userAccent.copy(alpha = (0.18f * smoothGlowEnergy).coerceIn(0f, 0.26f)),
-                                                    Color.Transparent
-                                                ),
-                                                center = center,
-                                                radius = r
-                                            ),
-                                            radius = r,
-                                            center = center
-                                        )
-                                    }
-                                }
+                                ReactiveAlbumGlowHalo(
+                                    isActiveGlow = isReactivePulseActive,
+                                    glowTint = glowTint,
+                                    userAccent = userAccent,
+                                    maxGlowAlpha = 0.46f,
+                                    maxAccentAlpha = 0.26f,
+                                    modifier = Modifier
+                                        .fillMaxHeight(0.84f)
+                                        .aspectRatio(1f)
+                                )
 
                                 Box(
                                     modifier = Modifier
                                         .fillMaxHeight(0.82f)
                                         .aspectRatio(1f)
-                                        .graphicsLayer {
-                                            scaleX = combinedArtScale
-                                            scaleY = combinedArtScale
-                                        }
+                                        .reactiveBeatArtScale(
+                                            baseScale = playPauseArtScale,
+                                            isPulseActive = isReactivePulseActive
+                                        )
                                         .shadow(if (isThisSongPlaying) 18.dp else 8.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
                                         .clip(RoundedCornerShape(24.dp))
                                         .background(animSurface)
@@ -1965,9 +2105,9 @@ fun FullPlayerSheet(
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (pageBmp != null) {
+                                    if (safePageBmp != null) {
                                         Image(
-                                            bitmap = pageBmp!!.asImageBitmap(),
+                                            bitmap = safePageBmp.asImageBitmap(),
                                             contentDescription = "Art",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -2024,10 +2164,10 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .fillMaxHeight(0.92f)
                                         .aspectRatio(1f)
-                                        .graphicsLayer {
-                                            scaleX = combinedArtScale
-                                            scaleY = combinedArtScale
-                                        }
+                                        .reactiveBeatArtScale(
+                                            baseScale = playPauseArtScale,
+                                            isPulseActive = isReactivePulseActive
+                                        )
                                         .shadow(24.dp, RoundedCornerShape(28.dp), spotColor = Color.Black)
                                         .clip(RoundedCornerShape(28.dp))
                                         .background(Color.White.copy(alpha = 0.14f))
@@ -2054,9 +2194,9 @@ fun FullPlayerSheet(
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (pageBmp != null) {
+                                    if (safePageBmp != null) {
                                         Image(
-                                            bitmap = pageBmp!!.asImageBitmap(),
+                                            bitmap = safePageBmp.asImageBitmap(),
                                             contentDescription = "Glass Art",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -2114,41 +2254,27 @@ fun FullPlayerSheet(
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (isCurrentActiveTrack && manager.isReactiveGlowEnabled && smoothGlowEnergy > 0.02f) {
-                                    Canvas(
-                                        modifier = Modifier
-                                            .fillMaxWidth(0.92f)
-                                            .fillMaxHeight(0.92f)
-                                            .graphicsLayer {
-                                                val s = 1.04f + (smoothGlowEnergy * 0.14f)
-                                                scaleX = s
-                                                scaleY = s
-                                            }
-                                    ) {
-                                        val r = size.minDimension * 0.54f
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                colors = listOf(
-                                                    glowTint.copy(alpha = (0.36f * smoothGlowEnergy).coerceIn(0f, 0.45f)),
-                                                    Color.Transparent
-                                                ),
-                                                center = center,
-                                                radius = r
-                                            ),
-                                            radius = r,
-                                            center = center
-                                        )
-                                    }
-                                }
+                                ReactiveAlbumGlowHalo(
+                                    isActiveGlow = isReactivePulseActive,
+                                    glowTint = glowTint,
+                                    userAccent = userAccent,
+                                    maxGlowAlpha = 0.45f,
+                                    scaleMultiplier = 0.14f,
+                                    baseScale = 1.04f,
+                                    includeAccentStop = false,
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.92f)
+                                        .fillMaxHeight(0.92f)
+                                )
 
                                 Box(
                                     modifier = Modifier
                                         .fillMaxHeight(0.94f)
                                         .aspectRatio(0.92f)
-                                        .graphicsLayer {
-                                            scaleX = combinedArtScale
-                                            scaleY = combinedArtScale
-                                        }
+                                        .reactiveBeatArtScale(
+                                            baseScale = playPauseArtScale,
+                                            isPulseActive = isReactivePulseActive
+                                        )
                                         .shadow(if (isThisSongPlaying) 28.dp else 12.dp, RoundedCornerShape(30.dp), spotColor = userAccent)
                                         .clip(RoundedCornerShape(30.dp))
                                         .background(animSurface)
@@ -2175,9 +2301,9 @@ fun FullPlayerSheet(
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (pageBmp != null) {
+                                    if (safePageBmp != null) {
                                         Image(
-                                            bitmap = pageBmp!!.asImageBitmap(),
+                                            bitmap = safePageBmp.asImageBitmap(),
                                             contentDescription = "Floating Art",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -2233,10 +2359,10 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(1.42f)
-                                        .graphicsLayer {
-                                            scaleX = combinedArtScale
-                                            scaleY = combinedArtScale
-                                        }
+                                        .reactiveBeatArtScale(
+                                            baseScale = playPauseArtScale,
+                                            isPulseActive = isReactivePulseActive
+                                        )
                                         .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
                                         .clip(RoundedCornerShape(24.dp))
                                         .background(if (isDark) Color(0xCC181B26) else Color(0xDD1E293B))
@@ -2270,9 +2396,9 @@ fun FullPlayerSheet(
                                             .background(Color(0xFF0F172A)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        if (pageBmp != null) {
+                                        if (safePageBmp != null) {
                                             Image(
-                                                bitmap = pageBmp!!.asImageBitmap(),
+                                                bitmap = safePageBmp.asImageBitmap(),
                                                 contentDescription = "Cassette Label",
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
@@ -2305,7 +2431,7 @@ fun FullPlayerSheet(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            RetroCassetteReel(angleDeg = discAngleDeg, accent = userAccent, modifier = Modifier.size(48.dp))
+                                            RetroCassetteReel(angleProvider = { discAngleState.floatValue }, accent = userAccent, modifier = Modifier.size(48.dp))
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
@@ -2315,7 +2441,7 @@ fun FullPlayerSheet(
                                                     .background(Color.White.copy(alpha = 0.14f))
                                                     .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
                                             )
-                                            RetroCassetteReel(angleDeg = discAngleDeg, accent = userAccent, modifier = Modifier.size(48.dp))
+                                            RetroCassetteReel(angleProvider = { discAngleState.floatValue }, accent = userAccent, modifier = Modifier.size(48.dp))
                                         }
 
                                         Box(
@@ -2373,42 +2499,23 @@ fun FullPlayerSheet(
                                     .padding(vertical = 4.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (isCurrentActiveTrack && manager.isReactiveGlowEnabled && smoothGlowEnergy > 0.02f) {
-                                    Canvas(
-                                        modifier = Modifier
-                                            .fillMaxHeight()
-                                            .aspectRatio(1f)
-                                            .graphicsLayer {
-                                                val s = 1.05f + (smoothGlowEnergy * 0.16f)
-                                                scaleX = s
-                                                scaleY = s
-                                            }
-                                    ) {
-                                        val r = size.minDimension * 0.54f
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                colors = listOf(
-                                                    glowTint.copy(alpha = (0.38f * smoothGlowEnergy).coerceIn(0f, 0.48f)),
-                                                    userAccent.copy(alpha = (0.20f * smoothGlowEnergy).coerceIn(0f, 0.28f)),
-                                                    Color.Transparent
-                                                ),
-                                                center = center,
-                                                radius = r
-                                            ),
-                                            radius = r,
-                                            center = center
-                                        )
-                                    }
-                                }
+                                ReactiveAlbumGlowHalo(
+                                    isActiveGlow = isReactivePulseActive,
+                                    glowTint = glowTint,
+                                    userAccent = userAccent,
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .aspectRatio(1f)
+                                )
 
                                 Box(
                                     modifier = Modifier
                                         .fillMaxHeight()
                                         .aspectRatio(1f)
-                                        .graphicsLayer {
-                                            scaleX = combinedArtScale
-                                            scaleY = combinedArtScale
-                                        }
+                                        .reactiveBeatArtScale(
+                                            baseScale = playPauseArtScale,
+                                            isPulseActive = isReactivePulseActive
+                                        )
                                         .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(32.dp), spotColor = userAccent)
                                         .clip(RoundedCornerShape(32.dp))
                                         .background(animSurface)
@@ -2429,9 +2536,9 @@ fun FullPlayerSheet(
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (pageBmp != null) {
+                                    if (safePageBmp != null) {
                                         Image(
-                                            bitmap = pageBmp!!.asImageBitmap(),
+                                            bitmap = safePageBmp.asImageBitmap(),
                                             contentDescription = "Art",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -2590,24 +2697,13 @@ fun FullPlayerSheet(
                             }
                         }
 
-                        val displayedPos = if (isCurrentActiveTrack) manager.currentPosition else 0L
-                        val displayedDuration = pageSong.duration.coerceAtLeast(1L)
-
-                        MelovishPlayerScrubber(
-                            song = pageSong,
-                            currentPositionMs = displayedPos,
-                            durationMs = displayedDuration,
+                        PlayerScrubberSection(
+                            manager = manager,
+                            pageSong = pageSong,
+                            isCurrentActiveTrack = isCurrentActiveTrack,
                             accentColor = userAccent,
                             textColor = effectiveTextSecondary,
-                            isDark = isDark || isGlassLayout,
-                            isWaveformEnabled = manager.isWaveformSeekbarEnabled,
-                            loopStartMs = if (isCurrentActiveTrack) manager.abLoopStartMs else null,
-                            loopEndMs = if (isCurrentActiveTrack) manager.abLoopEndMs else null,
-                            isAbLoopActive = isCurrentActiveTrack && manager.isAbLoopActive,
-                            onSeek = {
-                                manager.triggerHapticFeedback(false)
-                                manager.seekTo(it)
-                            }
+                            isDark = isDark || isGlassLayout
                         )
 
                         AnimatedVisibility(
@@ -2812,34 +2908,20 @@ fun FullPlayerSheet(
                                 }
                             )
 
-                            val isTimerActive = manager.sleepTimerRemainingSeconds > 0
-                            val timerTint = if (isTimerActive) userAccent else effectiveTextPrimary
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.clickable {
+                            SleepTimerDockButton(
+                                manager = manager,
+                                userAccent = userAccent,
+                                defaultTint = effectiveTextPrimary,
+                                onClick = {
                                     manager.triggerHapticFeedback(false)
                                     showSleepDialog = true
                                 }
-                            ) {
-                                SleepTimerClockIcon(
-                                    isActive = isTimerActive,
-                                    tint = timerTint,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                if (isTimerActive) {
-                                    Text(
-                                        text = "${manager.sleepTimerRemainingSeconds / 60}m",
-                                        fontSize = 13.sp,
-                                        color = userAccent,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
+                            )
 
-                            val isTrackFavorite = manager.allSongs.find { it.id == pageSong.id }?.isFavorite
-                                ?: (pageSong.id == manager.currentSong?.id && manager.currentSong?.isFavorite == true)
+                            val isTrackFavorite = remember(pageSong.id, manager.libraryVersion, manager.currentSong?.isFavorite) {
+                                manager.allSongs.find { it.id == pageSong.id }?.isFavorite
+                                    ?: (pageSong.id == manager.currentSong?.id && manager.currentSong?.isFavorite == true)
+                            }
 
                             HeartIconVector(
                                 isFavorite = isTrackFavorite,
@@ -3018,6 +3100,40 @@ private fun formatRemainingQueueTime(totalMs: Long): String {
     }
 }
 
+@Immutable
+private data class QueueEntry(
+    val uid: Long,
+    val song: Song
+)
+
+// Leaf Subtitle (Isolates 120ms manager.currentPosition updates from QueueSheet)
+@UnstableApi
+@Composable
+private fun QueueSubtitleText(
+    manager: MusicManager,
+    trackCount: Int,
+    currentTrackDurationMs: Long,
+    upcomingAfterCurrentMs: Long,
+    hasCurrentTrack: Boolean,
+    accent: Color
+) {
+    val currentPosSec = manager.currentPosition / 1000L
+    val remainingMs = if (!hasCurrentTrack) {
+        upcomingAfterCurrentMs
+    } else {
+        val currentLeft = (currentTrackDurationMs - (currentPosSec * 1000L)).coerceAtLeast(0L)
+        currentLeft + upcomingAfterCurrentMs
+    }
+    Text(
+        text = "$trackCount tracks • ${formatRemainingQueueTime(remainingMs)}",
+        fontSize = 12.sp,
+        color = accent,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
 // Queue Sheet with Hybrid Swipe-to-Dismiss (Option C), 120Hz Floating Drag, Swipe Left/Right Actions,
 // Remaining Time, Jump-to-Current Pill, Quick Search, Save-as-Playlist & Queue Utilities
 @OptIn(ExperimentalFoundationApi::class)
@@ -3048,11 +3164,28 @@ fun QueueSheet(
     val swipeThresholdPx = with(density) { 86.dp.toPx() }
     val maxSwipePx = with(density) { 132.dp.toPx() }
 
-    val tempQueue = remember { mutableStateListOf<Song>() }
+    val uidCounter = remember { longArrayOf(1L) }
+    val tempQueue = remember { mutableStateListOf<QueueEntry>() }
+    var draggingEntryUid by remember { mutableStateOf<Long?>(null) }
+    var dragStartIndex by remember { mutableIntStateOf(-1) }
 
-    LaunchedEffect(manager.playbackQueue.toList()) {
-        tempQueue.clear()
-        tempQueue.addAll(manager.playbackQueue)
+    LaunchedEffect(manager.queueVersion, manager.playbackQueue.size) {
+        if (draggingEntryUid != null) return@LaunchedEffect
+        val liveQueue = manager.playbackQueue.toList()
+        val sameOrder = tempQueue.size == liveQueue.size &&
+            tempQueue.indices.all { i -> tempQueue[i].song.id == liveQueue[i].id }
+        if (!sameOrder) {
+            tempQueue.clear()
+            for (s in liveQueue) {
+                tempQueue.add(QueueEntry(uid = uidCounter[0]++, song = s))
+            }
+        } else {
+            for (i in liveQueue.indices) {
+                if (tempQueue[i].song != liveQueue[i]) {
+                    tempQueue[i] = tempQueue[i].copy(song = liveQueue[i])
+                }
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -3087,34 +3220,50 @@ fun QueueSheet(
     }
 
     val isSearching = isSearchVisible && searchQuery.isNotBlank()
-    val displayedQueue: List<Song> = remember(tempQueue.toList(), searchQuery, isSearchVisible) {
-        val q = searchQuery.trim()
-        if (!isSearchVisible || q.isEmpty()) tempQueue.toList()
-        else tempQueue.filter { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) }
-    }
-
-    val currentSongIndex = tempQueue.indexOfFirst { it.id == manager.currentSong?.id }
-    val remainingQueueMs = remember(tempQueue.toList(), currentSongIndex, manager.currentPosition / 1000L) {
-        if (tempQueue.isEmpty()) 0L
-        else if (currentSongIndex == -1) tempQueue.sumOf { it.duration.coerceAtLeast(0L) }
-        else {
-            val currentLeft = (tempQueue[currentSongIndex].duration - manager.currentPosition).coerceAtLeast(0L)
-            var upcomingMs = 0L
-            for (i in (currentSongIndex + 1) until tempQueue.size) {
-                upcomingMs += tempQueue[i].duration.coerceAtLeast(0L)
+    val displayedQueue: List<QueueEntry> by remember(isSearchVisible, searchQuery) {
+        derivedStateOf {
+            val q = searchQuery.trim()
+            if (!isSearchVisible || q.isEmpty()) tempQueue.toList()
+            else tempQueue.filter {
+                it.song.title.contains(q, ignoreCase = true) ||
+                    it.song.artist.contains(q, ignoreCase = true)
             }
-            currentLeft + upcomingMs
         }
     }
 
-    var draggingSongId by remember { mutableStateOf<Long?>(null) }
+    val currentSongId = manager.currentSong?.id
+    val currentSongIndex by remember(currentSongId) {
+        derivedStateOf { tempQueue.indexOfFirst { it.song.id == currentSongId } }
+    }
+
+    val upcomingAfterCurrentMs by remember(currentSongIndex) {
+        derivedStateOf {
+            if (tempQueue.isEmpty()) {
+                0L
+            } else if (currentSongIndex == -1) {
+                tempQueue.sumOf { it.song.duration.coerceAtLeast(0L) }
+            } else {
+                var sum = 0L
+                for (i in (currentSongIndex + 1) until tempQueue.size) {
+                    sum += tempQueue[i].song.duration.coerceAtLeast(0L)
+                }
+                sum
+            }
+        }
+    }
+    val currentTrackDurationMs = if (currentSongIndex in tempQueue.indices) {
+        tempQueue[currentSongIndex].song.duration.coerceAtLeast(0L)
+    } else {
+        0L
+    }
+
     var containerHeightPx by remember { mutableFloatStateOf(0f) }
     var fingerYInList by remember { mutableFloatStateOf(0f) }
     var grabOffsetY by remember { mutableFloatStateOf(itemHeightPx / 2f) }
 
-    val jumpToCurrentDirection by remember(listState, currentSongIndex, draggingSongId, isSearching) {
+    val jumpToCurrentDirection by remember(listState, currentSongIndex, draggingEntryUid, isSearching) {
         derivedStateOf {
-            if (currentSongIndex == -1 || draggingSongId != null || isSearching) return@derivedStateOf 0
+            if (currentSongIndex == -1 || draggingEntryUid != null || isSearching) return@derivedStateOf 0
             val visible = listState.layoutInfo.visibleItemsInfo
             if (visible.isEmpty()) return@derivedStateOf 0
             when {
@@ -3142,14 +3291,14 @@ fun QueueSheet(
         }
     }
 
-    LaunchedEffect(draggingSongId) {
-        onReorderStateChange(draggingSongId != null)
-        if (draggingSongId != null) {
+    LaunchedEffect(draggingEntryUid) {
+        onReorderStateChange(draggingEntryUid != null)
+        if (draggingEntryUid != null) {
             var currentVelocity = 0f
             var lastFrameTimeNanos = 0L
             val totalRampPx = (edgeZonePx + extraReachPx).coerceAtLeast(1f)
 
-            while (draggingSongId != null) {
+            while (isActive && draggingEntryUid != null) {
                 val dt = withFrameNanos { currentFrameTimeNanos ->
                     if (lastFrameTimeNanos == 0L) {
                         lastFrameTimeNanos = currentFrameTimeNanos
@@ -3183,9 +3332,9 @@ fun QueueSheet(
                     if (abs(currentVelocity) > 0.5f) listState.dispatchRawDelta(currentVelocity * dt)
                 }
 
-                val currentId = draggingSongId ?: break
+                val activeUid = draggingEntryUid ?: break
                 val visibleItems = listState.layoutInfo.visibleItemsInfo
-                val fromIndex = tempQueue.indexOfFirst { it.id == currentId }
+                val fromIndex = tempQueue.indexOfFirst { it.uid == activeUid }
                 if (fromIndex != -1 && visibleItems.isNotEmpty()) {
                     val clampedY = fingerYInList.coerceIn(0f, containerHeightPx.coerceAtLeast(1f))
                     val hovered = visibleItems.minByOrNull { item -> abs(clampedY - (item.offset + (item.size / 2f))) }
@@ -3200,8 +3349,8 @@ fun QueueSheet(
                             val firstIdx = listState.firstVisibleItemIndex
                             val firstOff = listState.firstVisibleItemScrollOffset
                             manager.triggerHapticFeedback(false)
-                            val movedSong = tempQueue.removeAt(fromIndex)
-                            tempQueue.add(toIndex, movedSong)
+                            val movedEntry = tempQueue.removeAt(fromIndex)
+                            tempQueue.add(toIndex, movedEntry)
                             if (fromIndex == firstIdx || toIndex == firstIdx) {
                                 listState.scrollToItem(firstIdx, firstOff)
                             }
@@ -3215,7 +3364,7 @@ fun QueueSheet(
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (draggingSongId != null || showSavePlaylistModal) return Offset.Zero
+                if (draggingEntryUid != null || showSavePlaylistModal) return Offset.Zero
                 val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
                 if (available.y > 0f && atTop && canDismissFromListTop && source == NestedScrollSource.UserInput) {
                     scope.launch { sheetDragOffsetY.snapTo((sheetDragOffsetY.value + available.y).coerceAtLeast(0f)) }
@@ -3261,7 +3410,7 @@ fun QueueSheet(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) {
-                if (draggingSongId == null && !showSavePlaylistModal) onDismiss()
+                if (draggingEntryUid == null && !showSavePlaylistModal) onDismiss()
             },
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -3286,7 +3435,9 @@ fun QueueSheet(
                     accent = accent,
                     isDark = isDark,
                     trackCount = tempQueue.size,
-                    remainingQueueMs = remainingQueueMs,
+                    currentTrackDurationMs = currentTrackDurationMs,
+                    upcomingAfterCurrentMs = upcomingAfterCurrentMs,
+                    hasCurrentTrack = currentSongIndex != -1,
                     isSearchVisible = isSearchVisible,
                     showQueueMenu = showQueueMenu,
                     onToggleSearch = {
@@ -3316,7 +3467,7 @@ fun QueueSheet(
                         statusBannerText = if (cleared > 0) "Cleared $cleared upcoming track(s)" else "No upcoming tracks to clear"
                     },
                     onHeaderDragDelta = { dragAmount ->
-                        if (draggingSongId == null) {
+                        if (draggingEntryUid == null) {
                             scope.launch { sheetDragOffsetY.snapTo((sheetDragOffsetY.value + dragAmount).coerceAtLeast(0f)) }
                         }
                     },
@@ -3387,44 +3538,47 @@ fun QueueSheet(
                                     }
                                     if (touchedItem != null && touchedItem.index in tempQueue.indices) {
                                         manager.triggerHapticFeedback(true)
-                                        val song = tempQueue[touchedItem.index]
+                                        val entry = tempQueue[touchedItem.index]
                                         fingerYInList = startOffset.y
                                         grabOffsetY = (startOffset.y - touchedItem.offset).coerceIn(0f, touchedItem.size.toFloat())
-                                        draggingSongId = song.id
+                                        dragStartIndex = touchedItem.index
+                                        draggingEntryUid = entry.uid
                                     }
                                 },
                                 onDrag = { change, dragAmount ->
-                                    if (draggingSongId != null) {
+                                    if (draggingEntryUid != null) {
                                         change.consume()
                                         fingerYInList += dragAmount.y
                                     }
                                 },
                                 onDragEnd = {
-                                    val draggedId = draggingSongId
-                                    if (draggedId != null) {
+                                    val draggedUid = draggingEntryUid
+                                    val startIdx = dragStartIndex
+                                    draggingEntryUid = null
+                                    dragStartIndex = -1
+                                    if (draggedUid != null) {
                                         manager.triggerHapticFeedback(true)
-                                        val finalIndex = tempQueue.indexOfFirst { it.id == draggedId }
-                                        val originalIndex = manager.playbackQueue.indexOfFirst { it.id == draggedId }
-                                        if (finalIndex != -1 && originalIndex != -1 && finalIndex != originalIndex) {
-                                            val moved = tempQueue[finalIndex]
-                                            manager.moveQueueItem(originalIndex, finalIndex)
+                                        val finalIndex = tempQueue.indexOfFirst { it.uid == draggedUid }
+                                        if (finalIndex != -1 && startIdx in manager.playbackQueue.indices && finalIndex != startIdx) {
+                                            val moved = tempQueue[finalIndex].song
+                                            manager.moveQueueItem(startIdx, finalIndex)
                                             onItemMoved(moved, finalIndex)
                                         }
                                     }
-                                    draggingSongId = null
                                 },
                                 onDragCancel = {
-                                    val draggedId = draggingSongId
-                                    if (draggedId != null) {
-                                        val finalIndex = tempQueue.indexOfFirst { it.id == draggedId }
-                                        val originalIndex = manager.playbackQueue.indexOfFirst { it.id == draggedId }
-                                        if (finalIndex != -1 && originalIndex != -1 && finalIndex != originalIndex) {
-                                            val moved = tempQueue[finalIndex]
-                                            manager.moveQueueItem(originalIndex, finalIndex)
+                                    val draggedUid = draggingEntryUid
+                                    val startIdx = dragStartIndex
+                                    draggingEntryUid = null
+                                    dragStartIndex = -1
+                                    if (draggedUid != null) {
+                                        val finalIndex = tempQueue.indexOfFirst { it.uid == draggedUid }
+                                        if (finalIndex != -1 && startIdx in manager.playbackQueue.indices && finalIndex != startIdx) {
+                                            val moved = tempQueue[finalIndex].song
+                                            manager.moveQueueItem(startIdx, finalIndex)
                                             onItemMoved(moved, finalIndex)
                                         }
                                     }
-                                    draggingSongId = null
                                 }
                             )
                         }
@@ -3435,18 +3589,19 @@ fun QueueSheet(
                         contentPadding = PaddingValues(bottom = 64.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        itemsIndexed(
+                        items(
                             items = displayedQueue,
-                            key = { idx, song -> "${song.id}_$idx" },
-                            contentType = { _, _ -> "queue_item_row" }
-                        ) { _, song ->
+                            key = { entry -> entry.uid },
+                            contentType = { "queue_item_row" }
+                        ) { entry ->
+                            val song = entry.song
                             QueueTrackRow(
                                 song = song,
                                 manager = manager,
                                 accent = accent,
                                 isCur = song.id == manager.currentSong?.id,
-                                isBeingDragged = draggingSongId == song.id,
-                                isAnyDragging = draggingSongId != null,
+                                isBeingDragged = draggingEntryUid == entry.uid,
+                                isAnyDragging = draggingEntryUid != null,
                                 isSearching = isSearching,
                                 swipeThresholdPx = swipeThresholdPx,
                                 maxSwipePx = maxSwipePx,
@@ -3454,12 +3609,12 @@ fun QueueSheet(
                                     .fillMaxWidth()
                                     .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.90f)),
                                 onSwipeRemove = {
-                                    val queueIdx = tempQueue.indexOfFirst { it.id == song.id }
+                                    val queueIdx = tempQueue.indexOfFirst { it.uid == entry.uid }
                                     if (queueIdx != -1) {
                                         manager.triggerHapticFeedback(true)
                                         val removed = manager.removeQueueItem(queueIdx)
                                         if (removed != null) {
-                                            if (queueIdx in tempQueue.indices && tempQueue[queueIdx].id == removed.id) {
+                                            if (queueIdx in tempQueue.indices && tempQueue[queueIdx].uid == entry.uid) {
                                                 tempQueue.removeAt(queueIdx)
                                             }
                                             undoRemovedItem = queueIdx to removed
@@ -3467,8 +3622,8 @@ fun QueueSheet(
                                     }
                                 },
                                 onSwipePlayNext = {
-                                    val fromIdx = tempQueue.indexOfFirst { it.id == song.id }
-                                    val curIdxNow = tempQueue.indexOfFirst { it.id == manager.currentSong?.id }
+                                    val fromIdx = tempQueue.indexOfFirst { it.uid == entry.uid }
+                                    val curIdxNow = tempQueue.indexOfFirst { it.song.id == manager.currentSong?.id }
                                     if (fromIdx != -1 && curIdxNow != -1 && fromIdx != curIdxNow) {
                                         val targetIdx = if (fromIdx < curIdxNow) curIdxNow else (curIdxNow + 1).coerceAtMost(tempQueue.lastIndex)
                                         if (fromIdx != targetIdx) {
@@ -3500,8 +3655,9 @@ fun QueueSheet(
                         }
                     }
 
-                    if (draggingSongId != null) {
-                        val draggedSong = tempQueue.find { it.id == draggingSongId }
+                    val activeDragUid = draggingEntryUid
+                    if (activeDragUid != null) {
+                        val draggedSong = tempQueue.find { it.uid == activeDragUid }?.song
                         if (draggedSong != null) {
                             val floatingTop = (fingerYInList - grabOffsetY).coerceIn(
                                 -16f,
@@ -3577,7 +3733,7 @@ fun QueueSheet(
                         val cleanName = savePlaylistName.trim()
                         if (cleanName.isNotEmpty() && tempQueue.isNotEmpty()) {
                             manager.triggerHapticFeedback(true)
-                            manager.createPlaylistAndAddSongs(cleanName, tempQueue.map { it.id })
+                            manager.createPlaylistAndAddSongs(cleanName, tempQueue.map { it.song.id })
                             showSavePlaylistModal = false
                             statusBannerText = "Saved \"$cleanName\" (${tempQueue.size} tracks)"
                         }
@@ -3595,7 +3751,9 @@ private fun QueueSheetHeader(
     accent: Color,
     isDark: Boolean,
     trackCount: Int,
-    remainingQueueMs: Long,
+    currentTrackDurationMs: Long,
+    upcomingAfterCurrentMs: Long,
+    hasCurrentTrack: Boolean,
     isSearchVisible: Boolean,
     showQueueMenu: Boolean,
     onToggleSearch: () -> Unit,
@@ -3655,13 +3813,13 @@ private fun QueueSheetHeader(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = "$trackCount tracks • ${formatRemainingQueueTime(remainingQueueMs)}",
-                        fontSize = 12.sp,
-                        color = accent,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    QueueSubtitleText(
+                        manager = manager,
+                        trackCount = trackCount,
+                        currentTrackDurationMs = currentTrackDurationMs,
+                        upcomingAfterCurrentMs = upcomingAfterCurrentMs,
+                        hasCurrentTrack = hasCurrentTrack,
+                        accent = accent
                     )
                 }
             }
@@ -3771,10 +3929,11 @@ private fun QueueTrackRow(
     val swipeOffsetX = remember(song.id) { Animatable(0f) }
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null) {
+        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
             albumArtBitmap = manager.loadAlbumArtAsync(song)
         }
     }
+    val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
 
     Box(modifier = modifier.clip(RoundedCornerShape(18.dp))) {
         if (abs(swipeOffsetX.value) > 4f) {
@@ -3890,9 +4049,9 @@ private fun QueueTrackRow(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (albumArtBitmap != null) {
+                if (safeBmp != null) {
                     Image(
-                        bitmap = albumArtBitmap!!.asImageBitmap(),
+                        bitmap = safeBmp.asImageBitmap(),
                         contentDescription = "Cover",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -3963,7 +4122,7 @@ private fun QueueFloatingDragCard(
     accent: Color,
     floatingTopPx: Float
 ) {
-    val draggedBmp = manager.getCachedAlbumArt(song.id)
+    val draggedBmp = manager.getCachedAlbumArt(song.id)?.takeIf { !it.isRecycled }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -4350,25 +4509,16 @@ fun MelovishPillSlider(
 // 📌 PHASE 3: BASIC ↔ PRO STUDIO EQUALIZER SHEET (10-Band, Parametric, Limiter)
 // =========================================================================
 
+// Leaf Peak/Clip Meter (Isolates 45ms DSP polling from the rest of EqualizerSheet)
 @UnstableApi
 @Composable
-fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
-    val isDark = manager.isDarkMode
-    val textColor = manager.getCurrentTextColor()
-    val cardBg = manager.getCurrentSurfaceColor()
-    val glassBorderBrush = manager.getGlassBorderBrush()
-    val accent = manager.accentColor
-    val eqListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
-
-    val isProMode = AudioEffectsManager.isProEqModeActive
-    var selectedParametricIdx by remember { mutableIntStateOf(0) }
-
+private fun ProEqPeakIndicator(isActiveMeter: Boolean) {
     var livePeak by remember { mutableFloatStateOf(0f) }
     var liveClip by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isProMode, manager.isEqEnabled, manager.isPlaying) {
-        if (isProMode && manager.isEqEnabled && manager.isPlaying) {
-            while (true) {
+    LaunchedEffect(isActiveMeter) {
+        if (isActiveMeter) {
+            while (isActive) {
                 livePeak = AudioEffectsManager.proEqProcessor.peakLinear.coerceIn(0f, 1.2f)
                 liveClip = AudioEffectsManager.proEqProcessor.isClipping
                 delay(45L)
@@ -4378,6 +4528,45 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
             liveClip = false
         }
     }
+
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val ledColor = when {
+            liveClip -> Color(0xFFEF4444)
+            livePeak > 0.72f -> Color(0xFFF59E0B)
+            livePeak > 0.05f -> Color(0xFF10B981)
+            else -> Color(0xFF64748B)
+        }
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(ledColor)
+        )
+        Text(
+            text = if (liveClip) "CLIP" else "PEAK",
+            color = if (liveClip) Color(0xFFEF4444) else Color(0xFF64748B),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+    }
+}
+
+@UnstableApi
+@Composable
+fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
+    val isDark = manager.isDarkMode
+    val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
+    val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val eqListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+
+    val isProMode = AudioEffectsManager.isProEqModeActive
+    var selectedParametricIdx by remember { mutableIntStateOf(0) }
+    val proModes = remember { ProEqMode.values().toList() }
+    val filterTypes = remember { BiquadFilterType.values().toList() }
+    val proPresetKeys = remember { AudioEffectsManager.pro10BandPresets.keys.toList() }
 
     Box(
         modifier = Modifier
@@ -4488,14 +4677,25 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     if (isProMode) {
-                        item(key = "pro_curve_card") {
+                        item(key = "pro_curve_card", contentType = "pro_curve") {
                             val preampDb = AudioEffectsManager.proEqPreampDb
-                            val curveRefreshKey = listOf(
-                                AudioEffectsManager.proEqSubMode,
-                                preampDb,
-                                AudioEffectsManager.graphic10GainsDb.toList(),
-                                AudioEffectsManager.parametricBands.toList()
-                            )
+                            val curveVersion = AudioEffectsManager.proEqCurveVersion
+                            val eqEnabled = manager.isEqEnabled
+
+                            val sampledDb = remember(curveVersion, preampDb, eqEnabled) {
+                                val logMin = log10(20.0)
+                                val logMax = log10(20000.0)
+                                val samples = 64
+                                FloatArray(samples + 1) { s ->
+                                    if (!eqEnabled) {
+                                        0f
+                                    } else {
+                                        val frac = s.toFloat() / samples.toFloat()
+                                        val freq = 10.0.pow(logMin + frac * (logMax - logMin)).toFloat()
+                                        AudioEffectsManager.proEqProcessor.computeFrequencyResponseDb(freq, preampDb)
+                                    }
+                                }
+                            }
 
                             Column(
                                 modifier = Modifier
@@ -4511,26 +4711,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text("Frequency Curve (20Hz–20kHz)", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        val ledColor = when {
-                                            liveClip -> Color(0xFFEF4444)
-                                            livePeak > 0.72f -> Color(0xFFF59E0B)
-                                            livePeak > 0.05f -> Color(0xFF10B981)
-                                            else -> Color(0xFF64748B)
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(9.dp)
-                                                .clip(CircleShape)
-                                                .background(ledColor)
-                                        )
-                                        Text(
-                                            text = if (liveClip) "CLIP" else "PEAK",
-                                            color = if (liveClip) Color(0xFFEF4444) else Color(0xFF64748B),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
+                                    ProEqPeakIndicator(isActiveMeter = isProMode && eqEnabled && manager.isPlaying)
                                 }
 
                                 Spacer(modifier = Modifier.height(10.dp))
@@ -4542,7 +4723,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (isDark) Color(0x44000000) else Color(0x18000000))
                                 ) {
-                                    val unusedKey = curveRefreshKey.hashCode()
                                     val w = size.width
                                     val h = size.height
                                     val midY = h / 2f
@@ -4552,22 +4732,14 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                     drawLine(gridColor, Offset(0f, h * 0.25f), Offset(w, h * 0.25f), 0.7.dp.toPx())
                                     drawLine(gridColor, Offset(0f, h * 0.75f), Offset(w, h * 0.75f), 0.7.dp.toPx())
 
-                                    val logMin = log10(20.0)
-                                    val logMax = log10(20000.0)
-                                    val samples = 64
+                                    val samples = sampledDb.size - 1
                                     val curvePath = Path()
                                     val fillPath = Path()
 
                                     for (s in 0..samples) {
                                         val frac = s.toFloat() / samples.toFloat()
-                                        val freq = 10.0.pow(logMin + frac * (logMax - logMin)).toFloat()
-                                        val db = if (manager.isEqEnabled) {
-                                            AudioEffectsManager.proEqProcessor.computeFrequencyResponseDb(freq, preampDb)
-                                        } else {
-                                            0f
-                                        }
                                         val x = frac * w
-                                        val y = (midY - (db / 18f) * (h * 0.45f)).coerceIn(4f, h - 4f)
+                                        val y = (midY - (sampledDb[s] / 18f) * (h * 0.45f)).coerceIn(4f, h - 4f)
                                         if (s == 0) {
                                             curvePath.moveTo(x, y)
                                             fillPath.moveTo(x, midY)
@@ -4580,7 +4752,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                     fillPath.lineTo(w, midY)
                                     fillPath.close()
 
-                                    val activeCol = if (manager.isEqEnabled) accent else Color.Gray
+                                    val activeCol = if (eqEnabled) accent else Color.Gray
                                     drawPath(
                                         path = fillPath,
                                         brush = Brush.verticalGradient(
@@ -4592,16 +4764,13 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                         color = activeCol,
                                         style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                                     )
-                                    if (unusedKey == Int.MIN_VALUE) {
-                                        drawCircle(Color.Transparent, 0f)
-                                    }
                                 }
                             }
                         }
 
-                        item(key = "pro_submode_row") {
+                        item(key = "pro_submode_row", contentType = "pro_submode") {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ProEqMode.values().forEach { sub ->
+                                proModes.forEach { sub ->
                                     val isSel = AudioEffectsManager.proEqSubMode == sub
                                     Box(
                                         modifier = Modifier
@@ -4610,7 +4779,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                             .background(if (isSel) accent.copy(alpha = 0.18f) else cardBg)
                                             .border(
                                                 1.2.dp,
-                                                if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                if (isSel) accentBorderBrush else glassBorderBrush,
                                                 RoundedCornerShape(12.dp)
                                             )
                                             .clickable {
@@ -4632,9 +4801,9 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         }
 
                         if (AudioEffectsManager.proEqSubMode == ProEqMode.GRAPHIC_10) {
-                            item(key = "pro_10_presets") {
+                            item(key = "pro_10_presets", contentType = "pro_presets") {
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(AudioEffectsManager.pro10BandPresets.keys.toList(), key = { it }) { preset ->
+                                    items(proPresetKeys, key = { it }) { preset ->
                                         val isSel = AudioEffectsManager.selectedProPreset == preset && manager.isEqEnabled
                                         Box(
                                             modifier = Modifier
@@ -4642,7 +4811,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                 .background(if (isSel) accent else cardBg)
                                                 .border(
                                                     1.2.dp,
-                                                    if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                    if (isSel) accentBorderBrush else glassBorderBrush,
                                                     RoundedCornerShape(12.dp)
                                                 )
                                                 .clickable {
@@ -4657,7 +4826,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                 }
                             }
 
-                            item(key = "pro_10_faders") {
+                            item(key = "pro_10_faders", contentType = "pro_faders") {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -4695,7 +4864,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                 }
                             }
                         } else {
-                            item(key = "pro_parametric_editor") {
+                            item(key = "pro_parametric_editor", contentType = "pro_parametric") {
                                 val safeBandIdx = selectedParametricIdx.coerceIn(0, 4)
                                 val activeBand = AudioEffectsManager.parametricBands[safeBandIdx]
 
@@ -4736,7 +4905,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                     .background(if (isSel) accent else cardBg)
                                                     .border(
                                                         1.dp,
-                                                        if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                        if (isSel) accentBorderBrush else glassBorderBrush,
                                                         RoundedCornerShape(10.dp)
                                                     )
                                                     .clickable {
@@ -4757,7 +4926,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                     }
 
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        items(BiquadFilterType.values()) { fType ->
+                                        items(filterTypes, key = { it.name }) { fType ->
                                             val isSel = activeBand.type == fType
                                             Box(
                                                 modifier = Modifier
@@ -4765,7 +4934,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                     .background(if (isSel) accent.copy(alpha = 0.22f) else cardBg)
                                                     .border(
                                                         1.dp,
-                                                        if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                        if (isSel) accentBorderBrush else glassBorderBrush,
                                                         RoundedCornerShape(8.dp)
                                                     )
                                                     .clickable {
@@ -4854,7 +5023,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                             }
                         }
 
-                        item(key = "pro_preamp_limiter") {
+                        item(key = "pro_preamp_limiter", contentType = "pro_preamp") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -4913,7 +5082,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                             }
                         }
                     } else {
-                        item(key = "basic_presets") {
+                        item(key = "basic_presets", contentType = "basic_presets") {
                             Text("Sound Presets", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(modifier = Modifier.height(8.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4925,7 +5094,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                             .background(if (isSel) accent else cardBg)
                                             .border(
                                                 width = 1.2.dp,
-                                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                                 shape = RoundedCornerShape(12.dp)
                                             )
                                             .clickable {
@@ -4945,7 +5114,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                             }
                         }
 
-                        item(key = "basic_faders") {
+                        item(key = "basic_faders", contentType = "basic_faders") {
                             Text("Frequency Response (-15dB to +15dB)", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(modifier = Modifier.height(10.dp))
 
@@ -4988,7 +5157,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         }
                     }
 
-                    item(key = "shared_bass_virt") {
+                    item(key = "shared_bass_virt", contentType = "shared_bass") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -5037,7 +5206,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         }
                     }
 
-                    item(key = "shared_vocals_stopbass") {
+                    item(key = "shared_vocals_stopbass", contentType = "shared_toggles") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -5124,6 +5293,7 @@ fun VerticalBandFader(
 ) {
     val totalRange = (maxLevel - minLevel).coerceAtLeast(1)
     val fraction = ((level - minLevel).toFloat() / totalRange.toFloat()).coerceIn(0f, 1f)
+    val latestOnLevelChange by rememberUpdatedState(onLevelChange)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -5151,7 +5321,7 @@ fun VerticalBandFader(
                         val trackHeight = (bottomY - topY).coerceAtLeast(1f)
 
                         val newFraction = 1f - ((down.position.y - topY) / trackHeight).coerceIn(0f, 1f)
-                        onLevelChange((minLevel + newFraction * totalRange).toInt())
+                        latestOnLevelChange((minLevel + newFraction * totalRange).toInt())
 
                         while (true) {
                             val event = awaitPointerEvent()
@@ -5159,7 +5329,7 @@ fun VerticalBandFader(
                             if (change.pressed) {
                                 change.consume()
                                 val moveFraction = 1f - ((change.position.y - topY) / trackHeight).coerceIn(0f, 1f)
-                                onLevelChange((minLevel + moveFraction * totalRange).toInt())
+                                latestOnLevelChange((minLevel + moveFraction * totalRange).toInt())
                             } else {
                                 break
                             }
@@ -5243,8 +5413,11 @@ fun MiniPlayerDock(
 
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null) albumArtBitmap = manager.loadAlbumArtAsync(song)
+        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+            albumArtBitmap = manager.loadAlbumArtAsync(song)
+        }
     }
+    val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
 
     val miniPlayCorner by animateDpAsState(
         targetValue = if (manager.isPlaying) 13.dp else 21.dp,
@@ -5315,9 +5488,9 @@ fun MiniPlayerDock(
                     .background(Color(0xFF1E293B)),
                 contentAlignment = Alignment.Center
             ) {
-                if (albumArtBitmap != null) {
+                if (safeBmp != null) {
                     Image(
-                        bitmap = albumArtBitmap!!.asImageBitmap(),
+                        bitmap = safeBmp.asImageBitmap(),
                         contentDescription = "Art",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -5388,6 +5561,35 @@ fun MiniPlayerDock(
     }
 }
 
+// Leaf Active Timer Banner (Isolates 1s countdown updates from SleepTimerDialog sliders)
+@UnstableApi
+@Composable
+private fun ActiveSleepTimerBanner(
+    manager: MusicManager,
+    textColor: Color,
+    onEndClick: () -> Unit
+) {
+    val remaining = manager.sleepTimerRemainingSeconds
+    if (remaining <= 0) return
+
+    Spacer(modifier = Modifier.height(14.dp))
+    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0x1AEF4444)).padding(14.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text("⏳ Timer Active", color = Color(0xFFEF4444), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("${remaining / 60}m ${remaining % 60}s remaining", color = textColor, fontSize = 12.sp)
+            }
+            Button(
+                onClick = onEndClick,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("End", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
 // Sleep Timer Dialog with Phase 2 Shake-to-Extend Controls
 @UnstableApi
 @Composable
@@ -5397,6 +5599,8 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val presetMinutes = remember { listOf(15, 30, 45, 60) }
     var customHours by remember { mutableIntStateOf(0) }
     var customMinutes by remember { mutableIntStateOf(15) }
 
@@ -5433,30 +5637,21 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     Text("✕", color = Color(0xFF64748B), fontSize = 20.sp, modifier = Modifier.clickable { onDismiss() })
                 }
 
-                if (manager.sleepTimerRemainingSeconds > 0) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0x1AEF4444)).padding(14.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column {
-                                Text("⏳ Timer Active", color = Color(0xFFEF4444), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Text("${manager.sleepTimerRemainingSeconds / 60}m ${manager.sleepTimerRemainingSeconds % 60}s remaining", color = textColor, fontSize = 12.sp)
-                            }
-                            Button(onClick = {
-                                manager.triggerHapticFeedback(true)
-                                manager.endSleepTimer()
-                                onDismiss()
-                            }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)), shape = RoundedCornerShape(10.dp)) {
-                                Text("End", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
+                ActiveSleepTimerBanner(
+                    manager = manager,
+                    textColor = textColor,
+                    onEndClick = {
+                        manager.triggerHapticFeedback(true)
+                        manager.endSleepTimer()
+                        onDismiss()
                     }
-                }
+                )
 
                 Spacer(modifier = Modifier.height(16.dp))
                 Text("Presets", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    listOf(15, 30, 45, 60).forEach { mins ->
+                    presetMinutes.forEach { mins ->
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -5576,7 +5771,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                             modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(15, 30, 45, 60).forEach { mins ->
+                            presetMinutes.forEach { mins ->
                                 val isSel = manager.shakeExtendMinutes == mins
                                 Box(
                                     modifier = Modifier
@@ -5586,7 +5781,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                                         .background(if (isSel) accent else Color.Transparent)
                                         .border(
                                             1.dp,
-                                            if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                            if (isSel) accentBorderBrush else glassBorderBrush,
                                             RoundedCornerShape(9.dp)
                                         )
                                         .clickable {
@@ -5620,13 +5815,15 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
 @Immutable
 private data class LrcLine(val timeMs: Long, val text: String)
 
+private val LRC_TIMESTAMP_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
+
 private fun parseLrcLines(raw: String): List<LrcLine> {
-    val regex = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
+    if (raw.isBlank()) return emptyList()
     val result = mutableListOf<LrcLine>()
     raw.lines().forEach { line ->
-        val matches = regex.findAll(line).toList()
+        val matches = LRC_TIMESTAMP_REGEX.findAll(line).toList()
         if (matches.isNotEmpty()) {
-            val lyricText = line.replace(regex, "").trim()
+            val lyricText = line.replace(LRC_TIMESTAMP_REGEX, "").trim()
             if (lyricText.isNotBlank()) {
                 matches.forEach { m ->
                     val min = m.groupValues[1].toLongOrNull() ?: 0L
@@ -5673,14 +5870,20 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
         isLoading = false
     }
 
-    val lrcLines = remember(rawLyrics) { parseLrcLines(rawLyrics) }
-    val lrcListState = rememberLazyListState()
-    val activeLineIndex = remember(lrcLines, manager.currentPosition, manager.currentSong?.id) {
-        if (lrcLines.isEmpty() || manager.currentSong?.id != song.id) -1
-        else lrcLines.indexOfLast { it.timeMs <= manager.currentPosition }
+    var lrcLines by remember(song.id) { mutableStateOf<List<LrcLine>>(emptyList()) }
+    LaunchedEffect(rawLyrics) {
+        lrcLines = withContext(Dispatchers.Default) { parseLrcLines(rawLyrics) }
     }
 
-    LaunchedEffect(activeLineIndex) {
+    val lrcListState = rememberLazyListState()
+    val activeLineIndex by remember(lrcLines, song.id) {
+        derivedStateOf {
+            if (lrcLines.isEmpty() || manager.currentSong?.id != song.id) -1
+            else lrcLines.indexOfLast { it.timeMs <= manager.currentPosition }
+        }
+    }
+
+    LaunchedEffect(activeLineIndex, isEditMode) {
         if (activeLineIndex >= 0 && lrcLines.isNotEmpty() && !isEditMode) {
             try {
                 lrcListState.animateScrollToItem((activeLineIndex - 2).coerceAtLeast(0))
@@ -5779,13 +5982,17 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                itemsIndexed(lrcLines) { index, line ->
-                                    val isActive = index == activeLineIndex
+                                itemsIndexed(
+                                    items = lrcLines,
+                                    key = { idx, line -> "${line.timeMs}_$idx" },
+                                    contentType = { _, _ -> "lrc_line" }
+                                ) { index, line ->
+                                    val isActiveLine = index == activeLineIndex
                                     Text(
                                         text = line.text,
-                                        color = if (isActive) accent else textColor.copy(alpha = 0.65f),
-                                        fontSize = if (isActive) 18.sp else 15.sp,
-                                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
+                                        color = if (isActiveLine) accent else textColor.copy(alpha = 0.65f),
+                                        fontSize = if (isActiveLine) 18.sp else 15.sp,
+                                        fontWeight = if (isActiveLine) FontWeight.ExtraBold else FontWeight.Medium,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
@@ -5844,6 +6051,7 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
 }
 
 // Add to Playlist Dialog with Frosted Glass Surface & High Contrast Text Input
+@UnstableApi
 @Composable
 fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit) {
     val isDark = manager.isDarkMode
@@ -5994,6 +6202,7 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
 }
 
 // Bulk Add Multiple Songs to Playlist Dialog (Used by Multi-Select Mode)
+@UnstableApi
 @Composable
 fun AddMultipleToPlaylistDialog(
     manager: MusicManager,
@@ -6143,6 +6352,7 @@ fun AddMultipleToPlaylistDialog(
 }
 
 // Magnetic Speed Dialog with Frosted Glass Surface & Compact 16dp Vertical Indicator
+@UnstableApi
 @Composable
 fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
     var speed by remember { mutableFloatStateOf(manager.playbackSpeed) }

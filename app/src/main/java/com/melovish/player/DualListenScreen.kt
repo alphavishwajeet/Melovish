@@ -56,6 +56,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -92,6 +93,12 @@ import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -115,7 +122,7 @@ fun DualListenScreen(
     val accent = manager.accentColor
 
     val leftAccent = accent
-    val rightAccent = remember(accent) { Color(0xFF10B981) }
+    val rightAccent = remember { Color(0xFF10B981) }
 
     LaunchedEffect(Unit) {
         DualListenEngine.ensureInitialized(context)
@@ -132,6 +139,8 @@ fun DualListenScreen(
 
     var pickerTargetDeck by remember { mutableStateOf<DualDeckController?>(null) }
     var pickerTitle by remember { mutableStateOf("") }
+    var pickerHasSubView by remember { mutableStateOf(false) }
+    var pickerStepBackSignal by remember { mutableIntStateOf(0) }
     var focusMode by remember { mutableStateOf(DualFocusMode.SPLIT) }
 
     val topDeck = DualListenEngine.topDeck
@@ -153,7 +162,11 @@ fun DualListenScreen(
     Dialog(
         onDismissRequest = {
             if (pickerTargetDeck != null) {
-                pickerTargetDeck = null
+                if (pickerHasSubView) {
+                    pickerStepBackSignal++
+                } else {
+                    pickerTargetDeck = null
+                }
             } else if (focusMode != DualFocusMode.SPLIT) {
                 focusMode = DualFocusMode.SPLIT
             } else {
@@ -300,6 +313,7 @@ fun DualListenScreen(
                             onPickMusic = {
                                 manager.triggerHapticFeedback(false)
                                 pickerTitle = if (topDeck.channel == EarbudChannel.LEFT) "Pick Music — Left Earbud" else "Pick Music — Right Earbud"
+                                pickerHasSubView = false
                                 pickerTargetDeck = topDeck
                             },
                             modifier = topModifier
@@ -323,6 +337,7 @@ fun DualListenScreen(
                             onPickMusic = {
                                 manager.triggerHapticFeedback(false)
                                 pickerTitle = if (topDeck.channel == EarbudChannel.LEFT) "Pick Music — Left Earbud" else "Pick Music — Right Earbud"
+                                pickerHasSubView = false
                                 pickerTargetDeck = topDeck
                             },
                             modifier = topModifier
@@ -376,6 +391,7 @@ fun DualListenScreen(
                             onPickMusic = {
                                 manager.triggerHapticFeedback(false)
                                 pickerTitle = if (bottomDeck.channel == EarbudChannel.LEFT) "Pick Music — Left Earbud" else "Pick Music — Right Earbud"
+                                pickerHasSubView = false
                                 pickerTargetDeck = bottomDeck
                             },
                             modifier = bottomModifier
@@ -399,6 +415,7 @@ fun DualListenScreen(
                             onPickMusic = {
                                 manager.triggerHapticFeedback(false)
                                 pickerTitle = if (bottomDeck.channel == EarbudChannel.LEFT) "Pick Music — Left Earbud" else "Pick Music — Right Earbud"
+                                pickerHasSubView = false
                                 pickerTargetDeck = bottomDeck
                             },
                             modifier = bottomModifier
@@ -429,7 +446,12 @@ fun DualListenScreen(
                         title = pickerTitle,
                         manager = manager,
                         isDark = isDark,
-                        onDismiss = { pickerTargetDeck = null },
+                        stepBackSignal = pickerStepBackSignal,
+                        onSubViewStateChange = { pickerHasSubView = it },
+                        onDismiss = {
+                            pickerHasSubView = false
+                            pickerTargetDeck = null
+                        },
                         onSelectSongs = { songs, startSong, label, shuffle ->
                             if (manager.isPlaying) manager.togglePlayPause()
                             target.loadAndPlay(
@@ -438,6 +460,7 @@ fun DualListenScreen(
                                 label = label,
                                 shuffle = shuffle
                             )
+                            pickerHasSubView = false
                             pickerTargetDeck = null
                         }
                     )
@@ -464,6 +487,10 @@ private fun DualCenterBridgeBar(
     val textColor = manager.getCurrentTextColor()
     val isFlipped = DualListenEngine.isTopDeckFlipped
     val anyPlaying = topDeck.isPlaying || bottomDeck.isPlaying
+    val flippedBorderBrush = remember(leftAccent) { Brush.linearGradient(listOf(leftAccent, leftAccent)) }
+    val bridgeGradientBrush = remember(leftAccent, rightAccent) {
+        Brush.horizontalGradient(listOf(leftAccent, rightAccent))
+    }
 
     Row(
         modifier = Modifier
@@ -483,7 +510,7 @@ private fun DualCenterBridgeBar(
                 .background(if (isFlipped) leftAccent.copy(alpha = 0.20f) else Color.Transparent)
                 .border(
                     width = 1.2.dp,
-                    brush = if (isFlipped) Brush.linearGradient(listOf(leftAccent, leftAccent)) else glassBorderBrush,
+                    brush = if (isFlipped) flippedBorderBrush else glassBorderBrush,
                     shape = CircleShape
                 ),
             contentAlignment = Alignment.Center
@@ -501,7 +528,7 @@ private fun DualCenterBridgeBar(
                 .bounceClick(scaleDown = 0.94f) { onTogglePlayBoth() }
                 .shadow(8.dp, RoundedCornerShape(20.dp), spotColor = leftAccent.copy(alpha = 0.45f))
                 .clip(RoundedCornerShape(20.dp))
-                .background(Brush.horizontalGradient(listOf(leftAccent, rightAccent)))
+                .background(bridgeGradientBrush)
                 .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp)),
             contentAlignment = Alignment.Center
         ) {
@@ -565,15 +592,16 @@ private fun DualEarbudDeckCard(
         mutableStateOf(song?.let { manager.getCachedAlbumArt(it.id) })
     }
     LaunchedEffect(song?.id) {
-        if (song != null && artBmp == null) {
+        if (song != null && (artBmp == null || artBmp?.isRecycled == true)) {
             artBmp = manager.loadAlbumArtAsync(song)
         }
     }
+    val safeArtBmp = artBmp?.takeIf { !it.isRecycled }
 
     var dynamicDeckAccent by remember(song?.id, deckAccent) { mutableStateOf(deckAccent) }
-    LaunchedEffect(song?.id, artBmp, isDark, deckAccent) {
-        dynamicDeckAccent = if (artBmp != null && manager.isColorfulPlayer) {
-            extractMaterialYouPaletteAsync(artBmp, isDarkMode = true, fallbackAccent = deckAccent).primaryAccent
+    LaunchedEffect(song?.id, safeArtBmp, isDark, deckAccent) {
+        dynamicDeckAccent = if (safeArtBmp != null && manager.isColorfulPlayer) {
+            extractMaterialYouPaletteAsync(safeArtBmp, isDarkMode = true, fallbackAccent = deckAccent).primaryAccent
         } else {
             deckAccent
         }
@@ -584,10 +612,22 @@ private fun DualEarbudDeckCard(
         label = "deckAccentAnim"
     )
 
-    val hasArtBackdrop = artBmp != null
+    val hasArtBackdrop = safeArtBmp != null
     val primaryTextColor = if (hasArtBackdrop) Color.White else manager.getCurrentTextColor()
     val secondaryTextColor = if (hasArtBackdrop) Color.White.copy(alpha = 0.74f) else Color(0xFF64748B)
-    val cardShape = RoundedCornerShape(26.dp)
+    val cardShape = remember { RoundedCornerShape(26.dp) }
+    val artBorderBrush = remember {
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.12f)))
+    }
+    val artScrimBrush = remember {
+        Brush.verticalGradient(
+            listOf(
+                Color.Black.copy(alpha = 0.44f),
+                Color.Black.copy(alpha = 0.60f),
+                Color.Black.copy(alpha = 0.78f)
+            )
+        )
+    }
 
     Box(
         modifier = modifier
@@ -600,20 +640,14 @@ private fun DualEarbudDeckCard(
             .background(manager.getCurrentSurfaceColor())
             .border(
                 width = 1.2.dp,
-                brush = if (hasArtBackdrop) {
-                    Brush.linearGradient(
-                        listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.12f))
-                    )
-                } else {
-                    manager.getGlassBorderBrush()
-                },
+                brush = if (hasArtBackdrop) artBorderBrush else manager.getGlassBorderBrush(),
                 shape = cardShape
             )
     ) {
-        // Option 2: Blurred Full-Deck Album Art Glass Backdrop
-        if (artBmp != null) {
+        // Blurred Full-Deck Album Art Glass Backdrop
+        if (safeArtBmp != null) {
             Image(
-                bitmap = artBmp!!.asImageBitmap(),
+                bitmap = safeArtBmp.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -624,15 +658,7 @@ private fun DualEarbudDeckCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Black.copy(alpha = 0.44f),
-                                Color.Black.copy(alpha = 0.60f),
-                                Color.Black.copy(alpha = 0.78f)
-                            )
-                        )
-                    )
+                    .background(artScrimBrush)
             )
         } else {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -655,7 +681,7 @@ private fun DualEarbudDeckCard(
             DualExpandedDeckContent(
                 deck = deck,
                 song = song,
-                artBmp = artBmp,
+                artBmp = safeArtBmp,
                 deckOwnerLabel = deckOwnerLabel,
                 accent = smoothAccent,
                 primaryTextColor = primaryTextColor,
@@ -670,7 +696,7 @@ private fun DualEarbudDeckCard(
             DualSplitDeckContent(
                 deck = deck,
                 song = song,
-                artBmp = artBmp,
+                artBmp = safeArtBmp,
                 deckOwnerLabel = deckOwnerLabel,
                 accent = smoothAccent,
                 primaryTextColor = primaryTextColor,
@@ -916,15 +942,19 @@ private fun DualCompactMiniDeck(
         mutableStateOf(song?.let { manager.getCachedAlbumArt(it.id) })
     }
     LaunchedEffect(song?.id) {
-        if (song != null && artBmp == null) {
+        if (song != null && (artBmp == null || artBmp?.isRecycled == true)) {
             artBmp = manager.loadAlbumArtAsync(song)
         }
     }
+    val safeArtBmp = artBmp?.takeIf { !it.isRecycled }
 
-    val hasArt = artBmp != null
+    val hasArt = safeArtBmp != null
     val primaryTextColor = if (hasArt) Color.White else manager.getCurrentTextColor()
     val secondaryTextColor = if (hasArt) Color.White.copy(alpha = 0.72f) else Color(0xFF64748B)
     val channelLetter = if (deck.channel == EarbudChannel.LEFT) "L" else "R"
+    val miniArtBorderBrush = remember {
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.35f), Color.White.copy(alpha = 0.12f)))
+    }
 
     val miniCorner by animateDpAsState(
         targetValue = if (deck.isPlaying) 12.dp else 20.dp,
@@ -938,15 +968,14 @@ private fun DualCompactMiniDeck(
             .background(manager.getCurrentSurfaceColor())
             .border(
                 1.2.dp,
-                if (hasArt) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.35f), Color.White.copy(alpha = 0.12f)))
-                else manager.getGlassBorderBrush(),
+                if (hasArt) miniArtBorderBrush else manager.getGlassBorderBrush(),
                 RoundedCornerShape(22.dp)
             )
             .clickable { onExpandOrSplit() }
     ) {
-        if (artBmp != null) {
+        if (safeArtBmp != null) {
             Image(
-                bitmap = artBmp!!.asImageBitmap(),
+                bitmap = safeArtBmp.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -974,9 +1003,9 @@ private fun DualCompactMiniDeck(
                     .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(13.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                if (artBmp != null) {
+                if (safeArtBmp != null) {
                     Image(
-                        bitmap = artBmp!!.asImageBitmap(),
+                        bitmap = safeArtBmp.asImageBitmap(),
                         contentDescription = "Art",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -1078,12 +1107,18 @@ private fun DualDeckArtTile(
     cornerRadius: Dp,
     onClick: () -> Unit
 ) {
+    val safeBmp = artBmp?.takeIf { !it.isRecycled }
     val artScale by animateFloatAsState(
-        targetValue = if (artBmp == null) 1f else if (isPlaying) 1f else 0.90f,
+        targetValue = if (safeBmp == null) 1f else if (isPlaying) 1f else 0.90f,
         animationSpec = spring(stiffness = 340f, dampingRatio = 0.70f),
         label = "dualArtScale"
     )
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val borderBrush = remember(accent) {
+        Brush.linearGradient(
+            listOf(Color.White.copy(alpha = 0.52f), accent.copy(alpha = 0.30f))
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -1095,22 +1130,20 @@ private fun DualDeckArtTile(
             .shadow(if (isPlaying) 18.dp else 8.dp, shape, spotColor = accent.copy(alpha = 0.45f))
             .clip(shape)
             .background(
-                if (artBmp != null) Color(0xFF0F172A)
+                if (safeBmp != null) Color(0xFF0F172A)
                 else accent.copy(alpha = 0.14f)
             )
             .border(
                 width = 1.4.dp,
-                brush = Brush.linearGradient(
-                    listOf(Color.White.copy(alpha = 0.52f), accent.copy(alpha = 0.30f))
-                ),
+                brush = borderBrush,
                 shape = shape
             )
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        if (artBmp != null) {
+        if (safeBmp != null) {
             Image(
-                bitmap = artBmp.asImageBitmap(),
+                bitmap = safeBmp.asImageBitmap(),
                 contentDescription = "Cover",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -1222,11 +1255,14 @@ private fun DualDeckSeekSection(
     isDark: Boolean,
     manager: MusicManager
 ) {
+    val safeDuration = deck.duration.coerceAtLeast(1L)
+    val safePosition = deck.currentPosition.coerceIn(0L, safeDuration)
+
     if (song != null && manager.isWaveformSeekbarEnabled) {
         MelovishPlayerScrubber(
             song = song,
-            currentPositionMs = deck.currentPosition.coerceIn(0L, deck.duration.coerceAtLeast(1L)),
-            durationMs = deck.duration.coerceAtLeast(1L),
+            currentPositionMs = safePosition,
+            durationMs = safeDuration,
             accentColor = accent,
             textColor = timestampColor,
             isDark = isDark,
@@ -1241,8 +1277,8 @@ private fun DualDeckSeekSection(
         )
     } else {
         DualSlimLineSeekbar(
-            positionMs = deck.currentPosition,
-            durationMs = deck.duration.coerceAtLeast(1L),
+            positionMs = safePosition,
+            durationMs = safeDuration,
             accent = accent,
             timestampColor = timestampColor,
             isDark = isDark,
@@ -1476,6 +1512,10 @@ private fun DualDeckVolumeCapsule(
     manager: MusicManager
 ) {
     val latestOnVol by rememberUpdatedState<(Float) -> Unit> { deck.updateVolume(it) }
+    val backdropBorderBrush = remember {
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.10f)))
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1487,11 +1527,7 @@ private fun DualDeckVolumeCapsule(
             )
             .border(
                 width = 1.dp,
-                brush = if (hasArtBackdrop) {
-                    Brush.linearGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.10f)))
-                } else {
-                    manager.getGlassBorderBrush()
-                },
+                brush = if (hasArtBackdrop) backdropBorderBrush else manager.getGlassBorderBrush(),
                 shape = RoundedCornerShape(14.dp)
             )
             .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1703,6 +1739,8 @@ private fun DualDeckMusicPickerModal(
     title: String,
     manager: MusicManager,
     isDark: Boolean,
+    stepBackSignal: Int = 0,
+    onSubViewStateChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit,
     onSelectSongs: (songs: List<Song>, startSong: Song, label: String, shuffle: Boolean) -> Unit
 ) {
@@ -1717,26 +1755,76 @@ private fun DualDeckMusicPickerModal(
     var openedFolder by remember { mutableStateOf<String?>(null) }
     var openedPlaylist by remember { mutableStateOf<Playlist?>(null) }
 
-    val folders = remember(manager.allSongs.size) {
-        manager.allSongs.groupBy { it.folderName }
-            .toList()
-            .sortedBy { it.first.lowercase(Locale.getDefault()) }
+    LaunchedEffect(openedFolder, openedPlaylist) {
+        onSubViewStateChange(openedFolder != null || openedPlaylist != null)
     }
 
-    val songLookup = remember(manager.allSongs.size) {
-        manager.allSongs.associateBy { it.id }
-    }
-
-    val filteredAllSongs = remember(searchQuery, manager.allSongs.size) {
-        val q = searchQuery.trim()
-        val base = manager.getSortedSongs()
-        if (q.isEmpty()) base
-        else base.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                it.artist.contains(q, ignoreCase = true) ||
-                it.folderName.contains(q, ignoreCase = true)
+    LaunchedEffect(stepBackSignal) {
+        if (stepBackSignal > 0) {
+            openedFolder = null
+            openedPlaylist = null
         }
     }
+
+    val pickerIndex by produceState(
+        initialValue = Pair(
+            persistentListOf<Pair<String, ImmutableList<Song>>>(),
+            emptyMap<Long, Song>()
+        ),
+        manager.libraryVersion
+    ) {
+        val snapshot = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            val grouped = snapshot.groupBy { it.folderName }
+                .entries
+                .sortedBy { it.key.lowercase(Locale.getDefault()) }
+                .map { (name, list) ->
+                    name to list.sortedBy { it.title.lowercase(Locale.getDefault()) }.toImmutableList()
+                }
+                .toImmutableList()
+            val lookup = snapshot.associateBy { it.id }
+            grouped to lookup
+        }
+    }
+    val folders = pickerIndex.first
+    val songLookup = pickerIndex.second
+
+    val filteredAllSongs: ImmutableList<Song> by produceState(
+        initialValue = persistentListOf(),
+        searchQuery,
+        manager.libraryVersion,
+        manager.currentSortOrder
+    ) {
+        val q = searchQuery.trim()
+        val snapshot = manager.allSongs.toList()
+        val sortOrder = manager.currentSortOrder
+        if (q.isNotEmpty()) delay(60L)
+        value = withContext(Dispatchers.Default) {
+            val matched = if (q.isEmpty()) {
+                snapshot
+            } else {
+                snapshot.filter {
+                    it.title.contains(q, ignoreCase = true) ||
+                        it.artist.contains(q, ignoreCase = true) ||
+                        it.folderName.contains(q, ignoreCase = true)
+                }
+            }
+            when (sortOrder) {
+                SongSortOrder.A_TO_Z -> matched.sortedBy { it.title.lowercase(Locale.getDefault()) }
+                SongSortOrder.Z_TO_A -> matched.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
+                SongSortOrder.NEWEST -> matched.sortedByDescending { it.id }
+                SongSortOrder.OLDEST -> matched.sortedBy { it.id }
+                SongSortOrder.ARTIST -> matched.sortedBy { it.artist.lowercase(Locale.getDefault()) }
+                SongSortOrder.DURATION -> matched.sortedByDescending { it.duration }
+                SongSortOrder.FILE_SIZE -> matched.sortedByDescending { it.size }
+                SongSortOrder.MOST_PLAYED -> matched.sortedWith(
+                    compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
+                )
+            }.toImmutableList()
+        }
+    }
+
+    val tabItems = remember { listOf(0 to "Folders", 1 to "Playlists", 2 to "All Songs") }
 
     Box(
         modifier = Modifier
@@ -1806,7 +1894,7 @@ private fun DualDeckMusicPickerModal(
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf(0 to "Folders", 1 to "Playlists", 2 to "All Songs").forEach { (idx, label) ->
+                        tabItems.forEach { (idx, label) ->
                             val isSel = selectedTab == idx
                             Box(
                                 modifier = Modifier
@@ -1830,10 +1918,9 @@ private fun DualDeckMusicPickerModal(
 
                 when {
                     openedFolder != null -> {
-                        val folderSongs = remember(openedFolder, manager.allSongs.size) {
-                            manager.allSongs
-                                .filter { it.folderName == openedFolder }
-                                .sortedBy { it.title.lowercase(Locale.getDefault()) }
+                        val activeFolder = openedFolder!!
+                        val folderSongs = remember(activeFolder, folders) {
+                            folders.find { it.first == activeFolder }?.second ?: persistentListOf()
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -1842,7 +1929,7 @@ private fun DualDeckMusicPickerModal(
                             Button(
                                 onClick = {
                                     if (folderSongs.isNotEmpty()) {
-                                        onSelectSongs(folderSongs, folderSongs.first(), openedFolder!!, false)
+                                        onSelectSongs(folderSongs, folderSongs.first(), activeFolder, false)
                                     }
                                 },
                                 modifier = Modifier.weight(1f).height(42.dp),
@@ -1854,7 +1941,7 @@ private fun DualDeckMusicPickerModal(
                             Button(
                                 onClick = {
                                     if (folderSongs.isNotEmpty()) {
-                                        onSelectSongs(folderSongs, folderSongs.random(), openedFolder!!, true)
+                                        onSelectSongs(folderSongs, folderSongs.random(), activeFolder, true)
                                     }
                                 },
                                 modifier = Modifier.weight(1f).height(42.dp),
@@ -1870,14 +1957,18 @@ private fun DualDeckMusicPickerModal(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
-                            items(folderSongs, key = { it.id }) { song ->
+                            items(
+                                items = folderSongs,
+                                key = { it.id },
+                                contentType = { "picker_folder_song" }
+                            ) { song ->
                                 PickerSongRow(
                                     song = song,
                                     textColor = textColor,
                                     cardBg = cardBg,
                                     glassBorderBrush = glassBorderBrush,
                                     accent = accent,
-                                    onClick = { onSelectSongs(folderSongs, song, openedFolder!!, false) }
+                                    onClick = { onSelectSongs(folderSongs, song, activeFolder, false) }
                                 )
                             }
                         }
@@ -1886,7 +1977,7 @@ private fun DualDeckMusicPickerModal(
                     openedPlaylist != null -> {
                         val pl = openedPlaylist!!
                         val plSongs = remember(pl.songIds, songLookup) {
-                            pl.songIds.mapNotNull { songLookup[it] }
+                            pl.songIds.mapNotNull { songLookup[it] }.toImmutableList()
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -1923,7 +2014,11 @@ private fun DualDeckMusicPickerModal(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
-                            items(plSongs, key = { it.id }) { song ->
+                            items(
+                                items = plSongs,
+                                key = { it.id },
+                                contentType = { "picker_playlist_song" }
+                            ) { song ->
                                 PickerSongRow(
                                     song = song,
                                     textColor = textColor,
@@ -1942,7 +2037,11 @@ private fun DualDeckMusicPickerModal(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
-                            items(folders, key = { it.first }) { (folderName, songsInFolder) ->
+                            items(
+                                items = folders,
+                                key = { it.first },
+                                contentType = { "picker_folder_row" }
+                            ) { (folderName, songsInFolder) ->
                                 val fColor = manager.getFolderColor(folderName)
                                 Row(
                                     modifier = Modifier
@@ -1969,9 +2068,8 @@ private fun DualDeckMusicPickerModal(
                                             .background(accent.copy(alpha = 0.16f))
                                             .border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
                                             .clickable {
-                                                val sorted = songsInFolder.sortedBy { it.title.lowercase(Locale.getDefault()) }
-                                                if (sorted.isNotEmpty()) {
-                                                    onSelectSongs(sorted, sorted.first(), folderName, false)
+                                                if (songsInFolder.isNotEmpty()) {
+                                                    onSelectSongs(songsInFolder, songsInFolder.first(), folderName, false)
                                                 }
                                             }
                                             .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -1994,8 +2092,14 @@ private fun DualDeckMusicPickerModal(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 contentPadding = PaddingValues(bottom = 12.dp)
                             ) {
-                                items(manager.customPlaylists, key = { it.id }) { pl ->
-                                    val plSongs = pl.songIds.mapNotNull { songLookup[it] }
+                                items(
+                                    items = manager.customPlaylists,
+                                    key = { it.id },
+                                    contentType = { "picker_playlist_row" }
+                                ) { pl ->
+                                    val plSongs = remember(pl.id, pl.songIds, songLookup) {
+                                        pl.songIds.mapNotNull { songLookup[it] }
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -2043,6 +2147,19 @@ private fun DualDeckMusicPickerModal(
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    Text(
+                                        text = "✕",
+                                        color = Color(0xFF64748B),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clickable { searchQuery = "" }
+                                            .padding(8.dp)
+                                    )
+                                }
+                            },
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = textColor,
                                 unfocusedTextColor = textColor,
@@ -2059,7 +2176,11 @@ private fun DualDeckMusicPickerModal(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
-                            items(filteredAllSongs, key = { it.id }) { song ->
+                            items(
+                                items = filteredAllSongs,
+                                key = { it.id },
+                                contentType = { "picker_all_song_row" }
+                            ) { song ->
                                 PickerSongRow(
                                     song = song,
                                     textColor = textColor,

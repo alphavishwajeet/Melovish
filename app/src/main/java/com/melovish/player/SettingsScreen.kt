@@ -23,6 +23,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,19 +52,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -71,6 +77,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
@@ -86,6 +93,117 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+private enum class SettingsCardPosition {
+    TOP, MIDDLE, BOTTOM, SINGLE
+}
+
+@Composable
+private fun SettingsCardSlot(
+    position: SettingsCardPosition,
+    cardBg: Color,
+    glassBorderBrush: Brush,
+    topGap: Dp = 14.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val cornerDp = 22.dp
+    val outerTopPadding = if (position == SettingsCardPosition.TOP || position == SettingsCardPosition.SINGLE) topGap else 0.dp
+    val innerTopPadding = if (position == SettingsCardPosition.TOP || position == SettingsCardPosition.SINGLE) 18.dp else 7.dp
+    val innerBottomPadding = if (position == SettingsCardPosition.BOTTOM || position == SettingsCardPosition.SINGLE) 18.dp else 7.dp
+
+    val cardModifier = when (position) {
+        SettingsCardPosition.SINGLE -> {
+            val shape = RoundedCornerShape(cornerDp)
+            Modifier
+                .fillMaxWidth()
+                .padding(top = outerTopPadding)
+                .clip(shape)
+                .background(cardBg)
+                .border(1.2.dp, glassBorderBrush, shape)
+        }
+        SettingsCardPosition.TOP -> {
+            val shape = RoundedCornerShape(topStart = cornerDp, topEnd = cornerDp)
+            Modifier
+                .fillMaxWidth()
+                .padding(top = outerTopPadding)
+                .clip(shape)
+                .background(cardBg)
+                .drawWithCache {
+                    val strokeW = 1.2.dp.toPx()
+                    val half = strokeW / 2f
+                    val r = (cornerDp.toPx() - half).coerceAtLeast(1f)
+                    val w = size.width
+                    val h = size.height
+                    val path = Path().apply {
+                        moveTo(half, h)
+                        lineTo(half, r + half)
+                        arcTo(Rect(half, half, half + 2f * r, half + 2f * r), 180f, 90f, false)
+                        lineTo(w - r - half, half)
+                        arcTo(Rect(w - half - 2f * r, half, w - half, half + 2f * r), 270f, 90f, false)
+                        lineTo(w - half, h)
+                    }
+                    val stroke = Stroke(width = strokeW)
+                    onDrawWithContent {
+                        drawContent()
+                        drawPath(path = path, brush = glassBorderBrush, style = stroke)
+                    }
+                }
+        }
+        SettingsCardPosition.MIDDLE -> {
+            Modifier
+                .fillMaxWidth()
+                .background(cardBg)
+                .drawWithCache {
+                    val strokeW = 1.2.dp.toPx()
+                    val half = strokeW / 2f
+                    val w = size.width
+                    val h = size.height
+                    onDrawWithContent {
+                        drawContent()
+                        drawLine(glassBorderBrush, Offset(half, 0f), Offset(half, h), strokeWidth = strokeW)
+                        drawLine(glassBorderBrush, Offset(w - half, 0f), Offset(w - half, h), strokeWidth = strokeW)
+                    }
+                }
+        }
+        SettingsCardPosition.BOTTOM -> {
+            val shape = RoundedCornerShape(bottomStart = cornerDp, bottomEnd = cornerDp)
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(cardBg)
+                .drawWithCache {
+                    val strokeW = 1.2.dp.toPx()
+                    val half = strokeW / 2f
+                    val r = (cornerDp.toPx() - half).coerceAtLeast(1f)
+                    val w = size.width
+                    val h = size.height
+                    val path = Path().apply {
+                        moveTo(half, 0f)
+                        lineTo(half, h - r - half)
+                        arcTo(Rect(half, h - half - 2f * r, half + 2f * r, h - half), 180f, -90f, false)
+                        lineTo(w - r - half, h - half)
+                        arcTo(Rect(w - half - 2f * r, h - half - 2f * r, w - half, h - half), 90f, -90f, false)
+                        lineTo(w - half, 0f)
+                    }
+                    val stroke = Stroke(width = strokeW)
+                    onDrawWithContent {
+                        drawContent()
+                        drawPath(path = path, brush = glassBorderBrush, style = stroke)
+                    }
+                }
+        }
+    }
+
+    Column(
+        modifier = cardModifier.padding(
+            start = 18.dp,
+            end = 18.dp,
+            top = innerTopPadding,
+            bottom = innerBottomPadding
+        ),
+        content = content
+    )
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
@@ -121,7 +239,7 @@ fun SettingsScreen(
                     }
                     true
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    if (BuildConfig.DEBUG) e.printStackTrace()
                     false
                 }
                 withContext(Dispatchers.Main.immediate) {
@@ -143,7 +261,7 @@ fun SettingsScreen(
                 val jsonText = try {
                     context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    if (BuildConfig.DEBUG) e.printStackTrace()
                     null
                 }
                 withContext(Dispatchers.Main.immediate) {
@@ -156,29 +274,6 @@ fun SettingsScreen(
                 }
             }
         }
-    }
-
-    var isTransitionEnabled by remember {
-        mutableStateOf(manager.prefs.getBoolean("pager_transition_enabled", true))
-    }
-    var rememberedCustomTransition by remember {
-        mutableStateOf(
-            try {
-                val saved = manager.prefs.getString("pager_transition_custom_saved", PagerTransitionEffect.CASCADE.name)
-                PagerTransitionEffect.valueOf(saved ?: PagerTransitionEffect.CASCADE.name)
-            } catch (_: Exception) {
-                PagerTransitionEffect.CASCADE
-            }
-        )
-    }
-
-    var isVolumeBoostEnabled by remember {
-        mutableStateOf(manager.prefs.getBoolean("vol_boost_enabled", false))
-    }
-    var rememberedVolumeBoostLevel by remember {
-        mutableFloatStateOf(
-            manager.prefs.getFloat("saved_vol_boost_level", 120f).coerceIn(100f, 200f)
-        )
     }
 
     BackHandler(enabled = activeSubScreen != null) {
@@ -217,6 +312,50 @@ fun SettingsScreen(
     }
 
     val avatarPath = manager.profileImagePath
+    val existingAvatarFile by produceState<File?>(initialValue = null, key1 = avatarPath) {
+        value = if (avatarPath.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                File(avatarPath).takeIf { it.exists() }
+            }
+        }
+    }
+
+    val paletteColors = remember {
+        listOf(
+            Color(0xFFFF2D78), // Vibrant Pink
+            Color(0xFF16A34A), // Grass Green
+            Color(0xFF7C3AED), // Royal Violet
+            Color(0xFF0EA5E9), // Ocean Blue
+            Color(0xFFF59E0B)  // Amber Gold
+        )
+    }
+    val rainbowBrush = remember {
+        Brush.sweepGradient(
+            listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
+        )
+    }
+    val themeModes = remember { listOf("System", "Light", "Dark") }
+    val startupTabs = remember {
+        listOf(
+            Pair("home", "Home"),
+            Pair("library", "Library"),
+            Pair("artists", "Artists")
+        )
+    }
+    val audioOutputOptions = remember {
+        listOf(
+            Triple("Phone", "📱  Phone", "Built-in Speaker"),
+            Triple("Speaker", "🔊  Speaker", "Ext / BT Speaker"),
+            Triple("Buds", "🎧  Buds", "Earphones / BT")
+        )
+    }
+    val playerLayouts = remember { MusicPlayerLayout.values().toList() }
+    val transitionEffects = remember { PagerTransitionEffect.values().toList() }
+    val actionButtonModifier = remember { Modifier.width(92.dp).height(40.dp) }
+    val actionButtonPadding = remember { PaddingValues(horizontal = 0.dp, vertical = 0.dp) }
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -225,7 +364,7 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
             contentPadding = PaddingValues(bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.Top
         ) {
             item(key = "settings_header", contentType = "header") {
                 Row(
@@ -249,6 +388,7 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(top = 14.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(cardBg)
                         .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
@@ -276,13 +416,13 @@ fun SettingsScreen(
                                 .size(54.dp)
                                 .shadow(4.dp, CircleShape, spotColor = accent)
                                 .clip(CircleShape)
-                                .background(manager.getCurrentSurfaceColor())
+                                .background(cardBg)
                                 .border(2.dp, accent, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (!avatarPath.isNullOrBlank() && File(avatarPath).exists()) {
+                            if (existingAvatarFile != null) {
                                 AsyncImage(
-                                    model = File(avatarPath),
+                                    model = existingAvatarFile,
                                     contentDescription = "Avatar",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -307,13 +447,10 @@ fun SettingsScreen(
 
             // 2. Appearance Section
             item(key = "appearance_section", contentType = "appearance_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
-                        .padding(18.dp)
+                SettingsCardSlot(
+                    position = SettingsCardPosition.SINGLE,
+                    cardBg = cardBg,
+                    glassBorderBrush = glassBorderBrush
                 ) {
                     Text("Appearance", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text("Customize theme, style variants, and accent colors.", color = Color(0xFF64748B), fontSize = 12.sp)
@@ -330,7 +467,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        listOf("System", "Light", "Dark").forEach { mode ->
+                        themeModes.forEach { mode ->
                             val isSel = manager.themeMode == mode
                             Box(
                                 modifier = Modifier
@@ -340,7 +477,7 @@ fun SettingsScreen(
                                     .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
                                     .border(
                                         width = if (isSel) 1.5.dp else 1.2.dp,
-                                        brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                         shape = RoundedCornerShape(12.dp)
                                     )
                                     .combinedClickable(
@@ -396,14 +533,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val colors = listOf(
-                            Color(0xFFFF2D78), // Vibrant Pink
-                            Color(0xFF16A34A), // Grass Green
-                            Color(0xFF7C3AED), // Royal Violet
-                            Color(0xFF0EA5E9), // Ocean Blue
-                            Color(0xFFF59E0B)  // Amber Gold
-                        )
-                        colors.forEach { col ->
+                        paletteColors.forEach { col ->
                             Box(
                                 modifier = Modifier
                                     .size(38.dp)
@@ -421,7 +551,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)))
+                                .background(rainbowBrush)
                                 .border(2.dp, Color.White, CircleShape)
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
@@ -438,11 +568,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            Pair("home", "Home"),
-                            Pair("library", "Library"),
-                            Pair("artists", "Artists")
-                        ).forEach { (tabKey, label) ->
+                        startupTabs.forEach { (tabKey, label) ->
                             val isSel = manager.defaultStartupTab == tabKey
                             Box(
                                 modifier = Modifier
@@ -452,7 +578,7 @@ fun SettingsScreen(
                                     .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
                                     .border(
                                         width = if (isSel) 1.5.dp else 1.2.dp,
-                                        brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                         shape = RoundedCornerShape(12.dp)
                                     )
                                     .clickable {
@@ -473,20 +599,12 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Player Settings Section
-            item(key = "player_settings_section", contentType = "player_settings_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
-                        .padding(18.dp)
-                ) {
+            // 3. Player Settings Section (Individually recycled rows for locked 120Hz scrolling)
+            item(key = "player_hdr_always_play", contentType = "section_top_switch") {
+                SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
                     Text("Player Settings", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text("Configure playback behavior.", color = Color(0xFF64748B), fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(16.dp))
-
                     SettingSwitchRow(
                         icon = "🔄",
                         title = "Always play",
@@ -498,9 +616,11 @@ fun SettingsScreen(
                         manager.triggerHapticFeedback(false)
                         manager.toggleAlwaysPlay(it)
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "player_colorful", contentType = "section_mid_switch") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "🎨",
                         title = "Colourful Player",
@@ -515,9 +635,11 @@ fun SettingsScreen(
                             manager.prefs.edit().putBoolean("colorful_player", it).apply()
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "player_anim_bg", contentType = "section_mid_switch") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "🌌",
                         title = "Animated Background",
@@ -529,9 +651,11 @@ fun SettingsScreen(
                         manager.triggerHapticFeedback(false)
                         manager.toggleAnimatedBackground(it)
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "player_reactive_glow", contentType = "section_mid_switch") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "💫",
                         title = "Reactive Album Glow",
@@ -543,9 +667,11 @@ fun SettingsScreen(
                         manager.triggerHapticFeedback(false)
                         manager.toggleReactiveGlow(it)
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "player_waveform", contentType = "section_mid_switch") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "〰️",
                         title = "Waveform Seekbar",
@@ -557,9 +683,11 @@ fun SettingsScreen(
                         manager.triggerHapticFeedback(false)
                         manager.toggleWaveformSeekbar(it)
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "player_resume_first", contentType = "section_mid_switch") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "⏭️",
                         title = "Resume the First File",
@@ -574,9 +702,11 @@ fun SettingsScreen(
                             manager.prefs.edit().putBoolean("resume_first", it).apply()
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "player_headset_resume", contentType = "section_mid_switch") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "🎧",
                         title = "Headset Auto-Resume",
@@ -588,9 +718,11 @@ fun SettingsScreen(
                         manager.triggerHapticFeedback(false)
                         manager.toggleHeadsetAutoResume(it)
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "player_persist_speed", contentType = "section_mid_switch") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "⏱️",
                         title = "Remember Playback Speed",
@@ -602,9 +734,11 @@ fun SettingsScreen(
                         manager.triggerHapticFeedback(false)
                         manager.togglePersistPlaybackSpeed(it)
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "player_silence_trim", contentType = "section_mid_switch") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "♾️",
                         title = "Silence Trimming",
@@ -616,9 +750,11 @@ fun SettingsScreen(
                         manager.triggerHapticFeedback(false)
                         manager.toggleSilenceTrimming(it)
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "player_fade_start", contentType = "section_mid_switch") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "🔊",
                         title = "Fade on start",
@@ -633,9 +769,11 @@ fun SettingsScreen(
                             manager.prefs.edit().putBoolean("fade_start", it).apply()
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "player_crossfade", contentType = "section_mid_expandable_slider") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "↔️",
                         title = "Crossfade",
@@ -683,10 +821,11 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Music Player Layouts Toggle + Selector (Placed right above Swipe Transition Effect)
+            item(key = "player_layouts", contentType = "section_mid_chips") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -721,7 +860,7 @@ fun SettingsScreen(
                         Column {
                             Spacer(modifier = Modifier.height(12.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(MusicPlayerLayout.values()) { layout ->
+                                items(playerLayouts, key = { it.name }) { layout ->
                                     val isSel = manager.musicPlayerLayout == layout
                                     Box(
                                         modifier = Modifier
@@ -729,7 +868,7 @@ fun SettingsScreen(
                                             .background(if (isSel) accent else cardBg)
                                             .border(
                                                 width = 1.2.dp,
-                                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                                 shape = RoundedCornerShape(12.dp)
                                             )
                                             .clickable {
@@ -749,9 +888,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
+            item(key = "player_transitions", contentType = "section_bot_chips") {
+                SettingsCardSlot(SettingsCardPosition.BOTTOM, cardBg, glassBorderBrush) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -766,19 +907,10 @@ fun SettingsScreen(
                             }
                         }
                         Switch(
-                            checked = isTransitionEnabled,
+                            checked = manager.isPagerTransitionEnabled,
                             onCheckedChange = { isEnabled ->
                                 manager.triggerHapticFeedback(false)
-                                isTransitionEnabled = isEnabled
-                                manager.managerScope.launch(Dispatchers.IO) {
-                                    manager.prefs.edit().putBoolean("pager_transition_enabled", isEnabled).apply()
-                                }
-
-                                if (isEnabled) {
-                                    manager.setPagerTransition(rememberedCustomTransition)
-                                } else {
-                                    manager.setPagerTransition(PagerTransitionEffect.SLIDE)
-                                }
+                                manager.togglePagerTransitionEnabled(isEnabled)
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
@@ -788,14 +920,14 @@ fun SettingsScreen(
                     }
 
                     AnimatedVisibility(
-                        visible = isTransitionEnabled,
+                        visible = manager.isPagerTransitionEnabled,
                         enter = expandVertically() + fadeIn(),
                         exit = shrinkVertically() + fadeOut()
                     ) {
                         Column {
                             Spacer(modifier = Modifier.height(12.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(PagerTransitionEffect.values()) { effect ->
+                                items(transitionEffects, key = { it.name }) { effect ->
                                     val isSel = manager.pagerTransitionEffect == effect
                                     Box(
                                         modifier = Modifier
@@ -803,21 +935,17 @@ fun SettingsScreen(
                                             .background(if (isSel) accent else cardBg)
                                             .border(
                                                 width = 1.2.dp,
-                                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                                 shape = RoundedCornerShape(12.dp)
                                             )
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
-                                                rememberedCustomTransition = effect
-                                                manager.managerScope.launch(Dispatchers.IO) {
-                                                    manager.prefs.edit().putString("pager_transition_custom_saved", effect.name).apply()
-                                                }
-                                                manager.setPagerTransition(effect)
+                                                manager.selectCustomPagerTransition(effect)
                                             }
                                             .padding(horizontal = 14.dp, vertical = 8.dp)
                                     ) {
                                         Text(
-                                            text = effect.name.lowercase().replaceFirstChar { it.uppercase() },
+                                            text = effect.label,
                                             color = if (isSel) Color.White else textColor,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
@@ -830,20 +958,12 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Audio Section
-            item(key = "audio_section_direct", contentType = "audio_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
-                        .padding(18.dp)
-                ) {
+            // 4. Audio Section (Individually recycled rows — eliminates Friend Mode center-screen jitter)
+            item(key = "audio_hdr_lossless", contentType = "section_top_switch") {
+                SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
                     Text("Audio", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text("Adjust audio playback settings.", color = Color(0xFF64748B), fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(16.dp))
-
                     SettingSwitchRow(
                         icon = "📶",
                         title = "Lossless Audio",
@@ -855,9 +975,11 @@ fun SettingsScreen(
                         manager.triggerHapticFeedback(false)
                         manager.toggleLosslessAudio(it)
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "audio_vol_norm", contentType = "section_mid_switch") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "🔉",
                         title = "Volume Normalization",
@@ -869,9 +991,11 @@ fun SettingsScreen(
                         manager.triggerHapticFeedback(false)
                         manager.toggleVolumeNormalization(it)
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "audio_mono", contentType = "section_mid_expandable_slider") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "🎚",
                         title = "Mono Audio",
@@ -938,9 +1062,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "audio_vol_boost", contentType = "section_mid_expandable_slider") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -952,7 +1078,7 @@ fun SettingsScreen(
                             Column {
                                 Text("Volume Boost", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = if (isVolumeBoostEnabled) {
+                                    text = if (manager.isVolumeBoostEnabled) {
                                         "Increase the maximum volume (${manager.volumeBoostLevel.toInt()}%)."
                                     } else {
                                         "Increase the maximum volume beyond 100%."
@@ -963,19 +1089,10 @@ fun SettingsScreen(
                             }
                         }
                         Switch(
-                            checked = isVolumeBoostEnabled,
+                            checked = manager.isVolumeBoostEnabled,
                             onCheckedChange = { isEnabled ->
                                 manager.triggerHapticFeedback(false)
-                                isVolumeBoostEnabled = isEnabled
-                                manager.managerScope.launch(Dispatchers.IO) {
-                                    manager.prefs.edit().putBoolean("vol_boost_enabled", isEnabled).apply()
-                                }
-
-                                if (isEnabled) {
-                                    manager.setVolumeBoost(rememberedVolumeBoostLevel)
-                                } else {
-                                    manager.setVolumeBoost(100f)
-                                }
+                                manager.toggleVolumeBoostEnabled(isEnabled)
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
@@ -985,7 +1102,7 @@ fun SettingsScreen(
                     }
 
                     AnimatedVisibility(
-                        visible = isVolumeBoostEnabled,
+                        visible = manager.isVolumeBoostEnabled,
                         enter = expandVertically() + fadeIn(),
                         exit = shrinkVertically() + fadeOut()
                     ) {
@@ -998,12 +1115,7 @@ fun SettingsScreen(
                                     val rounded = liveLevel.roundToInt().coerceIn(100, 200)
                                     if (rounded != manager.volumeBoostLevel.toInt()) {
                                         if (rounded % 10 == 0) manager.triggerHapticFeedback(false)
-                                        val roundedFloat = rounded.toFloat()
-                                        rememberedVolumeBoostLevel = roundedFloat
-                                        manager.managerScope.launch(Dispatchers.IO) {
-                                            manager.prefs.edit().putFloat("saved_vol_boost_level", roundedFloat).apply()
-                                        }
-                                        manager.setVolumeBoost(roundedFloat)
+                                        manager.updateVolumeBoostSlider(rounded.toFloat())
                                     }
                                 },
                                 accent = accent,
@@ -1012,9 +1124,11 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "audio_friend_mode", contentType = "section_mid_action") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1036,25 +1150,23 @@ fun SettingsScreen(
                                 manager.triggerHapticFeedback(false)
                                 activeSubScreen = "friend_mode"
                             },
-                            modifier = Modifier.width(92.dp).height(40.dp),
-                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                            modifier = actionButtonModifier,
+                            contentPadding = actionButtonPadding,
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "audio_output_routing", contentType = "section_mid_output") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     Text("Audio Output", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            Triple("Phone", "📱  Phone", "Built-in Speaker"),
-                            Triple("Speaker", "🔊  Speaker", "Ext / BT Speaker"),
-                            Triple("Buds", "🎧  Buds", "Earphones / BT")
-                        ).forEach { (outputKey, label, _) ->
+                        audioOutputOptions.forEach { (outputKey, label, _) ->
                             val isHighlighted = manager.effectiveAudioOutput == outputKey
                             Box(
                                 modifier = Modifier
@@ -1064,7 +1176,7 @@ fun SettingsScreen(
                                     .background(if (isHighlighted) accent.copy(alpha = 0.16f) else cardBg)
                                     .border(
                                         width = if (isHighlighted) 1.5.dp else 1.2.dp,
-                                        brush = if (isHighlighted) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        brush = if (isHighlighted) accentBorderBrush else glassBorderBrush,
                                         shape = RoundedCornerShape(12.dp)
                                     )
                                     .clickable {
@@ -1086,9 +1198,12 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
+            item(key = "audio_equalizer_row", contentType = "section_bot_eq") {
+                SettingsCardSlot(SettingsCardPosition.BOTTOM, cardBg, glassBorderBrush) {
+                    Spacer(modifier = Modifier.height(2.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1135,22 +1250,17 @@ fun SettingsScreen(
 
             // 5. Custom Audio Effects Section
             item(key = "custom_audio_effects_section", contentType = "custom_dsp_card") {
-                AudioEffectsSettingsSection(
-                    manager = manager,
-                    isDark = isDark
-                )
+                Box(modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                    AudioEffectsSettingsSection(
+                        manager = manager,
+                        isDark = isDark
+                    )
+                }
             }
 
             // 6. Frosted Glass Styling Section
             item(key = "frosted_glass_section", contentType = "frosted_glass_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
-                        .padding(18.dp)
-                ) {
+                SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
                     SettingSwitchRow(
                         icon = "✨",
                         title = "Frosted Glass Effect",
@@ -1357,14 +1467,7 @@ fun SettingsScreen(
 
             // 7. Haptics & Feedback Section
             item(key = "haptics_section", contentType = "haptics_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
-                        .padding(18.dp)
-                ) {
+                SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
                     Text("Haptics & Feedback", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text("Configure tactile vibration responses for sliders and controls.", color = Color(0xFF64748B), fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(16.dp))
@@ -1382,23 +1485,12 @@ fun SettingsScreen(
                 }
             }
 
-            // 8. Content Manager Section
-            item(key = "content_manager_section", contentType = "content_manager_card") {
-                val actionButtonModifier = Modifier.width(92.dp).height(40.dp)
-                val actionButtonPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
-                        .padding(18.dp)
-                ) {
+            // 8. Content Manager Section (Individually recycled rows)
+            item(key = "content_hdr_hide_folders", contentType = "section_top_action") {
+                SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
                     Text("Content Manager", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text("Manage what music appears in your library and how it is organized.", color = Color(0xFF64748B), fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(16.dp))
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1422,9 +1514,11 @@ fun SettingsScreen(
                             Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "content_hide_audio", contentType = "section_mid_action") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1448,9 +1542,11 @@ fun SettingsScreen(
                             Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "content_shuffle_blacklist", contentType = "section_mid_action") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     val blFoldersCount = manager.shuffleBlacklistedFolders.size
                     val blSongsCount = manager.shuffleBlacklistedSongIds.size
                     Row(
@@ -1484,9 +1580,11 @@ fun SettingsScreen(
                             Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "content_artist_rules", contentType = "section_mid_action") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1514,9 +1612,11 @@ fun SettingsScreen(
                             Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "content_bulk_renamer", contentType = "section_mid_action") {
+                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1539,9 +1639,11 @@ fun SettingsScreen(
                             Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
+            item(key = "content_audio_studio", contentType = "section_bot_action") {
+                SettingsCardSlot(SettingsCardPosition.BOTTOM, cardBg, glassBorderBrush) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1569,14 +1671,7 @@ fun SettingsScreen(
 
             // 9. Backup & Restore Section
             item(key = "backup_restore_section", contentType = "backup_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
-                        .padding(18.dp)
-                ) {
+                SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
                     Text("Backup & Restore", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text("Save or restore playlists, artist merges & rules, blacklists, play counts, and theme settings.", color = Color(0xFF64748B), fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(14.dp))
@@ -1612,7 +1707,7 @@ fun SettingsScreen(
         }
     }
 }
-
+// --- END OF PART 1 (Append Part 2 directly below this line) ---
 @Composable
 fun DarkThemeVariantDialog(
     manager: MusicManager,
@@ -1626,6 +1721,16 @@ fun DarkThemeVariantDialog(
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val rainbowBrush = remember {
+        Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red))
+    }
+    val darkOptions = remember {
+        listOf(
+            Pair(DarkThemeSubStyle.BLUISH, Pair("Midnight Bluish Slate", "Deep slate blue background")),
+            Pair(DarkThemeSubStyle.AMOLED_BLACK, Pair("Pure Pitch Black", "True pure black background"))
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -1647,10 +1752,7 @@ fun DarkThemeVariantDialog(
                 Text("Choose your preferred dark background aesthetic.", color = Color(0xFF64748B), fontSize = 12.sp)
                 Spacer(modifier = Modifier.height(6.dp))
 
-                listOf(
-                    Pair(DarkThemeSubStyle.BLUISH, Pair("Midnight Bluish Slate", "Deep slate blue background")),
-                    Pair(DarkThemeSubStyle.AMOLED_BLACK, Pair("Pure Pitch Black", "True pure black background"))
-                ).forEach { (style, textPair) ->
+                darkOptions.forEach { (style, textPair) ->
                     val isSel = currentStyle == style
                     Row(
                         modifier = Modifier
@@ -1659,7 +1761,7 @@ fun DarkThemeVariantDialog(
                             .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
                             .border(
                                 width = 1.2.dp,
-                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                 shape = RoundedCornerShape(14.dp)
                             )
                             .clickable { onSelect(style) }
@@ -1682,7 +1784,7 @@ fun DarkThemeVariantDialog(
                         .background(if (currentStyle == DarkThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg)
                         .border(
                             width = 1.2.dp,
-                            brush = if (currentStyle == DarkThemeSubStyle.CUSTOM) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                            brush = if (currentStyle == DarkThemeSubStyle.CUSTOM) accentBorderBrush else glassBorderBrush,
                             shape = RoundedCornerShape(14.dp)
                         )
                         .clickable { onOpenColorWheel() }
@@ -1695,7 +1797,7 @@ fun DarkThemeVariantDialog(
                             modifier = Modifier
                                 .size(24.dp)
                                 .clip(CircleShape)
-                                .background(Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)))
+                                .background(rainbowBrush)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
@@ -1734,6 +1836,16 @@ fun LightThemeVariantDialog(
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val rainbowBrush = remember {
+        Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red))
+    }
+    val lightOptions = remember {
+        listOf(
+            Pair(LightThemeSubStyle.WHITE, Pair("Pure Porcelain White", "Clean modern white background")),
+            Pair(LightThemeSubStyle.CREAM, Pair("Pale Warm Cream", "Gentle white cream background"))
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -1755,10 +1867,7 @@ fun LightThemeVariantDialog(
                 Text("Choose your preferred light background shade or tint.", color = Color(0xFF64748B), fontSize = 12.sp)
                 Spacer(modifier = Modifier.height(6.dp))
 
-                listOf(
-                    Pair(LightThemeSubStyle.WHITE, Pair("Pure Porcelain White", "Clean modern white background")),
-                    Pair(LightThemeSubStyle.CREAM, Pair("Pale Warm Cream", "Gentle white cream background"))
-                ).forEach { (style, textPair) ->
+                lightOptions.forEach { (style, textPair) ->
                     val isSel = currentStyle == style
                     Row(
                         modifier = Modifier
@@ -1767,7 +1876,7 @@ fun LightThemeVariantDialog(
                             .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
                             .border(
                                 width = 1.2.dp,
-                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                 shape = RoundedCornerShape(14.dp)
                             )
                             .clickable { onSelect(style) }
@@ -1790,7 +1899,7 @@ fun LightThemeVariantDialog(
                         .background(if (currentStyle == LightThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg)
                         .border(
                             width = 1.2.dp,
-                            brush = if (currentStyle == LightThemeSubStyle.CUSTOM) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                            brush = if (currentStyle == LightThemeSubStyle.CUSTOM) accentBorderBrush else glassBorderBrush,
                             shape = RoundedCornerShape(14.dp)
                         )
                         .clickable { onOpenColorWheel() }
@@ -1803,7 +1912,7 @@ fun LightThemeVariantDialog(
                             modifier = Modifier
                                 .size(24.dp)
                                 .clip(CircleShape)
-                                .background(Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)))
+                                .background(rainbowBrush)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
@@ -1873,12 +1982,17 @@ fun ManageHiddenFoldersFullScreen(
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
-    val allFolders = remember(manager.rawStorageSongs.size) {
-        manager.rawStorageSongs.map { it.folderName }.distinct().sorted()
+
+    val allFolders by produceState(initialValue = emptyList<String>(), manager.libraryVersion, manager.rawStorageSongs.size) {
+        val snapshot = manager.rawStorageSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            snapshot.map { it.folderName }.distinct().sorted()
+        }
     }
 
-    val hiddenList = allFolders.filter { it in manager.hiddenFolders }
-    val visibleList = allFolders.filter { it !in manager.hiddenFolders }
+    val hiddenSet = HashSet(manager.hiddenFolders)
+    val hiddenList = remember(allFolders, hiddenSet) { allFolders.filter { it in hiddenSet } }
+    val visibleList = remember(allFolders, hiddenSet) { allFolders.filter { it !in hiddenSet } }
 
     val hiddenFoldersListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
@@ -1908,7 +2022,7 @@ fun ManageHiddenFoldersFullScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (hiddenList.isNotEmpty()) {
-                item {
+                item(key = "hidden_folders_hdr", contentType = "section_header") {
                     Text(
                         text = "Hidden Folders (${hiddenList.size}) — Tap to Restore",
                         color = Color(0xFFE53935),
@@ -1918,7 +2032,7 @@ fun ManageHiddenFoldersFullScreen(
                     )
                 }
 
-                items(items = hiddenList, key = { "hidden_$it" }) { folder ->
+                items(items = hiddenList, key = { "hidden_$it" }, contentType = { "hidden_folder_row" }) { folder ->
                     val fColor = manager.getFolderColor(folder)
                     Row(
                         modifier = Modifier
@@ -1947,7 +2061,7 @@ fun ManageHiddenFoldersFullScreen(
                 }
             }
 
-            item {
+            item(key = "visible_folders_hdr", contentType = "section_header") {
                 Text(
                     text = "Visible Folders (${visibleList.size}) — Tap to Exclude",
                     color = textColor,
@@ -1957,7 +2071,7 @@ fun ManageHiddenFoldersFullScreen(
                 )
             }
 
-            items(items = visibleList, key = { "visible_$it" }) { folder ->
+            items(items = visibleList, key = { "visible_$it" }, contentType = { "visible_folder_row" }) { folder ->
                 val fColor = manager.getFolderColor(folder)
                 Row(
                     modifier = Modifier
@@ -1999,16 +2113,12 @@ fun ManageHiddenAudioFullScreen(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     var query by remember { mutableStateOf("") }
 
-    // Minimum Track Duration filter controls
+    // Minimum Track Duration filter controls (zero main-thread SharedPreferences reads)
     val durationPresets = remember { listOf(5, 15, 30, 60) }
     val isMinDurationEnabled = manager.minDurationFilterSeconds > 0
-    var rememberedMinDuration by remember {
-        mutableIntStateOf(
-            manager.prefs.getInt("saved_min_duration_sec", 15).coerceIn(1, 180)
-        )
-    }
     var isCustomDurationSelected by remember {
         mutableStateOf(
             manager.minDurationFilterSeconds > 0 && manager.minDurationFilterSeconds !in durationPresets
@@ -2016,36 +2126,44 @@ fun ManageHiddenAudioFullScreen(
     }
     var customSliderSeconds by remember {
         mutableIntStateOf(
-            (if (manager.minDurationFilterSeconds > 0) manager.minDurationFilterSeconds else rememberedMinDuration).coerceIn(1, 180)
+            (if (manager.minDurationFilterSeconds > 0) manager.minDurationFilterSeconds else manager.rememberedMinDurationSec).coerceIn(1, 180)
         )
     }
 
     LaunchedEffect(customSliderSeconds, isCustomDurationSelected, isMinDurationEnabled) {
         if (isMinDurationEnabled && isCustomDurationSelected && customSliderSeconds != manager.minDurationFilterSeconds) {
             delay(250L)
-            rememberedMinDuration = customSliderSeconds
-            manager.managerScope.launch(Dispatchers.IO) {
-                manager.prefs.edit().putInt("saved_min_duration_sec", customSliderSeconds).apply()
-            }
+            manager.saveRememberedMinDurationSec(customSliderSeconds)
             manager.setMinDurationFilter(customSliderSeconds)
         }
     }
 
-    val rawSongs = manager.rawStorageSongs
-    val hiddenSongs = rawSongs.filter { it.id in manager.hiddenAudioIds }
-    val visibleSongs = rawSongs.filter { it.id !in manager.hiddenAudioIds }
-
-    val filteredHidden = remember(query, hiddenSongs) {
-        val q = query.trim()
-        if (q.isEmpty()) hiddenSongs
-        else hiddenSongs.filter { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) }
+    val hiddenIdsSnapshot = HashSet(manager.hiddenAudioIds)
+    val filteredPair by produceState(
+        initialValue = Pair(emptyList<Song>(), emptyList<Song>()),
+        query,
+        manager.libraryVersion,
+        manager.rawStorageSongs.size,
+        hiddenIdsSnapshot
+    ) {
+        val rawSnapshot = manager.rawStorageSongs.toList()
+        val trimmed = query.trim()
+        if (trimmed.isNotEmpty()) delay(80L)
+        value = withContext(Dispatchers.Default) {
+            val hidden = ArrayList<Song>()
+            val visible = ArrayList<Song>(rawSnapshot.size)
+            for (song in rawSnapshot) {
+                val matchesQuery = trimmed.isEmpty() ||
+                    song.title.contains(trimmed, ignoreCase = true) ||
+                    song.artist.contains(trimmed, ignoreCase = true)
+                if (!matchesQuery) continue
+                if (song.id in hiddenIdsSnapshot) hidden.add(song) else visible.add(song)
+            }
+            hidden to visible
+        }
     }
-
-    val filteredVisible = remember(query, visibleSongs) {
-        val q = query.trim()
-        if (q.isEmpty()) visibleSongs
-        else visibleSongs.filter { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) }
-    }
+    val filteredHidden = filteredPair.first
+    val filteredVisible = filteredPair.second
 
     val hiddenAudioListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
@@ -2093,7 +2211,7 @@ fun ManageHiddenAudioFullScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Top Card: Minimum Track Duration Filter
-            item(key = "hide_audio_min_duration_card") {
+            item(key = "hide_audio_min_duration_card", contentType = "min_duration_card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2124,16 +2242,13 @@ fun ManageHiddenAudioFullScreen(
                             onCheckedChange = { enabled ->
                                 manager.triggerHapticFeedback(false)
                                 if (enabled) {
-                                    val target = rememberedMinDuration.coerceIn(1, 180)
+                                    val target = manager.rememberedMinDurationSec.coerceIn(1, 180)
                                     isCustomDurationSelected = target !in durationPresets
                                     customSliderSeconds = target
                                     manager.setMinDurationFilter(target)
                                 } else {
                                     if (manager.minDurationFilterSeconds > 0) {
-                                        rememberedMinDuration = manager.minDurationFilterSeconds
-                                        manager.managerScope.launch(Dispatchers.IO) {
-                                            manager.prefs.edit().putInt("saved_min_duration_sec", rememberedMinDuration).apply()
-                                        }
+                                        manager.saveRememberedMinDurationSec(manager.minDurationFilterSeconds)
                                     }
                                     manager.setMinDurationFilter(0)
                                 }
@@ -2163,17 +2278,14 @@ fun ManageHiddenAudioFullScreen(
                                             .background(if (isSel) accent.copy(alpha = 0.16f) else cardBg)
                                             .border(
                                                 width = if (isSel) 1.5.dp else 1.2.dp,
-                                                brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                                 shape = RoundedCornerShape(10.dp)
                                             )
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
                                                 isCustomDurationSelected = false
-                                                rememberedMinDuration = secs
                                                 customSliderSeconds = secs
-                                                manager.managerScope.launch(Dispatchers.IO) {
-                                                    manager.prefs.edit().putInt("saved_min_duration_sec", secs).apply()
-                                                }
+                                                manager.saveRememberedMinDurationSec(secs)
                                                 manager.setMinDurationFilter(secs)
                                             },
                                         contentAlignment = Alignment.Center
@@ -2196,7 +2308,7 @@ fun ManageHiddenAudioFullScreen(
                                         .background(if (isCustomDurationSelected) accent.copy(alpha = 0.16f) else cardBg)
                                         .border(
                                             width = if (isCustomDurationSelected) 1.5.dp else 1.2.dp,
-                                            brush = if (isCustomDurationSelected) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                            brush = if (isCustomDurationSelected) accentBorderBrush else glassBorderBrush,
                                             shape = RoundedCornerShape(10.dp)
                                         )
                                         .clickable {
@@ -2253,7 +2365,7 @@ fun ManageHiddenAudioFullScreen(
             }
 
             if (filteredHidden.isNotEmpty()) {
-                item {
+                item(key = "hidden_audio_hdr", contentType = "section_header") {
                     Text(
                         text = "Hidden Audio (${filteredHidden.size}) — Tap to Restore",
                         color = Color(0xFFE53935),
@@ -2263,7 +2375,7 @@ fun ManageHiddenAudioFullScreen(
                     )
                 }
 
-                items(items = filteredHidden, key = { "hidden_${it.id}" }) { song ->
+                items(items = filteredHidden, key = { "hidden_${it.id}" }, contentType = { "hidden_audio_row" }) { song ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2291,7 +2403,7 @@ fun ManageHiddenAudioFullScreen(
                 }
             }
 
-            item {
+            item(key = "visible_audio_hdr", contentType = "section_header") {
                 Text(
                     text = "Visible Audio (${filteredVisible.size}) — Tap to Exclude",
                     color = textColor,
@@ -2301,7 +2413,7 @@ fun ManageHiddenAudioFullScreen(
                 )
             }
 
-            items(items = filteredVisible, key = { "visible_${it.id}" }) { song ->
+            items(items = filteredVisible, key = { "visible_${it.id}" }, contentType = { "visible_audio_row" }) { song ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2351,19 +2463,43 @@ fun ManageShuffleBlacklistFullScreen(
     var query by remember { mutableStateOf("") }
     val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
-    val allFolders = remember(manager.allSongs.size) {
-        manager.allSongs.map { it.folderName }.distinct().sorted()
+    val allFolders by produceState(initialValue = emptyList<String>(), manager.libraryVersion, manager.allSongs.size) {
+        val snapshot = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            snapshot.map { it.folderName }.distinct().sorted()
+        }
     }
-    val blFolders = allFolders.filter { it in manager.shuffleBlacklistedFolders }
-    val activeFolders = allFolders.filter { it !in manager.shuffleBlacklistedFolders }
 
-    val filteredSongs = remember(query, manager.allSongs.size) {
-        val q = query.trim()
-        if (q.isEmpty()) manager.allSongs.toList()
-        else manager.allSongs.filter { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) }
+    val blFolderSet = HashSet(manager.shuffleBlacklistedFolders)
+    val blFolders = remember(allFolders, blFolderSet) { allFolders.filter { it in blFolderSet } }
+    val activeFolders = remember(allFolders, blFolderSet) { allFolders.filter { it !in blFolderSet } }
+
+    val blSongSet = HashSet(manager.shuffleBlacklistedSongIds)
+    val songListsPair by produceState(
+        initialValue = Pair(emptyList<Song>(), emptyList<Song>()),
+        query,
+        manager.libraryVersion,
+        manager.allSongs.size,
+        blSongSet
+    ) {
+        val snapshot = manager.allSongs.toList()
+        val trimmed = query.trim()
+        if (trimmed.isNotEmpty()) delay(80L)
+        value = withContext(Dispatchers.Default) {
+            val bl = ArrayList<Song>()
+            val ok = ArrayList<Song>(snapshot.size)
+            for (song in snapshot) {
+                val matches = trimmed.isEmpty() ||
+                    song.title.contains(trimmed, ignoreCase = true) ||
+                    song.artist.contains(trimmed, ignoreCase = true)
+                if (!matches) continue
+                if (song.id in blSongSet) bl.add(song) else ok.add(song)
+            }
+            bl to ok
+        }
     }
-    val blSongs = filteredSongs.filter { it.id in manager.shuffleBlacklistedSongIds }
-    val activeSongs = filteredSongs.filter { it.id !in manager.shuffleBlacklistedSongIds }
+    val blSongs = songListsPair.first
+    val activeSongs = songListsPair.second
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(
@@ -2441,10 +2577,10 @@ fun ManageShuffleBlacklistFullScreen(
         ) {
             if (selectedTab == 0) {
                 if (blFolders.isNotEmpty()) {
-                    item {
+                    item(key = "bl_folders_hdr", contentType = "section_header") {
                         Text("Skipped in Shuffle (${blFolders.size}) — Tap to Include", color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
-                    items(blFolders, key = { "bl_f_$it" }) { folder ->
+                    items(blFolders, key = { "bl_f_$it" }, contentType = { "bl_folder_row" }) { folder ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2472,10 +2608,10 @@ fun ManageShuffleBlacklistFullScreen(
                     }
                 }
 
-                item {
+                item(key = "ok_folders_hdr", contentType = "section_header") {
                     Text("Included in Shuffle (${activeFolders.size}) — Tap to Skip", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
                 }
-                items(activeFolders, key = { "ok_f_$it" }) { folder ->
+                items(activeFolders, key = { "ok_f_$it" }, contentType = { "ok_folder_row" }) { folder ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2500,10 +2636,10 @@ fun ManageShuffleBlacklistFullScreen(
                 }
             } else {
                 if (blSongs.isNotEmpty()) {
-                    item {
+                    item(key = "bl_songs_hdr", contentType = "section_header") {
                         Text("Skipped in Shuffle (${blSongs.size}) — Tap to Include", color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
-                    items(blSongs, key = { "bl_s_${it.id}" }) { song ->
+                    items(blSongs, key = { "bl_s_${it.id}" }, contentType = { "bl_song_row" }) { song ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2527,10 +2663,10 @@ fun ManageShuffleBlacklistFullScreen(
                     }
                 }
 
-                item {
+                item(key = "ok_songs_hdr", contentType = "section_header") {
                     Text("Included in Shuffle (${activeSongs.size}) — Tap to Skip", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
                 }
-                items(activeSongs, key = { "ok_s_${it.id}" }) { song ->
+                items(activeSongs, key = { "ok_s_${it.id}" }, contentType = { "ok_song_row" }) { song ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2565,11 +2701,17 @@ fun CircularColorPickerDialog(
     onColorSelected: (Color) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var hue by remember { mutableFloatStateOf(0f) }
-    var sat by remember { mutableFloatStateOf(1f) }
-    var value by remember { mutableFloatStateOf(1f) }
+    val initialHsv = remember(currentColor) {
+        FloatArray(3).also { android.graphics.Color.colorToHSV(currentColor.toArgb(), it) }
+    }
+    var hue by remember(currentColor) { mutableFloatStateOf(initialHsv[0]) }
+    var sat by remember(currentColor) { mutableFloatStateOf(initialHsv[1].coerceIn(0f, 1f)) }
+    var value by remember(currentColor) { mutableFloatStateOf(initialHsv[2].coerceIn(0f, 1f)) }
     val selectedColor = remember(hue, sat, value) {
         Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value)))
+    }
+    val sweepColors = remember {
+        (0..360 step 30).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f))) }
     }
 
     val isDark = manager.isDarkMode
@@ -2629,19 +2771,19 @@ fun CircularColorPickerDialog(
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val radius = size.width / 2f
                         val ringThickness = radius * 0.28f
-                        val sweepColors = (0..360 step 30).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f))) }
+                        val pureHueColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f)))
                         drawCircle(brush = Brush.sweepGradient(sweepColors, center), radius = radius - (ringThickness / 2f), style = Stroke(width = ringThickness))
 
                         val thumbRad = Math.toRadians(hue.toDouble())
                         val thumbDist = (radius - (ringThickness / 2f)).toDouble()
                         val thumbPos = Offset((center.x.toDouble() + (thumbDist * cos(thumbRad))).toFloat(), (center.y.toDouble() + (thumbDist * sin(thumbRad))).toFloat())
                         drawCircle(Color.White, radius = 12.dp.toPx(), center = thumbPos, style = Stroke(3.dp.toPx()))
-                        drawCircle(Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f))), radius = 9.dp.toPx(), center = thumbPos)
+                        drawCircle(pureHueColor, radius = 9.dp.toPx(), center = thumbPos)
 
                         val halfBox = (radius * 0.55f)
                         val boxTopLeft = Offset(center.x - halfBox, center.y - halfBox)
                         val boxSize = Size(halfBox * 2f, halfBox * 2f)
-                        drawRect(brush = Brush.horizontalGradient(listOf(Color.White, Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f))))), topLeft = boxTopLeft, size = boxSize)
+                        drawRect(brush = Brush.horizontalGradient(listOf(Color.White, pureHueColor)), topLeft = boxTopLeft, size = boxSize)
                         drawRect(brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black)), topLeft = boxTopLeft, size = boxSize)
                         val targetPos = Offset(boxTopLeft.x + (sat * boxSize.width), boxTopLeft.y + ((1f - value) * boxSize.height))
                         drawCircle(Color.White, radius = 8.dp.toPx(), center = targetPos, style = Stroke(2.5f.dp.toPx()))

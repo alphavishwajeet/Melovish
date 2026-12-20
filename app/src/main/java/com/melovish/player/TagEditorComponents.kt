@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -26,11 +28,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,7 +41,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -49,14 +50,17 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -85,12 +89,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.util.UnstableApi
 import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -107,8 +114,16 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+private val tagHeaderDateFormatter = ThreadLocal.withInitial {
+    SimpleDateFormat("EEE, MMM dd", Locale.ENGLISH)
+}
+
+private val tagFullDateFormatter = ThreadLocal.withInitial {
+    SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.ENGLISH)
+}
+
 // =========================================================================
-// 1. IN-APP 1:1 SQUARE ALBUM ART CROPPER DIALOG
+// 1. IN-APP 1:1 SQUARE ALBUM ART CROPPER DIALOG (OOM-Safe + Off-Thread I/O)
 // =========================================================================
 
 @Composable
@@ -119,48 +134,92 @@ fun SquareAlbumArtCropperDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val coroutineScope = rememberCoroutineScope()
+    var sourceBitmap by remember(sourceUri) { mutableStateOf<Bitmap?>(null) }
+    var decodeFailed by remember(sourceUri) { mutableStateOf(false) }
+    var isSaving by remember(sourceUri) { mutableStateOf(false) }
 
     LaunchedEffect(sourceUri) {
-        withContext(Dispatchers.IO) {
+        val decoded = withContext(Dispatchers.IO) {
             try {
+                // Pass 1: Bounds only (zero pixel allocation)
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 context.contentResolver.openInputStream(sourceUri)?.use { stream ->
-                    val opts = BitmapFactory.Options().apply {
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    BitmapFactory.decodeStream(stream, null, boundsOpts)
+                }
+
+                val maxDim = 1600
+                var inSample = 1
+                if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+                    while ((boundsOpts.outWidth / (inSample * 2)) >= maxDim ||
+                        (boundsOpts.outHeight / (inSample * 2)) >= maxDim
+                    ) {
+                        inSample *= 2
                     }
-                    sourceBitmap = BitmapFactory.decodeStream(stream, null, opts)
+                }
+
+                // Pass 2: Safe downsampled decode
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = inSample.coerceAtLeast(1)
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                context.contentResolver.openInputStream(sourceUri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                if (e is CancellationException) throw e
+                if (BuildConfig.DEBUG) e.printStackTrace()
+                null
+            }
+        }
+        if (decoded != null) {
+            sourceBitmap = decoded
+        } else {
+            decodeFailed = true
+            Toast.makeText(context, "Could not load selected image", Toast.LENGTH_SHORT).show()
+            onDismiss()
+        }
+    }
+
+    DisposableEffect(sourceBitmap) {
+        val toRecycle = sourceBitmap
+        onDispose {
+            if (toRecycle != null && !toRecycle.isRecycled && !isSaving) {
+                try { toRecycle.recycle() } catch (_: Exception) {}
             }
         }
     }
+
+    if (decodeFailed) return
 
     if (sourceBitmap == null) {
         Dialog(onDismissRequest = onDismiss) {
             Box(
                 modifier = Modifier
-                    .size(100.dp)
+                    .size(110.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xFF1E293B)),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Loading...", color = Color.White, fontSize = 13.sp)
+                Text("Loading...", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
         return
     }
 
     val bmp = sourceBitmap!!
-    var scale by remember { mutableFloatStateOf(1.0f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    if (bmp.isRecycled) return
+
+    val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
+    var scale by remember(bmp) { mutableFloatStateOf(1.0f) }
+    var offset by remember(bmp) { mutableStateOf(Offset.Zero) }
 
     var measuredViewportWidth by remember { mutableFloatStateOf(1f) }
     var measuredViewportHeight by remember { mutableFloatStateOf(1f) }
     var calculatedShiftUpPx by remember { mutableFloatStateOf(0f) }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
@@ -206,21 +265,27 @@ fun SquareAlbumArtCropperDialog(
                     .weight(1f)
                     .clipToBounds()
             ) {
-                measuredViewportWidth = constraints.maxWidth.toFloat()
-                measuredViewportHeight = constraints.maxHeight.toFloat()
+                val vpWidth = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                val vpHeight = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                measuredViewportWidth = vpWidth
+                measuredViewportHeight = vpHeight
 
-                val boxSizePx = min(measuredViewportWidth, measuredViewportHeight) * 0.86f
-
-                val naturalTopGap = (measuredViewportHeight - boxSizePx) / 2f
+                val boxSizePx = min(vpWidth, vpHeight) * 0.86f
+                val naturalTopGap = (vpHeight - boxSizePx) / 2f
                 val shiftUp = (naturalTopGap * 0.50f).coerceAtLeast(0f)
                 calculatedShiftUpPx = shiftUp
 
-                val cropRect = Rect(
-                    left = (measuredViewportWidth - boxSizePx) / 2f,
-                    top = naturalTopGap - shiftUp,
-                    right = (measuredViewportWidth + boxSizePx) / 2f,
-                    bottom = (naturalTopGap - shiftUp) + boxSizePx
-                )
+                val cropRect = remember(vpWidth, vpHeight, boxSizePx, shiftUp) {
+                    Rect(
+                        left = (vpWidth - boxSizePx) / 2f,
+                        top = naturalTopGap - shiftUp,
+                        right = (vpWidth + boxSizePx) / 2f,
+                        bottom = (naturalTopGap - shiftUp) + boxSizePx
+                    )
+                }
+                val cropPath = remember(cropRect) {
+                    Path().apply { addRect(cropRect) }
+                }
 
                 val initialScale = remember(bmp.width, bmp.height, boxSizePx) {
                     max(boxSizePx / bmp.width.toFloat(), boxSizePx / bmp.height.toFloat())
@@ -233,7 +298,7 @@ fun SquareAlbumArtCropperDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(bmp) {
+                        .pointerInput(bmp, initialScale) {
                             detectTransformGestures { _, pan, zoom, _ ->
                                 scale = (scale * zoom).coerceIn(initialScale * 0.75f, initialScale * 5.0f)
                                 offset += pan
@@ -251,12 +316,11 @@ fun SquareAlbumArtCropperDialog(
                         val drawTop = (size.height - scaledH) / 2f - shiftUp + offset.y
 
                         drawImage(
-                            image = bmp.asImageBitmap(),
-                            dstOffset = androidx.compose.ui.unit.IntOffset(drawLeft.roundToInt(), drawTop.roundToInt()),
-                            dstSize = androidx.compose.ui.unit.IntSize(scaledW.roundToInt(), scaledH.roundToInt())
+                            image = imageBitmap,
+                            dstOffset = IntOffset(drawLeft.roundToInt(), drawTop.roundToInt()),
+                            dstSize = IntSize(scaledW.roundToInt().coerceAtLeast(1), scaledH.roundToInt().coerceAtLeast(1))
                         )
 
-                        val cropPath = Path().apply { addRect(cropRect) }
                         clipPath(cropPath, clipOp = ClipOp.Difference) {
                             drawRect(Color(0xD9000000))
                         }
@@ -302,6 +366,7 @@ fun SquareAlbumArtCropperDialog(
                 ) {
                     Button(
                         onClick = onDismiss,
+                        enabled = !isSaving,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0x28FFFFFF)),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -312,46 +377,81 @@ fun SquareAlbumArtCropperDialog(
                     }
 
                     Button(
+                        enabled = !isSaving,
                         onClick = {
+                            if (isSaving || bmp.isRecycled) return@Button
+                            isSaving = true
+
                             val bmpWidth = bmp.width.toFloat()
                             val bmpHeight = bmp.height.toFloat()
-
                             val viewportW = measuredViewportWidth
                             val viewportH = measuredViewportHeight
                             val boxSize = min(viewportW, viewportH) * 0.86f
-
                             val naturalTopGap = (viewportH - boxSize) / 2f
                             val shiftUp = calculatedShiftUpPx
 
                             val cropLeft = (viewportW - boxSize) / 2f
                             val cropTop = naturalTopGap - shiftUp
 
-                            val scaledW = bmpWidth * scale
-                            val scaledH = bmpHeight * scale
+                            val safeScale = scale.coerceAtLeast(0.01f)
+                            val scaledW = bmpWidth * safeScale
+                            val scaledH = bmpHeight * safeScale
 
                             val drawLeft = (viewportW - scaledW) / 2f + offset.x
                             val drawTop = (viewportH - scaledH) / 2f - shiftUp + offset.y
 
-                            val relLeft = (cropLeft - drawLeft) / scale
-                            val relTop = (cropTop - drawTop) / scale
-                            val relSize = boxSize / scale
+                            val relLeft = (cropLeft - drawLeft) / safeScale
+                            val relTop = (cropTop - drawTop) / safeScale
+                            val relSize = boxSize / safeScale
 
-                            val x = relLeft.coerceIn(0f, bmpWidth).toInt()
-                            val y = relTop.coerceIn(0f, bmpHeight).toInt()
-                            val width = relSize.coerceIn(1f, bmpWidth - x).toInt()
-                            val height = relSize.coerceIn(1f, bmpHeight - y).toInt()
+                            val x = relLeft.roundToInt().coerceIn(0, (bmp.width - 1).coerceAtLeast(0))
+                            val y = relTop.roundToInt().coerceIn(0, (bmp.height - 1).coerceAtLeast(0))
+                            val maxW = (bmp.width - x).coerceAtLeast(1)
+                            val maxH = (bmp.height - y).coerceAtLeast(1)
+                            val width = relSize.roundToInt().coerceIn(1, maxW)
+                            val height = relSize.roundToInt().coerceIn(1, maxH)
 
-                            try {
-                                val croppedBmp = Bitmap.createBitmap(bmp, x, y, width, height)
-                                val outputFile = File(context.cacheDir, "cropped_cover_${System.currentTimeMillis()}.jpg")
-                                FileOutputStream(outputFile).use { out ->
-                                    croppedBmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                            val appContext = context.applicationContext
+                            coroutineScope.launch {
+                                val croppedUri = withContext(Dispatchers.IO) {
+                                    var croppedBmp: Bitmap? = null
+                                    var finalBmp: Bitmap? = null
+                                    try {
+                                        croppedBmp = Bitmap.createBitmap(bmp, x, y, width, height)
+                                        finalBmp = if (croppedBmp.width > 1024 || croppedBmp.height > 1024) {
+                                            Bitmap.createScaledBitmap(croppedBmp, 1024, 1024, true)
+                                        } else {
+                                            croppedBmp
+                                        }
+                                        val outputFile = File(
+                                            appContext.cacheDir,
+                                            "cropped_cover_${System.currentTimeMillis()}.jpg"
+                                        )
+                                        FileOutputStream(outputFile).use { out ->
+                                            finalBmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                                        }
+                                        Uri.fromFile(outputFile)
+                                    } catch (e: Exception) {
+                                        if (e is CancellationException) throw e
+                                        if (BuildConfig.DEBUG) e.printStackTrace()
+                                        null
+                                    } finally {
+                                        if (finalBmp != null && finalBmp !== croppedBmp && !finalBmp.isRecycled) {
+                                            try { finalBmp.recycle() } catch (_: Exception) {}
+                                        }
+                                        if (croppedBmp != null && croppedBmp !== bmp && !croppedBmp.isRecycled) {
+                                            try { croppedBmp.recycle() } catch (_: Exception) {}
+                                        }
+                                    }
                                 }
-                                onCropped(Uri.fromFile(outputFile))
-                            } catch (e: Exception) {
-                                e.printStackTrace()
+                                isSaving = false
+                                if (croppedUri != null) {
+                                    onCropped(croppedUri)
+                                } else {
+                                    Toast.makeText(context, "Could not save cropped artwork", Toast.LENGTH_SHORT).show()
+                                }
+                                onDismiss()
                             }
-                            onDismiss()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                         shape = RoundedCornerShape(14.dp),
@@ -359,7 +459,12 @@ fun SquareAlbumArtCropperDialog(
                             .weight(1f)
                             .height(52.dp)
                     ) {
-                        Text("Crop & Apply", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isSaving) "Saving..." else "Crop & Apply",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -377,7 +482,7 @@ fun WheelRollerDatePickerDialog(
     onDateSelected: (year: Int, month: Int, day: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val initialCal = remember {
+    val initialCal = remember(initialDateMillis) {
         Calendar.getInstance().apply {
             if (initialDateMillis > 0L) timeInMillis = initialDateMillis
         }
@@ -402,20 +507,16 @@ fun WheelRollerDatePickerDialog(
         if (selectedDay > daysInMonth) selectedDay = daysInMonth
     }
 
-    val headerCalendar by remember {
-        derivedStateOf {
-            Calendar.getInstance().apply {
-                set(Calendar.YEAR, selectedYear)
-                set(Calendar.MONTH, selectedMonth)
-                set(Calendar.DAY_OF_MONTH, selectedDay)
-            }
+    val headerDayOfWeek = remember(selectedYear, selectedMonth, selectedDay) {
+        val c = Calendar.getInstance().apply {
+            set(Calendar.YEAR, selectedYear)
+            set(Calendar.MONTH, selectedMonth)
+            set(Calendar.DAY_OF_MONTH, selectedDay)
         }
+        tagHeaderDateFormatter.get()?.format(c.time) ?: ""
     }
 
-    val headerDayOfWeek = remember(headerCalendar) {
-        SimpleDateFormat("EEE, MMM dd", Locale.ENGLISH).format(headerCalendar.time)
-    }
-
+    val dayLabels = remember(daysInMonth) { (1..daysInMonth).map { it.toString() } }
     val monthNames = remember {
         listOf(
             "January", "February", "March", "April", "May", "June",
@@ -423,6 +524,7 @@ fun WheelRollerDatePickerDialog(
         )
     }
     val yearsList = remember { (1950..2040).toList() }
+    val yearLabels = remember { yearsList.map { it.toString() } }
 
     Box(
         modifier = Modifier
@@ -484,7 +586,7 @@ fun WheelRollerDatePickerDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TumblerWheelColumn(
-                        items = (1..daysInMonth).map { it.toString() },
+                        items = dayLabels,
                         selectedIndex = (selectedDay - 1).coerceAtLeast(0),
                         modifier = Modifier.weight(1f),
                         onItemSelected = { index -> selectedDay = index + 1 }
@@ -498,7 +600,7 @@ fun WheelRollerDatePickerDialog(
                     )
 
                     TumblerWheelColumn(
-                        items = yearsList.map { it.toString() },
+                        items = yearLabels,
                         selectedIndex = yearsList.indexOf(selectedYear).coerceAtLeast(0),
                         modifier = Modifier.weight(1.2f),
                         onItemSelected = { index -> selectedYear = yearsList[index] }
@@ -566,11 +668,12 @@ private fun TumblerWheelColumn(
     val coroutineScope = rememberCoroutineScope()
     val view = LocalView.current
 
-    val currentCenteredIndex by remember {
+    val currentCenteredIndex by remember(items.size) {
         derivedStateOf {
             val first = listState.firstVisibleItemIndex
             val offset = listState.firstVisibleItemScrollOffset
-            if (offset > 55) (first + 1).coerceIn(0, items.size - 1) else first.coerceIn(0, items.size - 1)
+            val lastIdx = (items.size - 1).coerceAtLeast(0)
+            if (offset > 55) (first + 1).coerceIn(0, lastIdx) else first.coerceIn(0, lastIdx)
         }
     }
 
@@ -597,7 +700,7 @@ private fun TumblerWheelColumn(
         contentPadding = PaddingValues(vertical = 68.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        itemsIndexed(items) { index, item ->
+        itemsIndexed(items, key = { idx, item -> "${idx}_$item" }) { index, item ->
             val isSelected = index == currentCenteredIndex
             Text(
                 text = item,
@@ -631,7 +734,7 @@ fun MaterialAnalogClockPickerDialog(
     onTimeSelected: (hourOfDay: Int, minute: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val initialCal = remember {
+    val initialCal = remember(initialTimeMillis) {
         Calendar.getInstance().apply {
             if (initialTimeMillis > 0L) timeInMillis = initialTimeMillis
         }
@@ -698,7 +801,7 @@ fun MaterialAnalogClockPickerDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = String.format(Locale.US, "%02d", selectedHour12),
+                        text = if (selectedHour12 < 10) "0$selectedHour12" else "$selectedHour12",
                         fontSize = 44.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (clockMode == ClockSelectionMode.HOUR) accent else Color(0xFF1D1B20)
@@ -727,7 +830,7 @@ fun MaterialAnalogClockPickerDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = String.format(Locale.US, "%02d", selectedMinute),
+                        text = if (selectedMinute < 10) "0$selectedMinute" else "$selectedMinute",
                         fontSize = 44.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (clockMode == ClockSelectionMode.MINUTE) accent else Color(0xFF1D1B20)
@@ -857,6 +960,16 @@ private fun AnalogClockDial(
     onHourConfirmed: () -> Unit
 ) {
     val density = LocalDensity.current
+    val latestOnHourChanged by rememberUpdatedState(onHourChanged)
+    val latestOnMinuteChanged by rememberUpdatedState(onMinuteChanged)
+    val latestOnHourConfirmed by rememberUpdatedState(onHourConfirmed)
+    val hourLabels = remember { (1..12).map { it.toString() } }
+    val minuteLabels = remember {
+        (1..12).map { i ->
+            val min = (i * 5) % 60
+            if (min < 10) "0$min" else "$min"
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Canvas(
@@ -874,19 +987,19 @@ private fun AnalogClockDial(
                             var h = (angleDeg / 30f).roundToInt()
                             if (h == 0) h = 12
                             if (h > 12) h = 12
-                            onHourChanged(h)
-                            onHourConfirmed()
+                            latestOnHourChanged(h)
+                            latestOnHourConfirmed()
                         } else {
                             var m = (angleDeg / 6f).roundToInt()
                             if (m >= 60) m = 0
-                            onMinuteChanged(m)
+                            latestOnMinuteChanged(m)
                         }
                     }
                 }
                 .pointerInput(mode) {
                     detectDragGestures(
                         onDragEnd = {
-                            if (mode == ClockSelectionMode.HOUR) onHourConfirmed()
+                            if (mode == ClockSelectionMode.HOUR) latestOnHourConfirmed()
                         }
                     ) { change, _ ->
                         change.consume()
@@ -900,11 +1013,11 @@ private fun AnalogClockDial(
                             var h = (angleDeg / 30f).roundToInt()
                             if (h == 0) h = 12
                             if (h > 12) h = 12
-                            onHourChanged(h)
+                            latestOnHourChanged(h)
                         } else {
                             var m = (angleDeg / 6f).roundToInt()
                             if (m >= 60) m = 0
-                            onMinuteChanged(m)
+                            latestOnMinuteChanged(m)
                         }
                     }
                 }
@@ -938,16 +1051,11 @@ private fun AnalogClockDial(
             )
         }
 
-        val count = 12
-        for (i in 1..count) {
-            val angleDeg = i * (360f / count)
+        val offsetDistance = with(density) { 92.dp.toPx() }
+        for (i in 1..12) {
+            val angleDeg = i * 30f
             val rad = (angleDeg - 90f) * (PI.toFloat() / 180f)
-            val textToDisplay = if (mode == ClockSelectionMode.HOUR) {
-                i.toString()
-            } else {
-                val min = (i * 5) % 60
-                String.format(Locale.US, "%02d", min)
-            }
+            val textToDisplay = if (mode == ClockSelectionMode.HOUR) hourLabels[i - 1] else minuteLabels[i - 1]
             val isSelected = if (mode == ClockSelectionMode.HOUR) {
                 selectedHour12 == i
             } else {
@@ -958,9 +1066,8 @@ private fun AnalogClockDial(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                val offsetDistance = with(density) { 92.dp.toPx() }
-                val tx = (offsetDistance * cos(rad))
-                val ty = (offsetDistance * sin(rad))
+                val tx = offsetDistance * cos(rad)
+                val ty = offsetDistance * sin(rad)
 
                 Text(
                     text = textToDisplay,
@@ -995,29 +1102,44 @@ fun TagEditorDialog(
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
 
-    var title by remember { mutableStateOf(song.title) }
-    var artist by remember { mutableStateOf(song.artist) }
-    var album by remember { mutableStateOf(song.album) }
+    var title by remember(song.id) { mutableStateOf(song.title) }
+    var artist by remember(song.id) { mutableStateOf(song.artist) }
+    var album by remember(song.id) { mutableStateOf(song.album) }
 
-    // Fallback: Read existing releaseDate millis, or the real file creation/download/modified timestamp from storage
-    var dateMillis by remember(song) {
+    val parsedInitialDate = remember(song.id, song.releaseDate) {
         val parsed = song.releaseDate.toLongOrNull()
-        val initialTimestamp = if (parsed != null && parsed > 0L) {
-            if (parsed < 10000000000L) parsed * 1000L else parsed
+        if (parsed != null && parsed > 0L) {
+            if (parsed < 10_000_000_000L) parsed * 1000L else parsed
         } else {
-            val file = File(song.path)
-            if (file.exists() && file.lastModified() > 0L) file.lastModified() else System.currentTimeMillis()
+            null
         }
-        mutableStateOf(initialTimestamp)
+    }
+    var dateMillis by remember(song.id) {
+        mutableLongStateOf(parsedInitialDate ?: System.currentTimeMillis())
     }
 
-    var selectedCoverUri by remember { mutableStateOf<Uri?>(null) }
-    var rawPickedUriForCrop by remember { mutableStateOf<Uri?>(null) }
+    LaunchedEffect(song.id, song.path, parsedInitialDate) {
+        if (parsedInitialDate == null && song.path.isNotBlank()) {
+            val fileMod = withContext(Dispatchers.IO) {
+                try {
+                    val f = File(song.path)
+                    if (f.exists() && f.lastModified() > 0L) f.lastModified() else null
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (fileMod != null) {
+                dateMillis = fileMod
+            }
+        }
+    }
+
+    var selectedCoverUri by remember(song.id) { mutableStateOf<Uri?>(null) }
+    var rawPickedUriForCrop by remember(song.id) { mutableStateOf<Uri?>(null) }
 
     var showWheelDatePicker by remember { mutableStateOf(false) }
     var showAnalogClockPicker by remember { mutableStateOf(false) }
 
-    // Saveable persistent scroll state: Keeps form position steady across pickers and orientation changes
     val tagEditorFormScrollState = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -1029,19 +1151,28 @@ fun TagEditorDialog(
     }
 
     val formattedDateString = remember(dateMillis) {
-        SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.ENGLISH).format(dateMillis)
+        tagFullDateFormatter.get()?.format(dateMillis) ?: ""
     }
 
     var albumArtBitmap by remember(song.id, selectedCoverUri) {
         mutableStateOf(manager.getCachedAlbumArt(song.id))
     }
     LaunchedEffect(song.id, selectedCoverUri) {
-        if (selectedCoverUri == null && albumArtBitmap == null) {
+        if (selectedCoverUri == null && (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)) {
             albumArtBitmap = manager.loadAlbumArtAsync(song)
         }
     }
+    val safeArtBmp = albumArtBitmap?.takeIf { !it.isRecycled }
 
     val isAnyTagEditorSubDialogOpen = rawPickedUriForCrop != null || showWheelDatePicker || showAnalogClockPicker
+
+    BackHandler(enabled = isAnyTagEditorSubDialogOpen) {
+        when {
+            rawPickedUriForCrop != null -> rawPickedUriForCrop = null
+            showWheelDatePicker -> showWheelDatePicker = false
+            showAnalogClockPicker -> showAnalogClockPicker = false
+        }
+    }
 
     val animatedTagEditorBlur by animateDpAsState(
         targetValue = if (isAnyTagEditorSubDialogOpen) 22.dp else 0.dp,
@@ -1063,6 +1194,7 @@ fun TagEditorDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.88f)
+                .imePadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(dialogBg)
                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
@@ -1075,7 +1207,6 @@ fun TagEditorDialog(
                     .blur(animatedTagEditorBlur)
                     .verticalScroll(tagEditorFormScrollState)
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1111,7 +1242,6 @@ fun TagEditorDialog(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // Hero Cover Art Changer Card
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -1136,9 +1266,9 @@ fun TagEditorDialog(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
-                        } else if (albumArtBitmap != null) {
+                        } else if (safeArtBmp != null) {
                             Image(
-                                bitmap = albumArtBitmap!!.asImageBitmap(),
+                                bitmap = safeArtBmp.asImageBitmap(),
                                 contentDescription = "Cover",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -1178,7 +1308,7 @@ fun TagEditorDialog(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = File(song.path).parentFile?.name ?: "Storage",
+                            text = song.folderName.ifBlank { "Storage" },
                             fontSize = 11.sp,
                             color = accent,
                             fontWeight = FontWeight.SemiBold

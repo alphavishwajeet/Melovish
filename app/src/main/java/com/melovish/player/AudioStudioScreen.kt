@@ -66,6 +66,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -98,6 +99,12 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.media3.common.util.UnstableApi
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
@@ -118,6 +125,20 @@ fun formatStudioTimeMs(ms: Long): String {
     val secs = totalSec % 60L
     val centis = (safe % 1000L) / 10L
     return String.format(Locale.US, "%02d:%02d.%02d", mins, secs, centis)
+}
+
+// Leaf Timestamp (Isolates 40ms previewPositionMs updates from AudioStudioScreen root)
+@Composable
+private fun StudioPreviewTimestampText(
+    engine: AudioStudioEngine,
+    textColor: Color
+) {
+    Text(
+        text = formatStudioTimeMs(engine.previewPositionMs),
+        color = textColor,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.ExtraBold
+    )
 }
 
 @UnstableApi
@@ -156,6 +177,8 @@ fun AudioStudioScreen(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val studioTabs = remember { StudioTab.values().toList() }
 
     var pickerTarget by remember { mutableStateOf<StudioPickerTarget?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
@@ -205,7 +228,6 @@ fun AudioStudioScreen(
         StudioTab.MIXER -> engine.mixerBaseSong != null && engine.mixerOverlaySong != null
     }
 
-    // Full-screen edge-to-edge Dialog isolates Audio Studio above MiniPlayer with zero MainActivity edits
     Dialog(
         onDismissRequest = {
             when {
@@ -342,7 +364,7 @@ fun AudioStudioScreen(
                         .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    StudioTab.values().forEach { tab ->
+                    studioTabs.forEach { tab ->
                         val isSel = engine.activeTab == tab
                         Box(
                             modifier = Modifier
@@ -408,7 +430,7 @@ fun AudioStudioScreen(
                     }
                 }
 
-                // 4. Floating Mini Preview Dock — Raised with clean bottom breathing room
+                // 4. Floating Mini Preview Dock
                 if ((engine.activeTab == StudioTab.TRIM || engine.activeTab == StudioTab.FX) && engine.activeSourceUri != null) {
                     Row(
                         modifier = Modifier
@@ -445,14 +467,9 @@ fun AudioStudioScreen(
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
+                                StudioPreviewTimestampText(engine = engine, textColor = textColor)
                                 Text(
-                                    text = formatStudioTimeMs(engine.previewPositionMs),
-                                    color = textColor,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                Text(
-                                    text = "Sel: ${formatStudioTimeMs(engine.trimEndMs - engine.trimStartMs)}",
+                                    text = "Sel: ${formatStudioTimeMs((engine.trimEndMs - engine.trimStartMs).coerceAtLeast(0L))}",
                                     color = Color(0xFF64748B),
                                     fontSize = 11.sp
                                 )
@@ -469,7 +486,7 @@ fun AudioStudioScreen(
                                     .background(if (engine.isPreviewLooping) accent.copy(alpha = 0.18f) else cardBg)
                                     .border(
                                         1.dp,
-                                        if (engine.isPreviewLooping) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        if (engine.isPreviewLooping) accentBorderBrush else glassBorderBrush,
                                         RoundedCornerShape(12.dp)
                                     )
                                     .clickable {
@@ -512,7 +529,6 @@ fun AudioStudioScreen(
                 }
             }
 
-            // Edge-to-edge continuous scrim (covers status bar seamlessly, identical to Sleep Timer)
             AnimatedVisibility(
                 visible = isAnyStudioModalOpen,
                 enter = fadeIn(tween(240)),
@@ -526,7 +542,6 @@ fun AudioStudioScreen(
                 )
             }
 
-            // Song Picker Sheet (Frosted Glass controlled by Glass Visibility slider)
             if (pickerTarget != null) {
                 val target = pickerTarget!!
                 Box(modifier = Modifier.fillMaxSize().zIndex(200f)) {
@@ -561,7 +576,6 @@ fun AudioStudioScreen(
                 }
             }
 
-            // Export & Ringtone Sheet (Frosted Glass controlled by Glass Visibility slider)
             if (showExportSheet) {
                 Box(modifier = Modifier.fillMaxSize().zIndex(200f)) {
                     StudioExportSheet(
@@ -603,23 +617,28 @@ private fun StudioTrimTab(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val cutModes = remember { StudioCutMode.values().toList() }
+    val fadeCurves = remember { StudioFadeCurve.values().toList() }
+    val equalSplitParts = remember { listOf(2, 3, 4) }
 
     val activeSong = engine.activeSong
     var coverBitmap by remember(activeSong?.id) {
         mutableStateOf(activeSong?.let { manager.getCachedAlbumArt(it.id) })
     }
     LaunchedEffect(activeSong?.id) {
-        if (activeSong != null && coverBitmap == null) {
+        if (activeSong != null && (coverBitmap == null || coverBitmap?.isRecycled == true)) {
             coverBitmap = manager.loadAlbumArtAsync(activeSong)
         }
     }
+    val safeCoverBmp = coverBitmap?.takeIf { !it.isRecycled }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item(key = "trim_source_card") {
+        item(key = "trim_source_card", contentType = "source_card") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -636,9 +655,9 @@ private fun StudioTrimTab(
                         .background(if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (coverBitmap != null) {
+                    if (safeCoverBmp != null) {
                         Image(
-                            bitmap = coverBitmap!!.asImageBitmap(),
+                            bitmap = safeCoverBmp.asImageBitmap(),
                             contentDescription = "Cover",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -704,14 +723,14 @@ private fun StudioTrimTab(
             }
         }
 
-        item(key = "trim_waveform_card") {
+        item(key = "trim_waveform_card", contentType = "waveform_card") {
             StudioWaveformEditorCard(
                 manager = manager,
                 engine = engine
             )
         }
 
-        item(key = "trim_controls_card") {
+        item(key = "trim_controls_card", contentType = "controls_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -729,7 +748,7 @@ private fun StudioTrimTab(
                         .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    StudioCutMode.values().forEach { mode ->
+                    cutModes.forEach { mode ->
                         val isSel = engine.fxConfig.cutMode == mode
                         Box(
                             modifier = Modifier
@@ -810,7 +829,7 @@ private fun StudioTrimTab(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    StudioFadeCurve.values().forEach { curve ->
+                    fadeCurves.forEach { curve ->
                         val isSel = engine.fxConfig.fadeCurve == curve
                         Box(
                             modifier = Modifier
@@ -819,7 +838,7 @@ private fun StudioTrimTab(
                                 .background(if (isSel) accent.copy(alpha = 0.16f) else Color.Transparent)
                                 .border(
                                     1.dp,
-                                    if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                    if (isSel) accentBorderBrush else glassBorderBrush,
                                     RoundedCornerShape(10.dp)
                                 )
                                 .clickable {
@@ -928,7 +947,7 @@ private fun StudioTrimTab(
                                 val pos = engine.previewPositionMs.takeIf { it > 500L } ?: (engine.sourceDurationMs / 2L)
                                 engine.addSplitMarker(pos)
                             }
-                            listOf(2, 3, 4).forEach { parts ->
+                            equalSplitParts.forEach { parts ->
                                 StudioQuickActionChip(
                                     label = "${parts}x",
                                     isActive = false,
@@ -945,7 +964,7 @@ private fun StudioTrimTab(
 
                         if (engine.splitMarkersMs.isNotEmpty()) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(engine.splitMarkersMs.toList(), key = { it }) { marker ->
+                                items(engine.splitMarkersMs, key = { it }) { marker ->
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(10.dp))
@@ -1080,6 +1099,9 @@ private fun StudioWaveformEditorCard(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val zoomPresets = remember { listOf(1f, 2f, 4f, 8f) }
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
 
     var zoomLevel by remember(engine.activeSourceUri) { mutableFloatStateOf(1f) }
     var scrollFraction by remember(engine.activeSourceUri) { mutableFloatStateOf(0f) }
@@ -1087,7 +1109,6 @@ private fun StudioWaveformEditorCard(
     val durationMs = engine.sourceDurationMs.coerceAtLeast(1000L)
     val startFrac = (engine.trimStartMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     val endFrac = (engine.trimEndMs.toFloat() / durationMs.toFloat()).coerceIn(startFrac, 1f)
-    val playFrac = (engine.previewPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 
     val latestStartFrac by rememberUpdatedState(startFrac)
     val latestEndFrac by rememberUpdatedState(endFrac)
@@ -1163,7 +1184,7 @@ private fun StudioWaveformEditorCard(
                         Text("↷", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                listOf(1f, 2f, 4f, 8f).forEach { z ->
+                zoomPresets.forEach { z ->
                     val isSel = abs(zoomLevel - z) < 0.25f
                     Box(
                         modifier = Modifier
@@ -1171,7 +1192,7 @@ private fun StudioWaveformEditorCard(
                             .background(if (isSel) accent else Color.Transparent)
                             .border(
                                 1.dp,
-                                if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                if (isSel) accentBorderBrush else glassBorderBrush,
                                 RoundedCornerShape(8.dp)
                             )
                             .clickable {
@@ -1314,7 +1335,7 @@ private fun StudioWaveformEditorCard(
                 val amps = wf.amplitudes
                 val tones = wf.tonalBrightness
                 val isRemoveMiddle = engine.fxConfig.cutMode == StudioCutMode.REMOVE_MIDDLE
-                val splitMarkers = engine.splitMarkersMs.toList()
+                val splitMarkers = engine.splitMarkersMs
 
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
@@ -1323,6 +1344,9 @@ private fun StudioWaveformEditorCard(
                     val barCount = 96
                     val barSlot = w / barCount
                     val barWidth = (barSlot * 0.54f).coerceAtLeast(1.8.dp.toPx())
+
+                    // Read previewPositionMs strictly inside Draw phase (zero parent recompositions at 25Hz)
+                    val playFrac = (engine.previewPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 
                     val startPx = ((startFrac - safeScroll) / visibleSpan) * w
                     val endPx = ((endFrac - safeScroll) / visibleSpan) * w
@@ -1376,8 +1400,8 @@ private fun StudioWaveformEditorCard(
                         )
                     }
 
-                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                    splitMarkers.forEach { mMs ->
+                    for (idx in splitMarkers.indices) {
+                        val mMs = splitMarkers[idx]
                         val mFrac = (mMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                         val mx = ((mFrac - safeScroll) / visibleSpan) * w
                         if (mx in 0f..w) {
@@ -1508,13 +1532,14 @@ private fun StudioQuickActionChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val activeBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(if (isActive) accent.copy(alpha = 0.18f) else Color.Transparent)
             .border(
                 1.1.dp,
-                if (isActive) Brush.linearGradient(listOf(accent, accent)) else borderBrush,
+                if (isActive) activeBorderBrush else borderBrush,
                 RoundedCornerShape(12.dp)
             )
             .clickable(onClick = onClick)
@@ -1547,6 +1572,11 @@ private fun StudioFxTab(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val reverbPresets = remember { StudioReverbPreset.values().toList() }
+    val eqPresets = remember { StudioEqPreset.values().toList() }
+    val voicePresets = remember { StudioVoicePreset.values().toList() }
+    val channelModes = remember { StudioChannelMode.values().toList() }
     val fx = engine.fxConfig
 
     LazyColumn(
@@ -1554,8 +1584,7 @@ private fun StudioFxTab(
         contentPadding = PaddingValues(bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Volume Gain & Auto-Normalize
-        item(key = "fx_gain_card") {
+        item(key = "fx_gain_card", contentType = "fx_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1623,8 +1652,7 @@ private fun StudioFxTab(
             }
         }
 
-        // 2. Independent Speed (Tempo) & Pitch + Quick Vibes
-        item(key = "fx_tempo_pitch_card") {
+        item(key = "fx_tempo_pitch_card", contentType = "fx_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1719,8 +1747,7 @@ private fun StudioFxTab(
             }
         }
 
-        // 3. Reverb & Spatializer
-        item(key = "fx_reverb_card") {
+        item(key = "fx_reverb_card", contentType = "fx_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1732,7 +1759,7 @@ private fun StudioFxTab(
             ) {
                 Text("Reverb & Ambience", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(StudioReverbPreset.values(), key = { it.name }) { preset ->
+                    items(reverbPresets, key = { it.name }) { preset ->
                         val isSel = fx.reverbPreset == preset
                         Box(
                             modifier = Modifier
@@ -1740,7 +1767,7 @@ private fun StudioFxTab(
                                 .background(if (isSel) accent else Color.Transparent)
                                 .border(
                                     1.1.dp,
-                                    if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                    if (isSel) accentBorderBrush else glassBorderBrush,
                                     RoundedCornerShape(12.dp)
                                 )
                                 .clickable {
@@ -1779,8 +1806,7 @@ private fun StudioFxTab(
             }
         }
 
-        // 4. Baked EQ & Voice FX
-        item(key = "fx_eq_voice_card") {
+        item(key = "fx_eq_voice_card", contentType = "fx_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1792,7 +1818,7 @@ private fun StudioFxTab(
             ) {
                 Text("Baked Equalizer Preset", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(StudioEqPreset.values(), key = { it.name }) { preset ->
+                    items(eqPresets, key = { it.name }) { preset ->
                         val isSel = fx.eqPreset == preset
                         Box(
                             modifier = Modifier
@@ -1800,7 +1826,7 @@ private fun StudioFxTab(
                                 .background(if (isSel) accent else Color.Transparent)
                                 .border(
                                     1.1.dp,
-                                    if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                    if (isSel) accentBorderBrush else glassBorderBrush,
                                     RoundedCornerShape(12.dp)
                                 )
                                 .clickable {
@@ -1818,7 +1844,7 @@ private fun StudioFxTab(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text("Voice & Character Filter", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(StudioVoicePreset.values(), key = { it.name }) { preset ->
+                    items(voicePresets, key = { it.name }) { preset ->
                         val isSel = fx.voicePreset == preset
                         Box(
                             modifier = Modifier
@@ -1826,7 +1852,7 @@ private fun StudioFxTab(
                                 .background(if (isSel) accent else Color.Transparent)
                                 .border(
                                     1.1.dp,
-                                    if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                    if (isSel) accentBorderBrush else glassBorderBrush,
                                     RoundedCornerShape(12.dp)
                                 )
                                 .clickable {
@@ -1843,8 +1869,7 @@ private fun StudioFxTab(
             }
         }
 
-        // 5. Stereo / Mono & Left-Right Pan
-        item(key = "fx_channel_pan_card") {
+        item(key = "fx_channel_pan_card", contentType = "fx_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1856,7 +1881,7 @@ private fun StudioFxTab(
             ) {
                 Text("Stereo Field & Pan", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StudioChannelMode.values().forEach { mode ->
+                    channelModes.forEach { mode ->
                         val isSel = fx.channelMode == mode
                         Box(
                             modifier = Modifier
@@ -1865,7 +1890,7 @@ private fun StudioFxTab(
                                 .background(if (isSel) accent else Color.Transparent)
                                 .border(
                                     1.1.dp,
-                                    if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                    if (isSel) accentBorderBrush else glassBorderBrush,
                                     RoundedCornerShape(12.dp)
                                 )
                                 .clickable {
@@ -1924,13 +1949,15 @@ private fun StudioMergeTab(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val mergeTransitions = remember { StudioMergeTransition.values().toList() }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item(key = "merge_header_card") {
+        item(key = "merge_header_card", contentType = "merge_header") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1967,7 +1994,7 @@ private fun StudioMergeTab(
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StudioMergeTransition.values().forEach { mode ->
+                    mergeTransitions.forEach { mode ->
                         val isSel = engine.mergeTransition == mode
                         Box(
                             modifier = Modifier
@@ -1976,7 +2003,7 @@ private fun StudioMergeTab(
                                 .background(if (isSel) accent else Color.Transparent)
                                 .border(
                                     1.1.dp,
-                                    if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                    if (isSel) accentBorderBrush else glassBorderBrush,
                                     RoundedCornerShape(11.dp)
                                 )
                                 .clickable {
@@ -2031,7 +2058,7 @@ private fun StudioMergeTab(
         }
 
         if (engine.mergeItems.isEmpty()) {
-            item(key = "merge_empty") {
+            item(key = "merge_empty", contentType = "merge_empty") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2051,12 +2078,19 @@ private fun StudioMergeTab(
                 }
             }
         } else {
-            itemsIndexed(engine.mergeItems, key = { _, item -> item.uid }) { index, item ->
+            itemsIndexed(
+                items = engine.mergeItems,
+                key = { _, item -> item.uid },
+                contentType = { _, _ -> "merge_item_row" }
+            ) { index, item ->
                 val isArtSource = engine.mergeArtworkIndex == index
                 var artBmp by remember(item.song.id) { mutableStateOf(manager.getCachedAlbumArt(item.song.id)) }
                 LaunchedEffect(item.song.id) {
-                    if (artBmp == null) artBmp = manager.loadAlbumArtAsync(item.song)
+                    if (artBmp == null || artBmp?.isRecycled == true) {
+                        artBmp = manager.loadAlbumArtAsync(item.song)
+                    }
                 }
+                val safeArtBmp = artBmp?.takeIf { !it.isRecycled }
 
                 Column(
                     modifier = Modifier
@@ -2065,7 +2099,7 @@ private fun StudioMergeTab(
                         .background(cardBg)
                         .border(
                             width = if (isArtSource) 1.5.dp else 1.2.dp,
-                            brush = if (isArtSource) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                            brush = if (isArtSource) accentBorderBrush else glassBorderBrush,
                             shape = RoundedCornerShape(20.dp)
                         )
                         .padding(14.dp),
@@ -2079,9 +2113,9 @@ private fun StudioMergeTab(
                                 .background(if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (artBmp != null) {
+                            if (safeArtBmp != null) {
                                 Image(
-                                    bitmap = artBmp!!.asImageBitmap(),
+                                    bitmap = safeArtBmp.asImageBitmap(),
                                     contentDescription = "Cover",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -2156,7 +2190,7 @@ private fun StudioMergeTab(
                                 .background(if (isArtSource) accent.copy(alpha = 0.18f) else Color.Transparent)
                                 .border(
                                     1.dp,
-                                    if (isArtSource) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                    if (isArtSource) accentBorderBrush else glassBorderBrush,
                                     RoundedCornerShape(9.dp)
                                 )
                                 .clickable {
@@ -2215,7 +2249,7 @@ private fun StudioMixerTab(
         contentPadding = PaddingValues(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item(key = "mixer_track1_card") {
+        item(key = "mixer_track1_card", contentType = "mixer_card") {
             StudioMixerTrackCard(
                 manager = manager,
                 trackLabel = "Track 1 • Base Layer (Keeps Name & Cover)",
@@ -2226,7 +2260,7 @@ private fun StudioMixerTab(
             )
         }
 
-        item(key = "mixer_track2_card") {
+        item(key = "mixer_track2_card", contentType = "mixer_card") {
             StudioMixerTrackCard(
                 manager = manager,
                 trackLabel = "Track 2 • Overlay Layer (Beat / Vocals / Ambience)",
@@ -2237,7 +2271,7 @@ private fun StudioMixerTab(
             )
         }
 
-        item(key = "mixer_offset_card") {
+        item(key = "mixer_offset_card", contentType = "mixer_offset") {
             val maxOffsetSec = ((engine.mixerBaseSong?.duration ?: 60_000L) / 1000f).coerceIn(5f, 180f)
             Column(
                 modifier = Modifier
@@ -2355,7 +2389,7 @@ private fun StudioMixerTrackCard(
 }
 
 // =========================================================================
-// MELOVISH FROSTED SONG PICKER SHEET (MATCHES SLEEP TIMER & GLASS SLIDER)
+// MELOVISH FROSTED SONG PICKER SHEET (OFF-THREAD SEARCH)
 // =========================================================================
 
 @UnstableApi
@@ -2373,11 +2407,21 @@ private fun StudioSongPickerSheet(
     val accent = manager.accentColor
     var query by remember { mutableStateOf("") }
 
-    val filtered = remember(query, manager.allSongs.size) {
+    val filtered: ImmutableList<Song> by produceState(
+        initialValue = persistentListOf(),
+        query,
+        manager.libraryVersion
+    ) {
         val q = query.trim()
-        if (q.isEmpty()) manager.allSongs.toList()
-        else manager.allSongs.filter {
-            it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
+        val snapshot = manager.allSongs.toList()
+        if (q.isNotEmpty()) delay(60L)
+        value = withContext(Dispatchers.Default) {
+            if (q.isEmpty()) snapshot.toImmutableList()
+            else snapshot.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.artist.contains(q, ignoreCase = true) ||
+                    it.folderName.contains(q, ignoreCase = true)
+            }.toImmutableList()
         }
     }
 
@@ -2421,6 +2465,19 @@ private fun StudioSongPickerSheet(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            Text(
+                                text = "✕",
+                                color = Color(0xFF64748B),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clickable { query = "" }
+                                    .padding(8.dp)
+                            )
+                        }
+                    },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = textColor,
                         unfocusedTextColor = textColor,
@@ -2438,7 +2495,11 @@ private fun StudioSongPickerSheet(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filtered, key = { it.id }) { song ->
+                    items(
+                        items = filtered,
+                        key = { it.id },
+                        contentType = { "studio_picker_song" }
+                    ) { song ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2476,7 +2537,7 @@ private fun StudioSongPickerSheet(
 }
 
 // =========================================================================
-// MELOVISH FROSTED EXPORT SHEET (RAISED 1", MP3 QUALITY PRESETS, UNIFIED UI)
+// MELOVISH FROSTED EXPORT SHEET (AUTO LIBRARY RESCAN + ACCURATE SHARE MIME)
 // =========================================================================
 
 @UnstableApi
@@ -2494,9 +2555,24 @@ private fun StudioExportSheet(
     val dialogSurface = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val outputFormats = remember { StudioOutputFormat.values().toList() }
+    val bitratePresets = remember { listOf(96, 128, 192, 256, 320) }
+
+    // Refresh Melovish library automatically when an export finishes
+    LaunchedEffect(engine.lastExportResult?.uri) {
+        if (engine.lastExportResult != null) {
+            manager.scanStorage()
+        }
+    }
 
     val estSizeBytes = engine.estimatedOutputSizeBytes()
     val estDurationMs = engine.estimatedOutputDurationMs()
+    val mp3Notice = if (engine.outputFormat == StudioOutputFormat.MP3_DIRECT) {
+        engine.directMp3UnavailableReason()
+    } else {
+        null
+    }
 
     Box(
         modifier = Modifier
@@ -2578,6 +2654,12 @@ private fun StudioExportSheet(
                     }
                 } else if (engine.lastExportResult != null) {
                     val result = engine.lastExportResult!!
+                    val resolvedMime = when {
+                        result.displayName.endsWith(".mp3", ignoreCase = true) -> StudioOutputFormat.MP3_DIRECT.mimeType
+                        result.displayName.endsWith(".wav", ignoreCase = true) -> StudioOutputFormat.WAV_LOSSLESS.mimeType
+                        else -> StudioOutputFormat.M4A_AAC.mimeType
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2637,7 +2719,7 @@ private fun StudioExportSheet(
                             Button(
                                 onClick = {
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = engine.outputFormat.mimeType
+                                        type = resolvedMime
                                         putExtra(Intent.EXTRA_STREAM, result.uri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
@@ -2688,9 +2770,8 @@ private fun StudioExportSheet(
                         )
                     )
 
-                    // Format Selector: MP3 (left) | M4A (AAC) | WAV
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StudioOutputFormat.values().forEach { fmt ->
+                        outputFormats.forEach { fmt ->
                             val isSel = engine.outputFormat == fmt
                             Box(
                                 modifier = Modifier
@@ -2699,7 +2780,7 @@ private fun StudioExportSheet(
                                     .background(if (isSel) accent else cardBg)
                                     .border(
                                         1.2.dp,
-                                        if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                        if (isSel) accentBorderBrush else glassBorderBrush,
                                         RoundedCornerShape(12.dp)
                                     )
                                     .clickable {
@@ -2720,14 +2801,22 @@ private fun StudioExportSheet(
                         }
                     }
 
-                    // Quality / Compression Bitrate Presets for both MP3 and M4A (AAC)
+                    if (mp3Notice != null) {
+                        Text(
+                            text = "ℹ $mp3Notice",
+                            color = Color(0xFFF59E0B),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
                     val showBitratePicker = engine.outputFormat == StudioOutputFormat.MP3_DIRECT ||
                         engine.outputFormat == StudioOutputFormat.M4A_AAC
                     if (showBitratePicker) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Quality / Audio Compression (Bitrate)", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(96, 128, 192, 256, 320).forEach { kbps ->
+                                bitratePresets.forEach { kbps ->
                                     val isSel = engine.outputBitrateKbps == kbps
                                     Box(
                                         modifier = Modifier
@@ -2736,7 +2825,7 @@ private fun StudioExportSheet(
                                             .background(if (isSel) accent.copy(alpha = 0.20f) else cardBg)
                                             .border(
                                                 1.dp,
-                                                if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                                if (isSel) accentBorderBrush else glassBorderBrush,
                                                 RoundedCornerShape(10.dp)
                                             )
                                             .clickable {

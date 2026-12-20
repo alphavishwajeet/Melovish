@@ -30,8 +30,8 @@ android {
     // =============================================================================
     // 🏷️ AUTOMATIC APK FILE NAMING (SINGLE DEBUG / RELEASE LABEL)
     // =============================================================================
-    // • Release APK: Melovish-v1.0.0-release.apk
-    // • Debug APK:   Melovish-v1.0.0-debug.apk
+    // • Release APK: Melovish-v1.0.7-release.apk
+    // • Debug APK:   Melovish-v1.0.7-debug.apk
     applicationVariants.all {
         val variant = this
         variant.outputs
@@ -92,6 +92,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

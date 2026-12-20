@@ -98,6 +98,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -108,7 +109,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -148,9 +148,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.media3.common.util.UnstableApi
 import coil.compose.AsyncImage
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.ArrayList
 import java.util.Locale
@@ -315,7 +318,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         val audioGranted = permissions[Manifest.permission.READ_MEDIA_AUDIO] == true ||
-                permissions[Manifest.permission.READ_EXTERNAL_STORAGE] == true
+            permissions[Manifest.permission.READ_EXTERNAL_STORAGE] == true
         if (audioGranted) {
             viewModel.manager.scanStorage()
         }
@@ -404,9 +407,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            coil.Coil.imageLoader(this).memoryCache?.clear()
-            System.gc()
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            try {
+                coil.Coil.imageLoader(this).memoryCache?.clear()
+            } catch (_: Exception) {}
+            viewModel.manager.trimMemory(level)
         }
     }
 }
@@ -499,7 +506,7 @@ fun MelovishRootApp(manager: MusicManager) {
         showBulkAddToPlaylistDialog = false
     }
 
-    val selectedSongsList = remember(selectedSongIds, manager.allSongs.size) {
+    val selectedSongsList = remember(selectedSongIds, manager.libraryVersion) {
         if (selectedSongIds.isEmpty()) emptyList()
         else manager.allSongs.filter { it.id in selectedSongIds }
     }
@@ -510,7 +517,7 @@ fun MelovishRootApp(manager: MusicManager) {
         selectedPlaylist,
         selectedArtist,
         selectedAlbum,
-        manager.allSongs.size,
+        manager.libraryVersion,
         manager.parsedArtistsList.size
     ) {
         when {
@@ -598,15 +605,15 @@ fun MelovishRootApp(manager: MusicManager) {
 
     var isTopBarVisible by remember { mutableStateOf(true) }
     val isMainTabScreen = activeScreen in listOf("home", "library", "artists", "search") &&
-            selectedFolder == null && selectedPlaylist == null && selectedArtist == null && selectedAlbum == null
+        selectedFolder == null && selectedPlaylist == null && selectedArtist == null && selectedAlbum == null
 
     val isAnyRootModalOpen = showBulkAddToPlaylistDialog || showRootCreatePlaylistDialog || showRootManagePlaylistsDialog ||
-            showRootArrangePlaylistsDialog || rootCustomizingFolder != null || rootCustomizingPlaylist != null ||
-            rootSelectedArtistForActions != null || rootSelectedArtistSongForAction != null ||
-            showRootDarkSubStyleDialog || showRootLightSubStyleDialog || rootColorPickerMode != null ||
-            showRootCreateArtistDialog || showRootGridSizeDialog || showRootArtistAddSongsDialog ||
-            activePlaylistForAddSearch != null || isSettingsEqOpen || activeSongForMenu != null ||
-            activeTagEditSong != null || activeAddToPlaylistSong != null || activeSongInfo != null
+        showRootArrangePlaylistsDialog || rootCustomizingFolder != null || rootCustomizingPlaylist != null ||
+        rootSelectedArtistForActions != null || rootSelectedArtistSongForAction != null ||
+        showRootDarkSubStyleDialog || showRootLightSubStyleDialog || rootColorPickerMode != null ||
+        showRootCreateArtistDialog || showRootGridSizeDialog || showRootArtistAddSongsDialog ||
+        activePlaylistForAddSearch != null || isSettingsEqOpen || activeSongForMenu != null ||
+        activeTagEditSong != null || activeAddToPlaylistSong != null || activeSongInfo != null
 
     val topBarNestedScrollConnection = remember(isMainTabScreen, isAnyRootModalOpen) {
         object : NestedScrollConnection {
@@ -630,8 +637,8 @@ fun MelovishRootApp(manager: MusicManager) {
     }
 
     val canGoBack = isAnyRootModalOpen || showBulkMoreMenu || isPlayerExpanded || selectedSongIds.isNotEmpty() ||
-            activeScreen == "settings" || activeScreen == "profile" || selectedArtist != null ||
-            selectedAlbum != null || selectedPlaylist != null || selectedFolder != null || activeScreen != "home"
+        activeScreen == "settings" || activeScreen == "profile" || selectedArtist != null ||
+        selectedAlbum != null || selectedPlaylist != null || selectedFolder != null || activeScreen != "home"
 
     BackHandler(enabled = canGoBack) {
         when {
@@ -781,7 +788,7 @@ fun MelovishRootApp(manager: MusicManager) {
                         }
                         selectedAlbum != null -> {
                             val curAlbum = selectedAlbum!!
-                            val albumSongs = remember(curAlbum, manager.allSongs.size) {
+                            val albumSongs = remember(curAlbum, manager.libraryVersion) {
                                 manager.allSongs.filter { it.album.equals(curAlbum, ignoreCase = true) }.toImmutableList()
                             }
                             val albumKey = curAlbum
@@ -1785,7 +1792,7 @@ fun MelovishRootApp(manager: MusicManager) {
 }
 
 // =========================================================================
-// 📌 HOME SCREEN (Zero-Allocation Memoized Lists + Multi-Select + Fast Scroller)
+// 📌 HOME SCREEN (Off-Thread Memoized Lists + Multi-Select + Fast Scroller)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1816,10 +1823,30 @@ fun HomeScreen(
 
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val sortedSongs: ImmutableList<Song> = remember(manager.allSongs.toList(), manager.currentSortOrder) {
-        manager.getSortedSongs().toImmutableList()
+    val sortedSongs: ImmutableList<Song> by produceState(
+        initialValue = persistentListOf(),
+        manager.libraryVersion,
+        manager.currentSortOrder
+    ) {
+        val snapshot = manager.allSongs.toList()
+        val order = manager.currentSortOrder
+        value = withContext(Dispatchers.Default) {
+            when (order) {
+                SongSortOrder.A_TO_Z -> snapshot.sortedBy { it.title.lowercase(Locale.getDefault()) }
+                SongSortOrder.Z_TO_A -> snapshot.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
+                SongSortOrder.NEWEST -> snapshot.sortedByDescending { it.id }
+                SongSortOrder.OLDEST -> snapshot.sortedBy { it.id }
+                SongSortOrder.ARTIST -> snapshot.sortedBy { it.artist.lowercase(Locale.getDefault()) }
+                SongSortOrder.DURATION -> snapshot.sortedByDescending { it.duration }
+                SongSortOrder.FILE_SIZE -> snapshot.sortedByDescending { it.size }
+                SongSortOrder.MOST_PLAYED -> snapshot.sortedWith(
+                    compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
+                )
+            }.toImmutableList()
+        }
     }
-    val recents: ImmutableList<Song> = remember(manager.historySongs.size, manager.historySongs.toList()) {
+
+    val recents: ImmutableList<Song> = remember(manager.historyVersion, manager.historySongs.size) {
         manager.historySongs.take(30).toImmutableList()
     }
 
@@ -2166,7 +2193,8 @@ fun HomeScreen(
                     GridViewMode.GRID_2 -> {
                         items(
                             items = chunkedGrid2,
-                            key = { it.first().id }
+                            key = { it.first().id },
+                            contentType = { "home_grid_2" }
                         ) { rowSongs ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 rowSongs.forEach { song ->
@@ -2193,7 +2221,8 @@ fun HomeScreen(
                     GridViewMode.GRID_3 -> {
                         items(
                             items = chunkedGrid3,
-                            key = { it.first().id }
+                            key = { it.first().id },
+                            contentType = { "home_grid_3" }
                         ) { rowSongs ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 rowSongs.forEach { song ->
@@ -2220,7 +2249,8 @@ fun HomeScreen(
                     GridViewMode.GRID_4 -> {
                         items(
                             items = chunkedGrid4,
-                            key = { it.first().id }
+                            key = { it.first().id },
+                            contentType = { "home_grid_4" }
                         ) { rowSongs ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 rowSongs.forEach { song ->
@@ -2247,7 +2277,8 @@ fun HomeScreen(
                     GridViewMode.HERO_GRID -> {
                         items(
                             items = chunkedGrid2,
-                            key = { it.first().id }
+                            key = { it.first().id },
+                            contentType = { "home_grid_hero" }
                         ) { rowSongs ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 rowSongs.forEach { song ->
@@ -2339,7 +2370,7 @@ fun HomeScreen(
 }
 
 // =========================================================================
-// 📌 LIBRARY SCREEN (With Persistent Scroll Position + Option 1 Fast Scroller)
+// 📌 LIBRARY SCREEN (Off-Thread Grouping + Persistent Scroll + Fast Scroller)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2360,10 +2391,29 @@ fun LibraryScreen(
     val accent = manager.accentColor
     var showFolderSortMenu by remember { mutableStateOf(false) }
 
-    val sortedFolders: ImmutableList<String> = remember(manager.allSongs.size, manager.currentFolderSortOrder) {
-        manager.getSortedFolders().toImmutableList()
+    val folderState by produceState(
+        initialValue = Pair(persistentListOf<String>(), emptyMap<String, List<Song>>()),
+        manager.libraryVersion,
+        manager.currentFolderSortOrder
+    ) {
+        val snapshot = manager.allSongs.toList()
+        val sortOrder = manager.currentFolderSortOrder
+        value = withContext(Dispatchers.Default) {
+            val grouped = snapshot.groupBy { it.folderName }
+            val sorted = when (sortOrder) {
+                FolderSortOrder.A_TO_Z -> grouped.keys.sortedBy { it.lowercase(Locale.getDefault()) }
+                FolderSortOrder.Z_TO_A -> grouped.keys.sortedByDescending { it.lowercase(Locale.getDefault()) }
+                FolderSortOrder.LATEST -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.maxOfOrNull { it.id } ?: 0L }
+                FolderSortOrder.OLDEST -> grouped.keys.sortedBy { folder -> grouped[folder]?.minOfOrNull { it.id } ?: 0L }
+                FolderSortOrder.MOST_PLAYED -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.sumOf { it.playCount } ?: 0 }
+                FolderSortOrder.LARGEST_SIZE -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.sumOf { it.size } ?: 0L }
+                FolderSortOrder.MOST_SONGS -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.size ?: 0 }
+            }.toImmutableList()
+            sorted to grouped
+        }
     }
-    val folderMap = remember(manager.allSongs.size) { manager.allSongs.groupBy { it.folderName } }
+    val sortedFolders = folderState.first
+    val folderMap = folderState.second
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -2702,24 +2752,30 @@ fun PlaylistDetailScreen(
     val isSelectionMode = selectedSongIds.isNotEmpty()
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val songLookup = remember(manager.allSongs.size) { manager.allSongs.associateBy { it.id } }
-    val rawSongsInPlaylist = remember(playlist.songIds, songLookup) {
-        playlist.songIds.mapNotNull { songLookup[it] }
-    }
-
-    val sortedSongs: ImmutableList<Song> = remember(rawSongsInPlaylist, manager.playlistInnerSortOrder) {
-        when (manager.playlistInnerSortOrder) {
-            SongSortOrder.A_TO_Z -> rawSongsInPlaylist.sortedBy { it.title.lowercase(Locale.getDefault()) }
-            SongSortOrder.Z_TO_A -> rawSongsInPlaylist.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
-            SongSortOrder.DURATION -> rawSongsInPlaylist.sortedByDescending { it.duration }
-            SongSortOrder.FILE_SIZE -> rawSongsInPlaylist.sortedByDescending { it.size }
-            SongSortOrder.NEWEST -> rawSongsInPlaylist.sortedByDescending { it.id }
-            SongSortOrder.OLDEST -> rawSongsInPlaylist.sortedBy { it.id }
-            SongSortOrder.ARTIST -> rawSongsInPlaylist.sortedBy { it.artist.lowercase(Locale.getDefault()) }
-            SongSortOrder.MOST_PLAYED -> rawSongsInPlaylist.sortedWith(
-                compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
-            )
-        }.toImmutableList()
+    val sortedSongs: ImmutableList<Song> by produceState(
+        initialValue = persistentListOf(),
+        playlist.songIds,
+        manager.libraryVersion,
+        manager.playlistInnerSortOrder
+    ) {
+        val songsSnapshot = manager.allSongs.toList()
+        val idSet = playlist.songIds.toHashSet()
+        val sortOrder = manager.playlistInnerSortOrder
+        value = withContext(Dispatchers.Default) {
+            val matched = songsSnapshot.filter { it.id in idSet }
+            when (sortOrder) {
+                SongSortOrder.A_TO_Z -> matched.sortedBy { it.title.lowercase(Locale.getDefault()) }
+                SongSortOrder.Z_TO_A -> matched.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
+                SongSortOrder.DURATION -> matched.sortedByDescending { it.duration }
+                SongSortOrder.FILE_SIZE -> matched.sortedByDescending { it.size }
+                SongSortOrder.NEWEST -> matched.sortedByDescending { it.id }
+                SongSortOrder.OLDEST -> matched.sortedBy { it.id }
+                SongSortOrder.ARTIST -> matched.sortedBy { it.artist.lowercase(Locale.getDefault()) }
+                SongSortOrder.MOST_PLAYED -> matched.sortedWith(
+                    compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
+                )
+            }.toImmutableList()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -3035,7 +3091,6 @@ fun FolderSongsScreen(
     onSongLongClick: (Song) -> Unit = {},
     onToggleSongSelection: (Song) -> Unit = {}
 ) {
-    val rawSongs = remember(folderName, manager.allSongs.size) { manager.allSongs.filter { it.folderName == folderName } }
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
@@ -3043,19 +3098,29 @@ fun FolderSongsScreen(
     val isSelectionMode = selectedSongIds.isNotEmpty()
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val sortedSongs: ImmutableList<Song> = remember(rawSongs, manager.folderInnerSortOrder) {
-        when (manager.folderInnerSortOrder) {
-            SongSortOrder.A_TO_Z -> rawSongs.sortedBy { it.title.lowercase(Locale.getDefault()) }
-            SongSortOrder.Z_TO_A -> rawSongs.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
-            SongSortOrder.DURATION -> rawSongs.sortedByDescending { it.duration }
-            SongSortOrder.FILE_SIZE -> rawSongs.sortedByDescending { it.size }
-            SongSortOrder.NEWEST -> rawSongs.sortedByDescending { it.id }
-            SongSortOrder.OLDEST -> rawSongs.sortedBy { it.id }
-            SongSortOrder.ARTIST -> rawSongs.sortedBy { it.artist.lowercase(Locale.getDefault()) }
-            SongSortOrder.MOST_PLAYED -> rawSongs.sortedWith(
-                compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
-            )
-        }.toImmutableList()
+    val sortedSongs: ImmutableList<Song> by produceState(
+        initialValue = persistentListOf(),
+        folderName,
+        manager.libraryVersion,
+        manager.folderInnerSortOrder
+    ) {
+        val snapshot = manager.allSongs.toList()
+        val sortOrder = manager.folderInnerSortOrder
+        value = withContext(Dispatchers.Default) {
+            val matched = snapshot.filter { it.folderName == folderName }
+            when (sortOrder) {
+                SongSortOrder.A_TO_Z -> matched.sortedBy { it.title.lowercase(Locale.getDefault()) }
+                SongSortOrder.Z_TO_A -> matched.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
+                SongSortOrder.DURATION -> matched.sortedByDescending { it.duration }
+                SongSortOrder.FILE_SIZE -> matched.sortedByDescending { it.size }
+                SongSortOrder.NEWEST -> matched.sortedByDescending { it.id }
+                SongSortOrder.OLDEST -> matched.sortedBy { it.id }
+                SongSortOrder.ARTIST -> matched.sortedBy { it.artist.lowercase(Locale.getDefault()) }
+                SongSortOrder.MOST_PLAYED -> matched.sortedWith(
+                    compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
+                )
+            }.toImmutableList()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -3366,7 +3431,7 @@ fun ManagePlaylistsDialog(
 
     val tempList = remember { mutableStateListOf<Playlist>() }
 
-    LaunchedEffect(manager.customPlaylists.toList()) {
+    LaunchedEffect(manager.customPlaylists.size) {
         tempList.clear()
         tempList.addAll(manager.customPlaylists)
     }
@@ -3409,9 +3474,6 @@ fun ManagePlaylistsDialog(
                     val y = fingerYInList
                     val bottomEdgeStart = (containerHeightPx - edgeZonePx).coerceAtLeast(edgeZonePx)
 
-                    // Symmetrical unclamped velocity ramp:
-                    // Accelerates smoothly above the top card (y < 0) and below the bottom card (y > containerHeightPx)
-                    // all the way to the screen edges, and decelerates cleanly as you pull back inward.
                     val targetVelocity = when {
                         y < edgeZonePx && listState.canScrollBackward -> {
                             val penetration = (edgeZonePx - y).coerceAtLeast(0f)
@@ -3426,7 +3488,6 @@ fun ManagePlaylistsDialog(
                         else -> 0f
                     }
 
-                    // Frame-rate independent exponential damping for buttery acceleration & glide stop
                     val responsiveness = if (targetVelocity == 0f) 18f else 12f
                     val alpha = 1f - exp(-responsiveness * dt)
                     currentVelocity += (targetVelocity - currentVelocity) * alpha
@@ -3520,8 +3581,6 @@ fun ManagePlaylistsDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Gesture is attached to the list container (restricted to the right-side handle zone on start)
-                // so touch & hold NEVER drops even when dragging past the top/bottom cards to the phone screen edges.
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -3726,12 +3785,17 @@ fun ManagePlaylistsDialog(
 fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
 
-    val folders: ImmutableList<String> = remember(manager.allSongs.size) {
-        manager.allSongs
-            .map { it.folderName }
-            .distinct()
-            .sortedBy { it.lowercase(Locale.getDefault()) }
-            .toImmutableList()
+    val folders: ImmutableList<String> by produceState(
+        initialValue = persistentListOf(),
+        manager.libraryVersion
+    ) {
+        val snapshot = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            snapshot.map { it.folderName }
+                .distinct()
+                .sortedBy { it.lowercase(Locale.getDefault()) }
+                .toImmutableList()
+        }
     }
 
     var selectedFolderToPin by remember { mutableStateOf<String?>(null) }
@@ -3942,8 +4006,11 @@ fun SquareAlbumOverlayCard(
     val glassBorderBrush = manager.getGlassBorderBrush()
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null) albumArtBitmap = manager.loadAlbumArtAsync(song)
+        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+            albumArtBitmap = manager.loadAlbumArtAsync(song)
+        }
     }
+    val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
 
     Box(
         modifier = Modifier
@@ -3961,9 +4028,9 @@ fun SquareAlbumOverlayCard(
                 onLongClick = { onLongClick() }
             )
     ) {
-        if (albumArtBitmap != null) {
+        if (safeBmp != null) {
             Image(
-                bitmap = albumArtBitmap!!.asImageBitmap(),
+                bitmap = safeBmp.asImageBitmap(),
                 contentDescription = song.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -4052,8 +4119,11 @@ fun HeroAlbumCard(
     val glassBorderBrush = manager.getGlassBorderBrush()
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null) albumArtBitmap = manager.loadAlbumArtAsync(song)
+        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+            albumArtBitmap = manager.loadAlbumArtAsync(song)
+        }
     }
+    val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
 
     Box(
         modifier = Modifier
@@ -4071,9 +4141,9 @@ fun HeroAlbumCard(
                 onLongClick = { onLongClick() }
             )
     ) {
-        if (albumArtBitmap != null) {
+        if (safeBmp != null) {
             Image(
-                bitmap = albumArtBitmap!!.asImageBitmap(),
+                bitmap = safeBmp.asImageBitmap(),
                 contentDescription = song.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -4405,7 +4475,6 @@ fun FolderColorDialog(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Phase 2: Quick Shuffle Blacklist Toggle for Folder
                 Button(
                     onClick = {
                         manager.triggerHapticFeedback(false)
@@ -4590,6 +4659,9 @@ fun FolderColourPickerDialog(
     var sat by remember { mutableFloatStateOf(if (hsv[1] == 0f) 1f else hsv[1]) }
     var value by remember { mutableFloatStateOf(if (hsv[2] == 0f) 1f else hsv[2]) }
     val currentColor = remember(hue, sat, value) { Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))) }
+    val sweepColors = remember {
+        (0..360 step 30).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f))) }
+    }
 
     val textColor = manager.getCurrentTextColor()
     val dialogBg = manager.getCurrentDialogColor()
@@ -4650,7 +4722,6 @@ fun FolderColourPickerDialog(
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val radius = size.width / 2f
                         val ringThickness = radius * 0.28f
-                        val sweepColors = (0..360 step 30).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f))) }
                         drawCircle(brush = Brush.sweepGradient(sweepColors, center), radius = radius - (ringThickness / 2f), style = Stroke(width = ringThickness))
 
                         val thumbRad = Math.toRadians(hue.toDouble())
@@ -4815,7 +4886,9 @@ fun SearchScreen(
 
     fun saveHistory(list: List<String>) {
         val serialized = list.take(10).joinToString(";;;")
-        prefs.edit().putString("recent_search_history", serialized).apply()
+        manager.managerScope.launch(Dispatchers.IO) {
+            prefs.edit().putString("recent_search_history", serialized).apply()
+        }
     }
 
     fun addQueryToHistory(q: String) {
@@ -4857,13 +4930,23 @@ fun SearchScreen(
         }
     }
 
-    val filtered: ImmutableList<Song> = remember(query, manager.allSongs.size) {
+    val filtered: ImmutableList<Song> by produceState(
+        initialValue = persistentListOf(),
+        query,
+        manager.libraryVersion
+    ) {
         val q = query.trim()
         if (q.isEmpty()) {
-            emptyList<Song>().toImmutableList()
-        } else {
-            manager.allSongs.filter {
-                it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) || it.folderName.contains(q, ignoreCase = true)
+            value = persistentListOf()
+            return@produceState
+        }
+        delay(80L)
+        val snapshot = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            snapshot.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.artist.contains(q, ignoreCase = true) ||
+                    it.folderName.contains(q, ignoreCase = true)
             }.toImmutableList()
         }
     }
@@ -5050,19 +5133,38 @@ fun PlaylistAddSearchDialog(
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
 
-    val filteredSongs: ImmutableList<Song> = remember(searchQuery, manager.allSongs.size) {
+    val filteredSongs: ImmutableList<Song> by produceState(
+        initialValue = persistentListOf(),
+        searchQuery,
+        manager.libraryVersion
+    ) {
         val q = searchQuery.trim()
-        if (q.isEmpty()) manager.allSongs.toImmutableList()
-        else manager.allSongs.filter { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) }.toImmutableList()
+        val snapshot = manager.allSongs.toList()
+        if (q.isNotEmpty()) delay(80L)
+        value = withContext(Dispatchers.Default) {
+            if (q.isEmpty()) snapshot.toImmutableList()
+            else snapshot.filter {
+                it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
+            }.toImmutableList()
+        }
     }
 
-    val folders: ImmutableList<String> = remember(manager.allSongs.size) {
-        manager.allSongs
-            .map { it.folderName }
-            .distinct()
-            .sortedBy { it.lowercase(Locale.getDefault()) }
-            .toImmutableList()
+    val folderData by produceState(
+        initialValue = Pair(persistentListOf<String>(), emptyMap<String, Int>()),
+        manager.libraryVersion
+    ) {
+        val snapshot = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            val counts = HashMap<String, Int>()
+            for (s in snapshot) {
+                counts[s.folderName] = (counts[s.folderName] ?: 0) + 1
+            }
+            val names = counts.keys.sortedBy { it.lowercase(Locale.getDefault()) }.toImmutableList()
+            names to counts
+        }
     }
+    val folders = folderData.first
+    val folderCounts = folderData.second
 
     val dialogSurface = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
@@ -5160,7 +5262,7 @@ fun PlaylistAddSearchDialog(
                                 key = { it },
                                 contentType = { "dialog_folder_row" }
                             ) { folder ->
-                                val count = remember(folder, manager.allSongs.size) { manager.allSongs.count { it.folderName == folder } }
+                                val count = folderCounts[folder] ?: 0
                                 val folderColor = manager.getFolderColor(folder)
                                 Row(
                                     modifier = Modifier
@@ -5186,7 +5288,7 @@ fun PlaylistAddSearchDialog(
                                     Button(
                                         onClick = {
                                             val folderSongIds = manager.allSongs.filter { it.folderName == folder }.map { it.id }
-                                            folderSongIds.forEach { manager.addSongToPlaylist(it, playlist) }
+                                            manager.addSongsToPlaylist(folderSongIds, playlist)
                                         },
                                         shape = RoundedCornerShape(8.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = accent)
@@ -5198,7 +5300,7 @@ fun PlaylistAddSearchDialog(
                         }
                     }
                     2 -> {
-                        val otherPlaylists: ImmutableList<Playlist> = remember(manager.customPlaylists.size) {
+                        val otherPlaylists: ImmutableList<Playlist> = remember(manager.customPlaylists.size, playlist.id) {
                             manager.customPlaylists
                                 .filter { it.id != playlist.id }
                                 .sortedBy { it.name.lowercase(Locale.getDefault()) }
@@ -5226,7 +5328,7 @@ fun PlaylistAddSearchDialog(
                                         Text(pl.name, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                     Button(
-                                        onClick = { pl.songIds.forEach { manager.addSongToPlaylist(it, playlist) } },
+                                        onClick = { manager.addSongsToPlaylist(pl.songIds, playlist) },
                                         shape = RoundedCornerShape(8.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = accent)
                                     ) {
@@ -5653,8 +5755,11 @@ fun RecentlyPlayedCard(song: Song, manager: MusicManager, onClick: () -> Unit) {
     val glassBorderBrush = manager.getGlassBorderBrush()
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null) albumArtBitmap = manager.loadAlbumArtAsync(song)
+        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+            albumArtBitmap = manager.loadAlbumArtAsync(song)
+        }
     }
+    val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
 
     Box(
         modifier = Modifier
@@ -5665,9 +5770,9 @@ fun RecentlyPlayedCard(song: Song, manager: MusicManager, onClick: () -> Unit) {
             .border(1.2.dp, glassBorderBrush, RoundedCornerShape(20.dp))
             .clickable { onClick() }
     ) {
-        if (albumArtBitmap != null) {
+        if (safeBmp != null) {
             Image(
-                bitmap = albumArtBitmap!!.asImageBitmap(),
+                bitmap = safeBmp.asImageBitmap(),
                 contentDescription = song.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -5715,7 +5820,7 @@ fun LiveMechanicalGearIcon(isDark: Boolean, modifier: Modifier = Modifier) {
         Spacer(
             modifier = Modifier
                 .size(34.dp)
-                .rotate(rotation)
+                .graphicsLayer { rotationZ = rotation }
                 .drawWithCache {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val outerRadius = size.width / 2f
@@ -5769,6 +5874,10 @@ fun LiveMechanicalGearIcon(isDark: Boolean, modifier: Modifier = Modifier) {
 fun TopBar(manager: MusicManager, onProfileClick: () -> Unit, onSettingsClick: () -> Unit) {
     val textColor = manager.getCurrentTextColor()
     val avatarPath = manager.profileImagePath
+    val existingAvatarFile by produceState<File?>(initialValue = null, key1 = avatarPath) {
+        value = if (avatarPath.isNullOrBlank()) null
+        else withContext(Dispatchers.IO) { File(avatarPath).takeIf { it.exists() } }
+    }
 
     Row(
         modifier = Modifier
@@ -5790,9 +5899,9 @@ fun TopBar(manager: MusicManager, onProfileClick: () -> Unit, onSettingsClick: (
                 },
             contentAlignment = Alignment.Center
         ) {
-            if (!avatarPath.isNullOrBlank() && File(avatarPath).exists()) {
+            if (existingAvatarFile != null) {
                 AsyncImage(
-                    model = File(avatarPath),
+                    model = existingAvatarFile,
                     contentDescription = "Avatar",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -5842,8 +5951,11 @@ fun UniversalSongRow(
     val glassBorderBrush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush()
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null) albumArtBitmap = manager.loadAlbumArtAsync(song)
+        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+            albumArtBitmap = manager.loadAlbumArtAsync(song)
+        }
     }
+    val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
 
     Row(
         modifier = Modifier
@@ -5865,9 +5977,9 @@ fun UniversalSongRow(
                 .background(Color(0xFF1E293B)),
             contentAlignment = Alignment.Center
         ) {
-            if (albumArtBitmap != null) {
+            if (safeBmp != null) {
                 Image(
-                    bitmap = albumArtBitmap!!.asImageBitmap(),
+                    bitmap = safeBmp.asImageBitmap(),
                     contentDescription = "Art",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop

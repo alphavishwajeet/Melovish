@@ -1,9 +1,12 @@
 package com.melovish.player
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.util.LruCache
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -43,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +56,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -66,17 +71,44 @@ import kotlin.math.sqrt
 object WaveformCacheEngine {
     const val BAR_COUNT = 96
     private const val CACHE_DIR_NAME = "waveforms_v4"
+    private const val MAX_RAM_ENTRIES = 256
 
-    private val memoryCache = ConcurrentHashMap<Long, FloatArray>()
+    private val memoryCache = LruCache<Long, FloatArray>(MAX_RAM_ENTRIES)
     private val inFlightExtractions = ConcurrentHashMap<Long, Deferred<FloatArray>>()
-    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ioExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable !is CancellationException && BuildConfig.DEBUG) {
+            throwable.printStackTrace()
+        }
+    }
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + ioExceptionHandler)
     private var prefetchJob: Job? = null
+
+    init {
+        MelovishApp.registerTrimMemoryListener { level ->
+            trimMemory(level)
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        try {
+            when {
+                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                    level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                    memoryCache.evictAll()
+                }
+                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                    memoryCache.trimToSize(MAX_RAM_ENTRIES / 4)
+                }
+            }
+        } catch (_: Exception) {}
+    }
 
     private fun hasValidDynamicRange(bars: FloatArray): Boolean {
         if (bars.size != BAR_COUNT) return false
         var minV = 1f
         var maxV = 0f
         for (v in bars) {
+            if (!v.isFinite()) return false
             if (v < minV) minV = v
             if (v > maxV) maxV = v
         }
@@ -84,22 +116,28 @@ object WaveformCacheEngine {
     }
 
     /**
-     * Instant (<0.2 ms) lookup: checks RAM first, then reads the 96-byte cache file.
-     * Guarantees 0 ms delay and zero flicker for all previously decoded or pre-fetched tracks.
+     * Pure O(1) RAM-only lookup safe for Compose frame 1 (zero disk I/O on Main thread).
+     */
+    fun getCachedFromRam(songId: Long): FloatArray? {
+        val cached = memoryCache.get(songId)
+        return if (cached != null && hasValidDynamicRange(cached)) cached else null
+    }
+
+    /**
+     * Checks RAM first, then reads the 96-byte cache file from disk.
+     * Call from Dispatchers.IO (e.g., inside getOrExtractWaveform / prefetchQueue).
      */
     fun getCachedInstant(context: Context, songId: Long): FloatArray? {
-        memoryCache[songId]?.let {
-            if (hasValidDynamicRange(it)) return it
-        }
+        getCachedFromRam(songId)?.let { return it }
         return try {
-            val cacheFile = File(File(context.filesDir, CACHE_DIR_NAME), "$songId.wf")
+            val cacheFile = File(File(context.applicationContext.filesDir, CACHE_DIR_NAME), "$songId.wf")
             if (cacheFile.exists() && cacheFile.length().toInt() == BAR_COUNT) {
                 val bytes = cacheFile.readBytes()
                 val amplitudes = FloatArray(BAR_COUNT) { i ->
                     ((bytes[i].toInt() and 0xFF) / 100f).coerceIn(0.12f, 1.0f)
                 }
                 if (hasValidDynamicRange(amplitudes)) {
-                    memoryCache[songId] = amplitudes
+                    memoryCache.put(songId, amplitudes)
                     amplitudes
                 } else {
                     null
@@ -120,14 +158,11 @@ object WaveformCacheEngine {
         if (queue.isEmpty() || currentIndex !in queue.indices) return
         val appContext = context.applicationContext
         val targets = buildList {
-            // Current song first if not yet cached
             add(queue[currentIndex])
-            // Next 3 tracks in order
             for (offset in 1..3) {
                 val idx = currentIndex + offset
                 if (idx in queue.indices) add(queue[idx])
             }
-            // Previous 2 tracks
             for (offset in 1..2) {
                 val idx = currentIndex - offset
                 if (idx in queue.indices) add(queue[idx])
@@ -136,7 +171,6 @@ object WaveformCacheEngine {
 
         prefetchJob?.cancel()
         prefetchJob = engineScope.launch {
-            // Give the active track's UI & playback 300ms priority first
             delay(300L)
             for (song in targets) {
                 if (!isActive) break
@@ -153,16 +187,23 @@ object WaveformCacheEngine {
 
     suspend fun getOrExtractWaveform(context: Context, song: Song): FloatArray {
         val appContext = context.applicationContext
-        getCachedInstant(appContext, song.id)?.let { return it }
+        getCachedFromRam(song.id)?.let { return it }
+
+        val fromDisk = withContext(Dispatchers.IO) {
+            getCachedInstant(appContext, song.id)
+        }
+        if (fromDisk != null) return fromDisk
 
         val deferred = inFlightExtractions.computeIfAbsent(song.id) {
             engineScope.async {
                 try {
-                    val realBars = extractFastSeek(appContext, song)?.takeIf { hasValidDynamicRange(it) }
-                        ?: extractLinearSequential(appContext, song)?.takeIf { hasValidDynamicRange(it) }
+                    val realBars = extractFastSeek(appContext, song) { isActive }
+                        ?.takeIf { hasValidDynamicRange(it) }
+                        ?: extractLinearSequential(appContext, song) { isActive }
+                            ?.takeIf { hasValidDynamicRange(it) }
 
                     if (realBars != null) {
-                        memoryCache[song.id] = realBars
+                        memoryCache.put(song.id, realBars)
                         try {
                             val dir = File(appContext.filesDir, CACHE_DIR_NAME).apply { if (!exists()) mkdirs() }
                             val cacheFile = File(dir, "${song.id}.wf")
@@ -216,10 +257,24 @@ object WaveformCacheEngine {
         }
     }
 
+    private fun isFloatPcmFormat(format: MediaFormat?): Boolean {
+        if (format == null) return false
+        return try {
+            format.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                format.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /**
      * Pass 1: Fast 96-point burst seek sampling (~150-250 ms on well-indexed files).
      */
-    private fun extractFastSeek(context: Context, song: Song): FloatArray? {
+    private fun extractFastSeek(
+        context: Context,
+        song: Song,
+        isActiveCheck: () -> Boolean
+    ): FloatArray? {
         val opened = openAudioExtractor(context, song) ?: return null
         val extractor = opened.first
         val format = opened.third
@@ -238,12 +293,14 @@ object WaveformCacheEngine {
             codec.configure(format, null, null, 0)
             codec.start()
 
+            var isFloatPcm = isFloatPcmFormat(format)
             val rawPeaks = FloatArray(BAR_COUNT)
             val bufferInfo = MediaCodec.BufferInfo()
             val stepUs = durationUs / BAR_COUNT
             var validBuckets = 0
 
             for (bucket in 0 until BAR_COUNT) {
+                if (!isActiveCheck()) return null
                 val targetUs = (bucket * stepUs).coerceIn(0L, (durationUs - 10_000L).coerceAtLeast(0L))
                 extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 codec.flush()
@@ -253,7 +310,7 @@ object WaveformCacheEngine {
                 var attempts = 0
                 var inputDone = false
 
-                while (sampleCount < 384 && attempts < 18) {
+                while (sampleCount < 384 && attempts < 18 && isActiveCheck()) {
                     if (!inputDone) {
                         val inIdx = codec.dequeueInputBuffer(10_000L)
                         if (inIdx >= 0) {
@@ -273,21 +330,39 @@ object WaveformCacheEngine {
 
                     val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
                     when {
-                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> continue
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            isFloatPcm = isFloatPcmFormat(codec.outputFormat)
+                            continue
+                        }
                         outIdx >= 0 -> {
                             attempts++
                             val outBuf = codec.getOutputBuffer(outIdx)
-                            if (outBuf != null && bufferInfo.size >= 2) {
+                            if (outBuf != null && bufferInfo.size >= 4) {
                                 outBuf.position(bufferInfo.offset)
                                 outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                val shortBuf = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                                val limit = shortBuf.remaining().coerceAtMost(1024)
-                                var idx = 0
-                                while (idx < limit) {
-                                    val s = shortBuf.get(idx) / 32768.0
-                                    sumSq += s * s
-                                    sampleCount++
-                                    idx += 4
+                                val slice = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
+                                if (isFloatPcm) {
+                                    val floatBuf = slice.asFloatBuffer()
+                                    val limit = floatBuf.remaining().coerceAtMost(1024)
+                                    var idx = 0
+                                    while (idx < limit) {
+                                        val s = floatBuf.get(idx).toDouble()
+                                        if (s.isFinite()) {
+                                            sumSq += s * s
+                                            sampleCount++
+                                        }
+                                        idx += 4
+                                    }
+                                } else {
+                                    val shortBuf = slice.asShortBuffer()
+                                    val limit = shortBuf.remaining().coerceAtMost(1024)
+                                    var idx = 0
+                                    while (idx < limit) {
+                                        val s = shortBuf.get(idx) / 32768.0
+                                        sumSq += s * s
+                                        sampleCount++
+                                        idx += 4
+                                    }
                                 }
                             }
                             codec.releaseOutputBuffer(outIdx, false)
@@ -306,7 +381,6 @@ object WaveformCacheEngine {
                 }
             }
 
-            // Require at least half the buckets to have real signal; otherwise fall through to linear decode
             if (validBuckets < BAR_COUNT / 2) return null
             return normalizePeaks(rawPeaks)
         } catch (e: Exception) {
@@ -323,7 +397,11 @@ object WaveformCacheEngine {
      * Pass 2: Full linear sequential decode (zero seekTo calls).
      * Handles VBR/CBR MP3s with broken or missing seek tables that fail fast-seek.
      */
-    private fun extractLinearSequential(context: Context, song: Song): FloatArray? {
+    private fun extractLinearSequential(
+        context: Context,
+        song: Song,
+        isActiveCheck: () -> Boolean
+    ): FloatArray? {
         val opened = openAudioExtractor(context, song) ?: return null
         val extractor = opened.first
         val format = opened.third
@@ -341,6 +419,7 @@ object WaveformCacheEngine {
             codec.configure(format, null, null, 0)
             codec.start()
 
+            var isFloatPcm = isFloatPcmFormat(format)
             val bucketSumSq = DoubleArray(BAR_COUNT)
             val bucketCounts = IntArray(BAR_COUNT)
             val bufferInfo = MediaCodec.BufferInfo()
@@ -348,7 +427,7 @@ object WaveformCacheEngine {
             var outputDone = false
             var emptyReads = 0
 
-            while (!outputDone && emptyReads < 40) {
+            while (!outputDone && emptyReads < 40 && isActiveCheck()) {
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(10_000L)
                     if (inIdx >= 0) {
@@ -368,27 +447,45 @@ object WaveformCacheEngine {
 
                 val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
                 when {
-                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> continue
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        isFloatPcm = isFloatPcmFormat(codec.outputFormat)
+                        continue
+                    }
                     outIdx >= 0 -> {
                         emptyReads = 0
                         val outBuf = codec.getOutputBuffer(outIdx)
-                        if (outBuf != null && bufferInfo.size >= 2) {
+                        if (outBuf != null && bufferInfo.size >= 4) {
                             val pts = bufferInfo.presentationTimeUs.coerceAtLeast(0L)
                             val bucket = ((pts * BAR_COUNT) / durationUs).toInt().coerceIn(0, BAR_COUNT - 1)
 
                             outBuf.position(bufferInfo.offset)
                             outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                            val shortBuf = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                            val limit = shortBuf.remaining()
-                            var idx = 0
+                            val slice = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
                             var localSum = 0.0
                             var localCount = 0
-                            // Sub-sample every 12th sample for ultra-fast full-track RMS
-                            while (idx < limit) {
-                                val s = shortBuf.get(idx) / 32768.0
-                                localSum += s * s
-                                localCount++
-                                idx += 12
+
+                            if (isFloatPcm) {
+                                val floatBuf = slice.asFloatBuffer()
+                                val limit = floatBuf.remaining()
+                                var idx = 0
+                                while (idx < limit) {
+                                    val s = floatBuf.get(idx).toDouble()
+                                    if (s.isFinite()) {
+                                        localSum += s * s
+                                        localCount++
+                                    }
+                                    idx += 12
+                                }
+                            } else {
+                                val shortBuf = slice.asShortBuffer()
+                                val limit = shortBuf.remaining()
+                                var idx = 0
+                                while (idx < limit) {
+                                    val s = shortBuf.get(idx) / 32768.0
+                                    localSum += s * s
+                                    localCount++
+                                    idx += 12
+                                }
                             }
                             bucketSumSq[bucket] += localSum
                             bucketCounts[bucket] += localCount
@@ -401,6 +498,8 @@ object WaveformCacheEngine {
                     else -> emptyReads++
                 }
             }
+
+            if (!isActiveCheck()) return null
 
             val rawPeaks = FloatArray(BAR_COUNT)
             var populated = 0
@@ -475,9 +574,9 @@ fun MelovishPlayerScrubber(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     val currentOnSeek by rememberUpdatedState(onSeek)
 
-    // Synchronous RAM + 96-byte disk read on frame 1 -> zero flicker & 0ms delay when cached/prefetched
-    val initialCached = remember(song.id) { WaveformCacheEngine.getCachedInstant(context, song.id) }
-    var waveformBars by remember(song.id) { mutableStateOf(initialCached) }
+    // Pure RAM-only check on frame 1 (zero disk I/O on Main thread); disk + decode runs on Dispatchers.IO
+    val initialRamCached = remember(song.id) { WaveformCacheEngine.getCachedFromRam(song.id) }
+    var waveformBars by remember(song.id) { mutableStateOf(initialRamCached) }
 
     LaunchedEffect(song.id, isWaveformEnabled) {
         if (isWaveformEnabled && waveformBars == null) {
@@ -485,11 +584,10 @@ fun MelovishPlayerScrubber(
         }
     }
 
-    // Smoothly rise from clean flat baseline -> real bars only on first-ever uncached decode
     val barRevealProgress by animateFloatAsState(
         targetValue = if (waveformBars != null) 1f else 0f,
         animationSpec = tween(
-            durationMillis = if (initialCached != null) 0 else 220,
+            durationMillis = if (initialRamCached != null) 0 else 220,
             easing = FastOutSlowInEasing
         ),
         label = "waveformReveal"
@@ -697,7 +795,6 @@ fun MelovishPlayerScrubber(
                 val pillRadius = minOf(pw, ph) / 2f
                 val corner = CornerRadius(pillRadius, pillRadius)
 
-                // Soft ambient shadow underneath glass pill
                 drawRoundRect(
                     color = Color.Black.copy(alpha = if (isDragging) 0.32f else 0.20f),
                     topLeft = Offset(pxLeft, pyTop + 1.8.dp.toPx()),
@@ -705,7 +802,6 @@ fun MelovishPlayerScrubber(
                     cornerRadius = corner
                 )
 
-                // Translucent liquid-glass body (refracts waveform/track underneath)
                 val glassFill = Brush.verticalGradient(
                     colors = if (isDark) {
                         listOf(
@@ -730,7 +826,6 @@ fun MelovishPlayerScrubber(
                     cornerRadius = corner
                 )
 
-                // Inner specular highlight streak (vertical for waveform, horizontal for classic line)
                 if (isWaveformEnabled) {
                     drawLine(
                         color = Color.White.copy(alpha = 0.72f),
@@ -749,7 +844,6 @@ fun MelovishPlayerScrubber(
                     )
                 }
 
-                // Crisp 3D glass rim border
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(

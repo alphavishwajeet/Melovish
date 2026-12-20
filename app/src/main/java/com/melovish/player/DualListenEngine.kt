@@ -1,6 +1,11 @@
 package com.melovish.player
 
 import android.content.Context
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -27,7 +32,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 
 /**
@@ -127,8 +134,8 @@ class StereoPanAudioProcessor(
         } else if (encoding == C.ENCODING_PCM_FLOAT) {
             if (inputChannels == 2) {
                 while (position + 8 <= limit) {
-                    val rawL = inputBuffer.getFloat(position)
-                    val rawR = inputBuffer.getFloat(position + 4)
+                    val rawL = inputBuffer.getFloat(position).let { if (it.isFinite()) it else 0f }
+                    val rawR = inputBuffer.getFloat(position + 4).let { if (it.isFinite()) it else 0f }
                     val srcL: Float
                     val srcR: Float
                     if (mono) {
@@ -145,7 +152,7 @@ class StereoPanAudioProcessor(
                 }
             } else {
                 while (position + 4 <= limit) {
-                    val m = inputBuffer.getFloat(position)
+                    val m = inputBuffer.getFloat(position).let { if (it.isFinite()) it else 0f }
                     out.putFloat((m * lGain).coerceIn(-1f, 1f))
                     out.putFloat((m * rGain).coerceIn(-1f, 1f))
                     position += 4
@@ -165,8 +172,15 @@ enum class EarbudChannel {
 @UnstableApi
 class DualDeckController(
     context: Context,
-    initialChannel: EarbudChannel
+    initialChannel: EarbudChannel,
+    private val engineScope: CoroutineScope? = null,
+    private val onPlaybackStateChanged: ((Boolean) -> Unit)? = null
 ) {
+    companion object {
+        private const val MAX_CONSECUTIVE_ERRORS = 5
+        private const val LARGE_QUEUE_ASYNC_THRESHOLD = 150
+    }
+
     private val stereoPanProcessor = StereoPanAudioProcessor(
         initialMixToMono = true,
         initialLeftGain = if (initialChannel == EarbudChannel.LEFT) 1f else 0f,
@@ -187,6 +201,9 @@ class DualDeckController(
 
     val queue = mutableStateListOf<Song>()
     private var originalQueue: List<Song> = emptyList()
+    private var duckMultiplier: Float = 1.0f
+    private var consecutiveErrors: Int = 0
+    private var loadQueueJob: Job? = null
 
     private val renderersFactory = object : DefaultRenderersFactory(context) {
         override fun buildAudioSink(
@@ -222,11 +239,18 @@ class DualDeckController(
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing) {
+                    consecutiveErrors = 0
+                }
+                onPlaybackStateChanged?.invoke(playing)
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY && player.duration > 0L) {
-                    duration = player.duration
+                if (state == Player.STATE_READY) {
+                    consecutiveErrors = 0
+                    if (player.duration > 0L) {
+                        duration = player.duration
+                    }
                 }
             }
 
@@ -241,11 +265,20 @@ class DualDeckController(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                error.printStackTrace()
-                if (player.hasNextMediaItem()) {
+                if (BuildConfig.DEBUG) error.printStackTrace()
+                consecutiveErrors++
+                if (consecutiveErrors <= MAX_CONSECUTIVE_ERRORS &&
+                    queue.size > 1 &&
+                    player.hasNextMediaItem()
+                ) {
                     player.seekToNextMediaItem()
                     player.prepare()
                     player.play()
+                } else {
+                    consecutiveErrors = 0
+                    try { player.pause() } catch (_: Exception) {}
+                    isPlaying = false
+                    onPlaybackStateChanged?.invoke(false)
                 }
             }
         })
@@ -263,6 +296,11 @@ class DualDeckController(
         } else {
             stereoPanProcessor.setChannelRouting(mono = true, left = 0f, right = 1f)
         }
+    }
+
+    internal fun setDuckingMultiplier(multiplier: Float) {
+        duckMultiplier = multiplier.coerceIn(0.1f, 1.0f)
+        player.volume = (volume * duckMultiplier).coerceIn(0f, 1f)
     }
 
     private fun buildMediaItem(song: Song): MediaItem {
@@ -286,6 +324,8 @@ class DualDeckController(
         shuffle: Boolean = false
     ) {
         if (songs.isEmpty()) return
+        loadQueueJob?.cancel()
+        consecutiveErrors = 0
         originalQueue = songs.toList()
         isShuffleOn = shuffle
         sourceLabel = label
@@ -304,15 +344,29 @@ class DualDeckController(
         currentSong = effectiveQueue[startIdx]
         currentPosition = 0L
         duration = effectiveQueue[startIdx].duration.coerceAtLeast(1L)
-
-        val mediaItems = effectiveQueue.map { buildMediaItem(it) }
-        player.setMediaItems(mediaItems, startIdx, 0L)
-        player.repeatMode = if (isRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
-        player.volume = volume
-        applyPan(channel)
-        player.prepare()
-        player.play()
         isPlaying = true
+        onPlaybackStateChanged?.invoke(true)
+
+        val applyToPlayer: (List<MediaItem>) -> Unit = { mediaItems ->
+            player.setMediaItems(mediaItems, startIdx, 0L)
+            player.repeatMode = if (isRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
+            player.volume = (volume * duckMultiplier).coerceIn(0f, 1f)
+            applyPan(channel)
+            player.prepare()
+            player.play()
+        }
+
+        val scope = engineScope
+        if (scope != null && effectiveQueue.size > LARGE_QUEUE_ASYNC_THRESHOLD) {
+            loadQueueJob = scope.launch(Dispatchers.Default) {
+                val mediaItems = effectiveQueue.map { buildMediaItem(it) }
+                withContext(Dispatchers.Main.immediate) {
+                    applyToPlayer(mediaItems)
+                }
+            }
+        } else {
+            applyToPlayer(effectiveQueue.map { buildMediaItem(it) })
+        }
     }
 
     fun togglePlayPause() {
@@ -320,21 +374,26 @@ class DualDeckController(
         if (player.isPlaying) {
             player.pause()
             isPlaying = false
+            onPlaybackStateChanged?.invoke(false)
         } else {
+            onPlaybackStateChanged?.invoke(true)
             player.play()
             isPlaying = true
         }
     }
 
     fun pause() {
+        loadQueueJob?.cancel()
         if (player.isPlaying) {
             player.pause()
         }
         isPlaying = false
+        onPlaybackStateChanged?.invoke(false)
     }
 
     fun play() {
         if (currentSong != null && !player.isPlaying) {
+            onPlaybackStateChanged?.invoke(true)
             player.play()
             isPlaying = true
         }
@@ -380,7 +439,7 @@ class DualDeckController(
     fun updateVolume(newVol: Float) {
         val clamped = newVol.coerceIn(0f, 1f)
         volume = clamped
-        player.volume = clamped
+        player.volume = (clamped * duckMultiplier).coerceIn(0f, 1f)
     }
 
     fun toggleRepeatOne() {
@@ -433,6 +492,8 @@ class DualDeckController(
     }
 
     fun release() {
+        loadQueueJob?.cancel()
+        loadQueueJob = null
         try {
             player.stop()
             player.release()
@@ -444,9 +505,10 @@ class DualDeckController(
 @UnstableApi
 object DualListenEngine {
     private val exceptionHandler = CoroutineExceptionHandler { _, t ->
-        if (t !is CancellationException) t.printStackTrace()
+        if (t !is CancellationException && BuildConfig.DEBUG) t.printStackTrace()
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     var topDeck by mutableStateOf<DualDeckController?>(null)
         private set
@@ -458,33 +520,174 @@ object DualListenEngine {
     var isTopDeckFlipped by mutableStateOf(false)
 
     private var tickerJob: Job? = null
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus: Boolean = false
+    private var shouldResumeTopAfterFocusLoss: Boolean = false
+    private var shouldResumeBottomAfterFocusLoss: Boolean = false
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        mainHandler.post {
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    val t = topDeck
+                    val b = bottomDeck
+                    shouldResumeTopAfterFocusLoss = t?.isPlaying == true || t?.player?.isPlaying == true
+                    shouldResumeBottomAfterFocusLoss = b?.isPlaying == true || b?.player?.isPlaying == true
+                    t?.pause()
+                    b?.pause()
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    topDeck?.setDuckingMultiplier(0.25f)
+                    bottomDeck?.setDuckingMultiplier(0.25f)
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    topDeck?.setDuckingMultiplier(1.0f)
+                    bottomDeck?.setDuckingMultiplier(1.0f)
+                    if (shouldResumeTopAfterFocusLoss) {
+                        shouldResumeTopAfterFocusLoss = false
+                        topDeck?.play()
+                    }
+                    if (shouldResumeBottomAfterFocusLoss) {
+                        shouldResumeBottomAfterFocusLoss = false
+                        bottomDeck?.play()
+                    }
+                }
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    shouldResumeTopAfterFocusLoss = false
+                    shouldResumeBottomAfterFocusLoss = false
+                    hasAudioFocus = false
+                    topDeck?.setDuckingMultiplier(1.0f)
+                    bottomDeck?.setDuckingMultiplier(1.0f)
+                    topDeck?.pause()
+                    bottomDeck?.pause()
+                    stopTicker()
+                }
+            }
+        }
+    }
+
+    private fun initAudioFocus(appContext: Context) {
+        if (audioManager != null) return
+        audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAcceptsDelayedFocusGain(true)
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
+                .build()
+        }
+    }
+
+    private fun requestDualAudioFocus() {
+        // Pause primary Melovish player cleanly if active so main player & Friend Mode never overlap
+        try {
+            val mainManager = MusicManager.activeInstance
+            if (mainManager != null && (mainManager.isPlaying || mainManager.player.isPlaying)) {
+                mainManager.togglePlayPause()
+            }
+        } catch (_: Exception) {}
+
+        if (hasAudioFocus) return
+        val am = audioManager ?: return
+        try {
+            val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                am.requestAudioFocus(audioFocusRequest!!)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    focusChangeListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+            hasAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        } catch (_: Exception) {}
+    }
+
+    private fun abandonDualAudioFocus() {
+        if (!hasAudioFocus) return
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                am.abandonAudioFocusRequest(audioFocusRequest!!)
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(focusChangeListener)
+            }
+        } catch (_: Exception) {}
+        hasAudioFocus = false
+    }
+
+    private fun handleDeckStateChanged(startedPlaying: Boolean) {
+        if (startedPlaying) {
+            shouldResumeTopAfterFocusLoss = false
+            shouldResumeBottomAfterFocusLoss = false
+            requestDualAudioFocus()
+            startTicker()
+        } else {
+            val anyPlaying = (topDeck?.isPlaying == true) ||
+                (bottomDeck?.isPlaying == true) ||
+                (topDeck?.player?.isPlaying == true) ||
+                (bottomDeck?.player?.isPlaying == true)
+            if (!anyPlaying) {
+                stopTicker()
+                if (!shouldResumeTopAfterFocusLoss && !shouldResumeBottomAfterFocusLoss) {
+                    abandonDualAudioFocus()
+                }
+            }
+        }
+    }
 
     fun ensureInitialized(context: Context) {
         val appContext = context.applicationContext
+        initAudioFocus(appContext)
         if (topDeck == null) {
             topDeck = DualDeckController(
-                appContext,
-                if (isChannelsSwapped) EarbudChannel.RIGHT else EarbudChannel.LEFT
+                context = appContext,
+                initialChannel = if (isChannelsSwapped) EarbudChannel.RIGHT else EarbudChannel.LEFT,
+                engineScope = scope,
+                onPlaybackStateChanged = ::handleDeckStateChanged
             )
         }
         if (bottomDeck == null) {
             bottomDeck = DualDeckController(
-                appContext,
-                if (isChannelsSwapped) EarbudChannel.LEFT else EarbudChannel.RIGHT
+                context = appContext,
+                initialChannel = if (isChannelsSwapped) EarbudChannel.LEFT else EarbudChannel.RIGHT,
+                engineScope = scope,
+                onPlaybackStateChanged = ::handleDeckStateChanged
             )
         }
-        startTicker()
+        val anyPlaying = (topDeck?.isPlaying == true) || (bottomDeck?.isPlaying == true)
+        if (anyPlaying) startTicker()
     }
 
     private fun startTicker() {
         if (tickerJob?.isActive == true) return
         tickerJob = scope.launch {
-            while (true) {
-                topDeck?.syncPosition()
-                bottomDeck?.syncPosition()
+            while (isActive) {
+                val t = topDeck
+                val b = bottomDeck
+                val anyPlaying = (t?.isPlaying == true) || (b?.isPlaying == true) ||
+                    (t?.player?.isPlaying == true) || (b?.player?.isPlaying == true)
+                if (!anyPlaying) break
+                t?.syncPosition()
+                b?.syncPosition()
                 delay(200L)
             }
+            tickerJob = null
         }
+    }
+
+    private fun stopTicker() {
+        tickerJob?.cancel()
+        tickerJob = null
     }
 
     fun swapChannels() {
@@ -498,6 +701,8 @@ object DualListenEngine {
         val b = bottomDeck
         val anyPlaying = (t?.isPlaying == true) || (b?.isPlaying == true)
         if (anyPlaying) {
+            shouldResumeTopAfterFocusLoss = false
+            shouldResumeBottomAfterFocusLoss = false
             t?.pause()
             b?.pause()
         } else {
@@ -507,13 +712,19 @@ object DualListenEngine {
     }
 
     fun pauseAll() {
+        shouldResumeTopAfterFocusLoss = false
+        shouldResumeBottomAfterFocusLoss = false
         topDeck?.pause()
         bottomDeck?.pause()
+        stopTicker()
+        abandonDualAudioFocus()
     }
 
     fun releaseAll() {
-        tickerJob?.cancel()
-        tickerJob = null
+        shouldResumeTopAfterFocusLoss = false
+        shouldResumeBottomAfterFocusLoss = false
+        stopTicker()
+        abandonDualAudioFocus()
         topDeck?.release()
         bottomDeck?.release()
         topDeck = null
