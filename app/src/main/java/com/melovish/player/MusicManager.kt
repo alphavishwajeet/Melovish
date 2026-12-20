@@ -4673,7 +4673,7 @@ class MusicManager(val context: Context) {
                             isFolderPinned = obj.optBoolean("isFolder", false),
                             folderName = obj.optString("folderName", null).takeIf { !it.isNullOrBlank() },
                             icon = obj.optString("icon", "📁"),
-                            iconColorHex = obj.optLong("iconColorHex", 0xFFF59E0B))
+                            iconColorHex = obj.optLong("iconColorHex", 0xFFF59E0B)
                         )
                     )
                 }
