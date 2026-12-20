@@ -847,7 +847,6 @@ class LofiAudioProcessor : BaseAudioProcessor() {
         x = x xor (x shl 5)
         rngState = x
         val norm = (x and 0xFFFF) / 32768f - 1f
-        // Subtle warm dust hiss + rare micro-pop
         val pop = if ((x and 0x7FFF) < 6) norm * 0.032f else 0f
         return norm * 0.0028f + pop
     }
@@ -1121,8 +1120,8 @@ class LiveReverbAudioProcessor : BaseAudioProcessor() {
 class StereoFieldAudioProcessor : BaseAudioProcessor() {
 
     @Volatile var stereoFieldEnabled: Boolean = false
-    @Volatile var stereoWidth: Float = 1.0f // 0.0 (Mono) .. 1.0 (Normal) .. 1.6 (Wide)
-    @Volatile var balance: Float = 0.0f // -1.0 (Left) .. 0.0 (Center) .. 1.0 (Right)
+    @Volatile var stereoWidth: Float = 1.0f
+    @Volatile var balance: Float = 0.0f
     @Volatile var smartLoudnessEnabled: Boolean = false
 
     private var channelCount: Int = 2
@@ -2280,7 +2279,89 @@ fun AudioEffectsSettingsSection(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 1. 3D Spatial Audio
+        // 1. Live Reverb (Above 3D Spatial Audio)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Text("🏛️", fontSize = 20.sp)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text("Live Reverb", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Real-time room, hall & dream ambience.", color = Color(0xFF64748B), fontSize = 12.sp)
+                }
+            }
+            Switch(
+                checked = AudioEffectsManager.isReverbEnabled.value,
+                onCheckedChange = {
+                    manager.triggerHapticFeedback(false)
+                    AudioEffectsManager.setReverbEnabled(it)
+                },
+                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
+            )
+        }
+
+        AnimatedVisibility(
+            visible = AudioEffectsManager.isReverbEnabled.value,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(reverbPresets, key = { it.name }) { preset ->
+                        val isSel = AudioEffectsManager.reverbPreset.value == preset
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSel) accent.copy(alpha = 0.18f) else Color.Transparent)
+                                .border(1.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    AudioEffectsManager.setReverbPreset(preset)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = preset.label,
+                                color = if (isSel) accent else textColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Column {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Wet Mix", color = Color(0xFF64748B), fontSize = 12.sp)
+                        Text(
+                            "${(AudioEffectsManager.reverbWetMix.floatValue * 100f).roundToInt()}%",
+                            color = accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    MelovishPillSlider(
+                        value = AudioEffectsManager.reverbWetMix.floatValue,
+                        valueRange = 0.05f..0.75f,
+                        onValueChange = { AudioEffectsManager.setReverbWetMix(it) },
+                        accent = accent,
+                        isDark = isDark,
+                        dotCount = 8
+                    )
+                }
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(dividerColor))
+
+        // 2. 3D Spatial Audio
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2394,7 +2475,7 @@ fun AudioEffectsSettingsSection(
 
         Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(dividerColor))
 
-        // 2. Lo-Fi Slowed & Warm
+        // 3. Lo-Fi Slowed & Warm
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2541,88 +2622,6 @@ fun AudioEffectsSettingsSection(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                }
-            }
-        }
-
-        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(dividerColor))
-
-        // 3. Live Reverb (Ambience)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text("🏛️", fontSize = 20.sp)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text("Live Reverb", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Real-time room, hall & dream ambience.", color = Color(0xFF64748B), fontSize = 12.sp)
-                }
-            }
-            Switch(
-                checked = AudioEffectsManager.isReverbEnabled.value,
-                onCheckedChange = {
-                    manager.triggerHapticFeedback(false)
-                    AudioEffectsManager.setReverbEnabled(it)
-                },
-                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
-            )
-        }
-
-        AnimatedVisibility(
-            visible = AudioEffectsManager.isReverbEnabled.value,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(reverbPresets, key = { it.name }) { preset ->
-                        val isSel = AudioEffectsManager.reverbPreset.value == preset
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSel) accent.copy(alpha = 0.18f) else Color.Transparent)
-                                .border(1.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(10.dp))
-                                .clickable {
-                                    manager.triggerHapticFeedback(false)
-                                    AudioEffectsManager.setReverbPreset(preset)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = preset.label,
-                                color = if (isSel) accent else textColor,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Wet Mix", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Text(
-                            "${(AudioEffectsManager.reverbWetMix.floatValue * 100f).roundToInt()}%",
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MelovishPillSlider(
-                        value = AudioEffectsManager.reverbWetMix.floatValue,
-                        valueRange = 0.05f..0.75f,
-                        onValueChange = { AudioEffectsManager.setReverbWetMix(it) },
-                        accent = accent,
-                        isDark = isDark,
-                        dotCount = 8
-                    )
                 }
             }
         }

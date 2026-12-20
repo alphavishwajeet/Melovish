@@ -479,10 +479,10 @@ class MusicManager(val context: Context) {
     var isPagerTransitionEnabled by mutableStateOf(prefs.getBoolean("pager_transition_enabled", true))
     var rememberedCustomTransition by mutableStateOf(
         try {
-            val saved = prefs.getString("pager_transition_custom_saved", PagerTransitionEffect.CASCADE.name)
-            PagerTransitionEffect.valueOf(saved ?: PagerTransitionEffect.CASCADE.name)
+            val saved = prefs.getString("pager_transition_custom_saved", PagerTransitionEffect.SLIDE.name)
+            PagerTransitionEffect.valueOf(saved ?: PagerTransitionEffect.SLIDE.name)
         } catch (_: Exception) {
-            PagerTransitionEffect.CASCADE
+            PagerTransitionEffect.SLIDE
         }
     )
     var isVolumeBoostEnabled by mutableStateOf(prefs.getBoolean("vol_boost_enabled", false))
@@ -913,12 +913,12 @@ class MusicManager(val context: Context) {
     var pagerTransitionEffect by mutableStateOf(
         try {
             PagerTransitionEffect.valueOf(
-                prefs.getString("pager_transition_effect", PagerTransitionEffect.CASCADE.name)
-                    ?: PagerTransitionEffect.CASCADE.name
+                prefs.getString("pager_transition_effect", PagerTransitionEffect.SLIDE.name)
+                    ?: PagerTransitionEffect.SLIDE.name
             )
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            PagerTransitionEffect.CASCADE
+            PagerTransitionEffect.SLIDE
         }
     )
 

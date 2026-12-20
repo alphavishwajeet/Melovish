@@ -129,7 +129,6 @@ fun ProfileScreen(
     var isBackupBusy by remember { mutableStateOf(false) }
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
 
-    // Persistent scroll states for expanded sub-views
     val mostPlayedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val lessPlayedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val historySubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
@@ -244,6 +243,7 @@ fun ProfileScreen(
         }
     }
 
+    // Strictly ranked by live play counts from allSongs (never by track count)
     val topArtists: ImmutableList<TopArtistSummary> by produceState<ImmutableList<TopArtistSummary>>(
         initialValue = persistentListOf(),
         manager.libraryVersion,
@@ -253,17 +253,21 @@ fun ProfileScreen(
         val artistsSnap = manager.parsedArtistsList.toList()
         val songsSnap = manager.allSongs.toList()
         value = withContext(Dispatchers.Default) {
+            val liveSongsById = songsSnap.associateBy { it.id }
             if (artistsSnap.isNotEmpty()) {
                 artistsSnap
                     .filter { !it.name.equals("Unknown Artist", ignoreCase = true) && !it.name.equals("Others", ignoreCase = true) }
                     .map { a ->
+                        val liveSongs = a.songs.map { liveSongsById[it.id] ?: it }
+                            .sortedByDescending { it.playCount }
                         TopArtistSummary(
                             name = a.name,
-                            totalPlays = a.songs.sumOf { it.playCount },
-                            songs = a.songs
+                            totalPlays = liveSongs.sumOf { it.playCount },
+                            songs = liveSongs.toImmutableList()
                         )
                     }
-                    .sortedWith(compareByDescending<TopArtistSummary> { it.totalPlays }.thenByDescending { it.songs.size })
+                    .filter { it.totalPlays > 0 }
+                    .sortedByDescending { it.totalPlays }
                     .take(5)
                     .toImmutableList()
             } else {
@@ -271,19 +275,22 @@ fun ProfileScreen(
                     .groupBy { it.artist.ifBlank { "Unknown Artist" } }
                     .filterKeys { !it.equals("Unknown Artist", ignoreCase = true) }
                     .map { (name, list) ->
+                        val sorted = list.sortedByDescending { it.playCount }
                         TopArtistSummary(
                             name = name,
-                            totalPlays = list.sumOf { it.playCount },
-                            songs = list.toImmutableList()
+                            totalPlays = sorted.sumOf { it.playCount },
+                            songs = sorted.toImmutableList()
                         )
                     }
-                    .sortedWith(compareByDescending<TopArtistSummary> { it.totalPlays }.thenByDescending { it.songs.size })
+                    .filter { it.totalPlays > 0 }
+                    .sortedByDescending { it.totalPlays }
                     .take(5)
                     .toImmutableList()
             }
         }
     }
 
+    // Strictly ranked by most played (totalPlays > 0)
     val topFolders: ImmutableList<TopFolderSummary> by produceState<ImmutableList<TopFolderSummary>>(
         initialValue = persistentListOf(),
         manager.libraryVersion,
@@ -294,13 +301,15 @@ fun ProfileScreen(
             songsSnap
                 .groupBy { it.folderName.ifBlank { "Music" } }
                 .map { (name, list) ->
+                    val sorted = list.sortedByDescending { it.playCount }
                     TopFolderSummary(
                         name = name,
-                        totalPlays = list.sumOf { it.playCount },
-                        songs = list.sortedBy { it.title.lowercase(Locale.getDefault()) }.toImmutableList()
+                        totalPlays = sorted.sumOf { it.playCount },
+                        songs = sorted.toImmutableList()
                     )
                 }
-                .sortedWith(compareByDescending<TopFolderSummary> { it.totalPlays }.thenByDescending { it.songs.size })
+                .filter { it.totalPlays > 0 }
+                .sortedByDescending { it.totalPlays }
                 .take(5)
                 .toImmutableList()
         }
@@ -310,7 +319,6 @@ fun ProfileScreen(
         manager.historySongs.toImmutableList()
     }
 
-    val resumeTargetSong = manager.currentSong ?: historyList.firstOrNull()
     val isAnyProfileDialogOpen = showBigPicturePreview
 
     val animatedProfileBlur by animateDpAsState(
@@ -341,7 +349,7 @@ fun ProfileScreen(
             isLessPlayedView -> "Least Played"
             isRecentlyAddedView -> "Recently Added"
             isCustomGroupView -> viewingCustomTitle ?: "Tracks"
-            else -> "History"
+            else -> "Recently Played"
         }
 
         val activeSubListState = when {
@@ -683,7 +691,7 @@ fun ProfileScreen(
                 }
             }
 
-            // 3. Top Artists & Top Folders Strip
+            // 3. Top Artists & Top Folders (Strictly by Most Played)
             if (topArtists.isNotEmpty() || topFolders.isNotEmpty()) {
                 item(key = "profile_top_artists_folders", contentType = "top_groups_card") {
                     Column(
@@ -751,8 +759,7 @@ fun ProfileScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    text = if (folder.totalPlays > 0) "${folder.totalPlays} plays • ${folder.songs.size} tracks"
-                                                    else "${folder.songs.size} tracks",
+                                                    text = "${folder.totalPlays} ${if (folder.totalPlays == 1) "play" else "plays"}",
                                                     color = Color(0xFF64748B),
                                                     fontSize = 10.5.sp
                                                 )
@@ -766,7 +773,71 @@ fun ProfileScreen(
                 }
             }
 
-            // 4. Recently Played + One-Tap Resume Strip
+            // 4. Recently Added Strip (Above Recently Played)
+            if (recentlyAdded.isNotEmpty()) {
+                item(key = "profile_recently_added", contentType = "analytics_card") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Recently Added", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                Text("Newest tracks discovered on your device.", color = Color(0xFF64748B), fontSize = 12.sp)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                SectionPlayPauseButton(
+                                    sectionName = "Recently Added",
+                                    songs = recentlyAdded,
+                                    manager = manager,
+                                    accent = accent
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(cardBg)
+                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            viewingAllType = "recently_added"
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(recentlyAdded.take(12), key = { it.id }) { song ->
+                                ProfileCompactSongCard(
+                                    song = song,
+                                    manager = manager,
+                                    accent = accent,
+                                    textColor = textColor,
+                                    cardBg = cardBg,
+                                    borderBrush = glassBorderBrush,
+                                    onClick = {
+                                        manager.triggerHapticFeedback(false)
+                                        manager.playSong(song, recentlyAdded, "Recently Added")
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Recently Played Strip (Below Recently Added)
             item(key = "profile_history", contentType = "analytics_card") {
                 Column(
                     modifier = Modifier
@@ -787,25 +858,12 @@ fun ProfileScreen(
                             Text("Jump back into your recent sessions.", color = Color(0xFF64748B), fontSize = 12.sp)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (resumeTargetSong != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(accent)
-                                        .clickable {
-                                            manager.triggerHapticFeedback(true)
-                                            if (manager.currentSong?.id == resumeTargetSong.id) {
-                                                if (!manager.isPlaying) manager.togglePlayPause()
-                                            } else {
-                                                val list = if (historyList.isNotEmpty()) historyList else listOf(resumeTargetSong)
-                                                manager.playSong(resumeTargetSong, list, "Recently Played")
-                                            }
-                                        }
-                                        .padding(horizontal = 11.dp, vertical = 6.dp)
-                                ) {
-                                    Text("▶ Resume", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                                }
-                            }
+                            SectionPlayPauseButton(
+                                sectionName = "Recently Played",
+                                songs = historyList,
+                                manager = manager,
+                                accent = accent
+                            )
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
@@ -838,63 +896,7 @@ fun ProfileScreen(
                                     borderBrush = glassBorderBrush,
                                     onClick = {
                                         manager.triggerHapticFeedback(false)
-                                        manager.playSong(song, historyList, "History")
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 5. Recently Added Strip
-            if (recentlyAdded.isNotEmpty()) {
-                item(key = "profile_recently_added", contentType = "analytics_card") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("Recently Added", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                Text("Newest tracks discovered on your device.", color = Color(0xFF64748B), fontSize = 12.sp)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        viewingAllType = "recently_added"
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(recentlyAdded.take(12), key = { it.id }) { song ->
-                                ProfileCompactSongCard(
-                                    song = song,
-                                    manager = manager,
-                                    accent = accent,
-                                    textColor = textColor,
-                                    cardBg = cardBg,
-                                    borderBrush = glassBorderBrush,
-                                    onClick = {
-                                        manager.triggerHapticFeedback(false)
-                                        manager.playSong(song, recentlyAdded, "Recently Added")
+                                        manager.playSong(song, historyList, "Recently Played")
                                     }
                                 )
                             }
@@ -918,22 +920,30 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Most Played", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text("Your all-time favorite songs.", color = Color(0xFF64748B), fontSize = 12.sp)
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    manager.triggerHapticFeedback(false)
-                                    viewingAllType = "most_played"
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text("View all ›", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            SectionPlayPauseButton(
+                                sectionName = "Most Played",
+                                songs = mostPlayed,
+                                manager = manager,
+                                accent = accent
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        viewingAllType = "most_played"
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
@@ -988,22 +998,30 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Least Played", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text("Rarely or haven’t listened songs.", color = Color(0xFF64748B), fontSize = 12.sp)
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    manager.triggerHapticFeedback(false)
-                                    viewingAllType = "less_played"
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text("View all ›", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            SectionPlayPauseButton(
+                                sectionName = "Least Played",
+                                songs = lessPlayed,
+                                manager = manager,
+                                accent = accent
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        viewingAllType = "less_played"
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
@@ -1158,6 +1176,43 @@ fun ProfileScreen(
     }
 }
 
+@UnstableApi
+@Composable
+private fun SectionPlayPauseButton(
+    sectionName: String,
+    songs: ImmutableList<Song>,
+    manager: MusicManager,
+    accent: Color
+) {
+    if (songs.isEmpty()) return
+    val isThisSectionActive = manager.currentSectionName == sectionName &&
+        manager.currentSong != null &&
+        songs.any { it.id == manager.currentSong?.id }
+    val isThisSectionPlaying = isThisSectionActive && manager.isPlaying
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(accent)
+            .clickable {
+                manager.triggerHapticFeedback(false)
+                if (isThisSectionActive) {
+                    manager.togglePlayPause()
+                } else {
+                    manager.playSong(songs.first(), songs, sectionName)
+                }
+            }
+            .padding(horizontal = 11.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = if (isThisSectionPlaying) "⏸ Pause" else "▶ Play",
+            color = Color.White,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+    }
+}
+
 @Composable
 private fun ProfileStatTile(
     label: String,
@@ -1268,7 +1323,7 @@ private fun ProfileTopArtistPill(
             textAlign = TextAlign.Center
         )
         Text(
-            text = if (artist.totalPlays > 0) "${artist.totalPlays} plays" else "${artist.songs.size} tracks",
+            text = "${artist.totalPlays} ${if (artist.totalPlays == 1) "play" else "plays"}",
             color = Color(0xFF64748B),
             fontSize = 10.sp,
             maxLines = 1

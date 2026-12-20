@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -219,6 +220,7 @@ fun SettingsScreen(
     onOpenAccentPicker: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
@@ -226,28 +228,25 @@ fun SettingsScreen(
     val accent = manager.accentColor
 
     var activeSubScreen by remember { mutableStateOf<String?>(null) }
+    var isBackupBusy by remember { mutableStateOf(false) }
+    var backupStatusMessage by remember { mutableStateOf<String?>(null) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        if (uri != null) {
-            manager.managerScope.launch(Dispatchers.IO) {
-                val success = try {
-                    val json = manager.exportBackupJson()
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
-                    }
-                    true
-                } catch (e: Exception) {
-                    if (BuildConfig.DEBUG) e.printStackTrace()
-                    false
-                }
-                withContext(Dispatchers.Main.immediate) {
-                    Toast.makeText(
-                        context,
-                        if (success) "Backup exported successfully!" else "Failed to export backup.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+        if (uri != null && !isBackupBusy) {
+            isBackupBusy = true
+            backupStatusMessage = "Exporting full Melovish backup..."
+            coroutineScope.launch {
+                val res = MelovishBackupManager.exportFullBackup(context, manager, uri)
+                isBackupBusy = false
+                res.onSuccess { summary ->
+                    val msg = "Exported ${summary.playlistsCount} playlists, ${summary.playCountEntries} play stats & ${summary.prefsFilesCount} settings modules."
+                    backupStatusMessage = "✓ $msg"
+                    Toast.makeText(context, "Backup exported successfully!", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    backupStatusMessage = "⚠ Export failed: ${err.message ?: "Unknown error"}"
+                    Toast.makeText(context, "Failed to export backup.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -256,21 +255,19 @@ fun SettingsScreen(
     val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            manager.managerScope.launch(Dispatchers.IO) {
-                val jsonText = try {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                } catch (e: Exception) {
-                    if (BuildConfig.DEBUG) e.printStackTrace()
-                    null
-                }
-                withContext(Dispatchers.Main.immediate) {
-                    val ok = if (!jsonText.isNullOrBlank()) manager.importBackupJson(jsonText) else false
-                    Toast.makeText(
-                        context,
-                        if (ok) "Backup restored successfully!" else "Invalid or unreadable backup file.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+        if (uri != null && !isBackupBusy) {
+            isBackupBusy = true
+            backupStatusMessage = "Restoring Melovish backup..."
+            coroutineScope.launch {
+                val res = MelovishBackupManager.importFullBackup(context, manager, uri)
+                isBackupBusy = false
+                res.onSuccess { summary ->
+                    val msg = "Restored ${summary.playlistsCount} playlists, DSP effects, stats & ${summary.prefsFilesCount} settings modules. Restart app to apply all theme prefs."
+                    backupStatusMessage = "✓ $msg"
+                    Toast.makeText(context, "Backup restored successfully!", Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    backupStatusMessage = "⚠ Restore failed: ${err.message ?: "Invalid file"}"
+                    Toast.makeText(context, "Invalid or unreadable backup file.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -599,7 +596,214 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Player Settings Section (Individually recycled rows for locked 120Hz scrolling)
+            // 3. Frosted Glass Styling Section (Below Appearance, Above Player Settings)
+            item(key = "frosted_glass_section", contentType = "frosted_glass_card") {
+                SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
+                    SettingSwitchRow(
+                        icon = "✨",
+                        title = "Frosted Glass Effect",
+                        subtitle = "Enable glassmorphism with depth blur",
+                        checked = manager.isFrostedGlassEnabled,
+                        textColor = textColor,
+                        accentColor = accent
+                    ) {
+                        manager.triggerHapticFeedback(true)
+                        manager.toggleFrostedGlass(it)
+                    }
+
+                    AnimatedVisibility(
+                        visible = manager.isFrostedGlassEnabled,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Glass Visibility", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                val label = when {
+                                    manager.frostedGlassOpacity <= 0.25f -> "Clear"
+                                    manager.frostedGlassOpacity <= 0.70f -> "Frosted"
+                                    else -> "Opaque"
+                                }
+                                Text(
+                                    "$label (${(manager.frostedGlassOpacity * 100).toInt()}%)",
+                                    color = accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp)
+                                    .pointerInput(Unit) {
+                                        val touchSlop = viewConfiguration.touchSlop
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            val trackPadding = 8.dp.toPx()
+                                            val usableW = (size.width - (trackPadding * 2)).coerceAtLeast(1f)
+
+                                            fun processPosition(rawX: Float) {
+                                                val rawFraction = ((rawX - trackPadding) / usableW).coerceIn(0f, 1f)
+                                                val snappedStep = (rawFraction * 20f).roundToInt() / 20f
+                                                val diff = abs(rawFraction - snappedStep)
+                                                val finalFrac = if (diff < 0.022f) snappedStep else rawFraction
+
+                                                val oldPercent = (manager.frostedGlassOpacity * 100).toInt()
+                                                val newPercent = (finalFrac * 100).toInt()
+                                                if (newPercent != oldPercent && newPercent % 5 == 0) {
+                                                    manager.triggerHapticFeedback(newPercent % 25 == 0)
+                                                }
+                                                manager.updateFrostedGlassOpacity(finalFrac)
+                                            }
+
+                                            var totalDx = 0f
+                                            var totalDy = 0f
+                                            var isDraggingHorizontal = false
+                                            var cancelledByVerticalScroll = false
+
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                                                if (!change.pressed) {
+                                                    if (!isDraggingHorizontal && !cancelledByVerticalScroll && !change.isConsumed) {
+                                                        processPosition(change.position.x)
+                                                    }
+                                                    break
+                                                }
+
+                                                if (!isDraggingHorizontal) {
+                                                    val delta = change.position - change.previousPosition
+                                                    totalDx += delta.x
+                                                    totalDy += delta.y
+
+                                                    if (change.isConsumed || (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx))) {
+                                                        cancelledByVerticalScroll = true
+                                                        break
+                                                    }
+                                                    if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
+                                                        isDraggingHorizontal = true
+                                                        change.consume()
+                                                        processPosition(change.position.x)
+                                                    }
+                                                } else {
+                                                    change.consume()
+                                                    processPosition(change.position.x)
+                                                }
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val centerY = size.height / 2f
+                                    val trackPadding = 8.dp.toPx()
+                                    val trackWidth = size.width - (trackPadding * 2)
+                                    val trackHeight = 10.dp.toPx()
+                                    val trackRadius = trackHeight / 2f
+
+                                    val currentFraction = manager.frostedGlassOpacity.coerceIn(0f, 1f)
+                                    val thumbCenterX = trackPadding + (currentFraction * trackWidth)
+
+                                    val thumbIndicatorWidth = 3.5.dp.toPx()
+                                    val thumbHeight = 15.dp.toPx()
+                                    val clearanceGap = 4.dp.toPx()
+
+                                    // 1. ACTIVE SEGMENT
+                                    val activeEndX = (thumbCenterX - (thumbIndicatorWidth / 2f) - clearanceGap).coerceAtLeast(trackPadding)
+                                    val activeFillWidth = activeEndX - trackPadding
+                                    if (activeFillWidth > 0f) {
+                                        drawRoundRect(
+                                            color = accent,
+                                            topLeft = Offset(trackPadding, centerY - (trackHeight / 2f)),
+                                            size = Size(activeFillWidth, trackHeight),
+                                            cornerRadius = CornerRadius(trackRadius, trackRadius)
+                                        )
+                                    }
+
+                                    // 2. INACTIVE SEGMENT
+                                    val inactiveStartX = (thumbCenterX + (thumbIndicatorWidth / 2f) + clearanceGap).coerceAtMost(trackPadding + trackWidth)
+                                    val inactiveWidth = (trackPadding + trackWidth) - inactiveStartX
+                                    if (inactiveWidth > 0f) {
+                                        val inactiveColor = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+                                        drawRoundRect(
+                                            color = inactiveColor,
+                                            topLeft = Offset(inactiveStartX, centerY - (trackHeight / 2f)),
+                                            size = Size(inactiveWidth, trackHeight),
+                                            cornerRadius = CornerRadius(trackRadius, trackRadius)
+                                        )
+
+                                        // 3. MAGNETIC ACCENT DOTS
+                                        for (i in 0..20) {
+                                            val dotFraction = i / 20f
+                                            val dotX = trackPadding + (dotFraction * trackWidth)
+
+                                            if (dotX >= inactiveStartX + 2.dp.toPx()) {
+                                                val isProminent = (i % 5 == 0)
+                                                val dotRadius = if (isProminent) 2.4.dp.toPx() else 1.4.dp.toPx()
+                                                val dotColor = if (isProminent) accent else accent.copy(alpha = 0.55f)
+
+                                                drawCircle(
+                                                    color = dotColor,
+                                                    radius = dotRadius,
+                                                    center = Offset(dotX, centerY)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // 4. COMPACT VERTICAL INDICATOR THUMB LINE
+                                    drawRoundRect(
+                                        color = accent,
+                                        topLeft = Offset(thumbCenterX - (thumbIndicatorWidth / 2f), centerY - (thumbHeight / 2f)),
+                                        size = Size(thumbIndicatorWidth, thumbHeight),
+                                        cornerRadius = CornerRadius(thumbIndicatorWidth / 2f, thumbIndicatorWidth / 2f)
+                                    )
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp)
+                            ) {
+                                Text(
+                                    text = "Clear",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.align(Alignment.CenterStart)
+                                )
+
+                                Text(
+                                    text = "Frosted",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.align(Alignment.Center)
+                                )
+
+                                Text(
+                                    text = "Opaque",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.align(Alignment.CenterEnd)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Player Settings Section (Individually recycled rows for locked 120Hz scrolling)
             item(key = "player_hdr_always_play", contentType = "section_top_switch") {
                 SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
                     Text("Player Settings", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -958,7 +1162,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Audio Section (Individually recycled rows — eliminates Friend Mode center-screen jitter)
+            // 5. Audio Section (Individually recycled rows — eliminates Friend Mode center-screen jitter)
             item(key = "audio_hdr_lossless", contentType = "section_top_switch") {
                 SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
                     Text("Audio", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -1248,7 +1452,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Custom Audio Effects Section
+            // 6. Custom Audio Effects Section
             item(key = "custom_audio_effects_section", contentType = "custom_dsp_card") {
                 Box(modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
                     AudioEffectsSettingsSection(
@@ -1258,234 +1462,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Frosted Glass Styling Section
-            item(key = "frosted_glass_section", contentType = "frosted_glass_card") {
-                SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "✨",
-                        title = "Frosted Glass Effect",
-                        subtitle = "Enable glassmorphism with depth blur",
-                        checked = manager.isFrostedGlassEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(true)
-                        manager.toggleFrostedGlass(it)
-                    }
-
-                    AnimatedVisibility(
-                        visible = manager.isFrostedGlassEnabled,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Glass Visibility", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                val label = when {
-                                    manager.frostedGlassOpacity <= 0.25f -> "Clear"
-                                    manager.frostedGlassOpacity <= 0.70f -> "Frosted"
-                                    else -> "Opaque"
-                                }
-                                Text(
-                                    "$label (${(manager.frostedGlassOpacity * 100).toInt()}%)",
-                                    color = accent,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(34.dp)
-                                    .pointerInput(Unit) {
-                                        val touchSlop = viewConfiguration.touchSlop
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            val trackPadding = 8.dp.toPx()
-                                            val usableW = (size.width - (trackPadding * 2)).coerceAtLeast(1f)
-
-                                            fun processPosition(rawX: Float) {
-                                                val rawFraction = ((rawX - trackPadding) / usableW).coerceIn(0f, 1f)
-                                                val snappedStep = (rawFraction * 20f).roundToInt() / 20f
-                                                val diff = abs(rawFraction - snappedStep)
-                                                val finalFrac = if (diff < 0.022f) snappedStep else rawFraction
-
-                                                val oldPercent = (manager.frostedGlassOpacity * 100).toInt()
-                                                val newPercent = (finalFrac * 100).toInt()
-                                                if (newPercent != oldPercent && newPercent % 5 == 0) {
-                                                    manager.triggerHapticFeedback(newPercent % 25 == 0)
-                                                }
-                                                manager.updateFrostedGlassOpacity(finalFrac)
-                                            }
-
-                                            var totalDx = 0f
-                                            var totalDy = 0f
-                                            var isDraggingHorizontal = false
-                                            var cancelledByVerticalScroll = false
-
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-
-                                                if (!change.pressed) {
-                                                    if (!isDraggingHorizontal && !cancelledByVerticalScroll && !change.isConsumed) {
-                                                        processPosition(change.position.x)
-                                                    }
-                                                    break
-                                                }
-
-                                                if (!isDraggingHorizontal) {
-                                                    val delta = change.position - change.previousPosition
-                                                    totalDx += delta.x
-                                                    totalDy += delta.y
-
-                                                    if (change.isConsumed || (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx))) {
-                                                        cancelledByVerticalScroll = true
-                                                        break
-                                                    }
-                                                    if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
-                                                        isDraggingHorizontal = true
-                                                        change.consume()
-                                                        processPosition(change.position.x)
-                                                    }
-                                                } else {
-                                                    change.consume()
-                                                    processPosition(change.position.x)
-                                                }
-                                            }
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val centerY = size.height / 2f
-                                    val trackPadding = 8.dp.toPx()
-                                    val trackWidth = size.width - (trackPadding * 2)
-                                    val trackHeight = 10.dp.toPx()
-                                    val trackRadius = trackHeight / 2f
-
-                                    val currentFraction = manager.frostedGlassOpacity.coerceIn(0f, 1f)
-                                    val thumbCenterX = trackPadding + (currentFraction * trackWidth)
-
-                                    val thumbIndicatorWidth = 3.5.dp.toPx()
-                                    val thumbHeight = 15.dp.toPx()
-                                    val clearanceGap = 4.dp.toPx()
-
-                                    // 1. ACTIVE SEGMENT
-                                    val activeEndX = (thumbCenterX - (thumbIndicatorWidth / 2f) - clearanceGap).coerceAtLeast(trackPadding)
-                                    val activeFillWidth = activeEndX - trackPadding
-                                    if (activeFillWidth > 0f) {
-                                        drawRoundRect(
-                                            color = accent,
-                                            topLeft = Offset(trackPadding, centerY - (trackHeight / 2f)),
-                                            size = Size(activeFillWidth, trackHeight),
-                                            cornerRadius = CornerRadius(trackRadius, trackRadius)
-                                        )
-                                    }
-
-                                    // 2. INACTIVE SEGMENT
-                                    val inactiveStartX = (thumbCenterX + (thumbIndicatorWidth / 2f) + clearanceGap).coerceAtMost(trackPadding + trackWidth)
-                                    val inactiveWidth = (trackPadding + trackWidth) - inactiveStartX
-                                    if (inactiveWidth > 0f) {
-                                        val inactiveColor = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
-                                        drawRoundRect(
-                                            color = inactiveColor,
-                                            topLeft = Offset(inactiveStartX, centerY - (trackHeight / 2f)),
-                                            size = Size(inactiveWidth, trackHeight),
-                                            cornerRadius = CornerRadius(trackRadius, trackRadius)
-                                        )
-
-                                        // 3. MAGNETIC ACCENT DOTS
-                                        for (i in 0..20) {
-                                            val dotFraction = i / 20f
-                                            val dotX = trackPadding + (dotFraction * trackWidth)
-
-                                            if (dotX >= inactiveStartX + 2.dp.toPx()) {
-                                                val isProminent = (i % 5 == 0)
-                                                val dotRadius = if (isProminent) 2.4.dp.toPx() else 1.4.dp.toPx()
-                                                val dotColor = if (isProminent) accent else accent.copy(alpha = 0.55f)
-
-                                                drawCircle(
-                                                    color = dotColor,
-                                                    radius = dotRadius,
-                                                    center = Offset(dotX, centerY)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    // 4. COMPACT VERTICAL INDICATOR THUMB LINE
-                                    drawRoundRect(
-                                        color = accent,
-                                        topLeft = Offset(thumbCenterX - (thumbIndicatorWidth / 2f), centerY - (thumbHeight / 2f)),
-                                        size = Size(thumbIndicatorWidth, thumbHeight),
-                                        cornerRadius = CornerRadius(thumbIndicatorWidth / 2f, thumbIndicatorWidth / 2f)
-                                    )
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp)
-                            ) {
-                                Text(
-                                    text = "Clear",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.align(Alignment.CenterStart)
-                                )
-
-                                Text(
-                                    text = "Frosted",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.align(Alignment.Center)
-                                )
-
-                                Text(
-                                    text = "Opaque",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.align(Alignment.CenterEnd)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 7. Haptics & Feedback Section
-            item(key = "haptics_section", contentType = "haptics_card") {
-                SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
-                    Text("Haptics & Feedback", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Configure tactile vibration responses for sliders and controls.", color = Color(0xFF64748B), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    SettingSwitchRow(
-                        icon = "📳",
-                        title = "Haptic Feedback",
-                        subtitle = "Vibrate when adjusting sliders, switches, and scrubbers",
-                        checked = manager.isHapticsEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.toggleHaptics(it)
-                    }
-                }
-            }
-
-            // 8. Content Manager Section (Individually recycled rows)
+            // 7. Content Manager Section (Individually recycled rows)
             item(key = "content_hdr_hide_folders", contentType = "section_top_action") {
                 SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
                     Text("Content Manager", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -1669,38 +1646,79 @@ fun SettingsScreen(
                 }
             }
 
-            // 9. Backup & Restore Section
+            // 8. Haptics & Feedback Section (Below Content Manager)
+            item(key = "haptics_section", contentType = "haptics_card") {
+                SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
+                    Text("Haptics & Feedback", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("Configure tactile vibration responses for sliders and controls.", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    SettingSwitchRow(
+                        icon = "📳",
+                        title = "Haptic Feedback",
+                        subtitle = "Vibrate when adjusting sliders, switches, and scrubbers",
+                        checked = manager.isHapticsEnabled,
+                        textColor = textColor,
+                        accentColor = accent
+                    ) {
+                        manager.toggleHaptics(it)
+                    }
+                }
+            }
+
+            // 9. Backup & Restore Section (Unified with Profile — Full MelovishBackupManager Engine)
             item(key = "backup_restore_section", contentType = "backup_card") {
                 SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
                     Text("Backup & Restore", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Save or restore playlists, artist merges & rules, blacklists, play counts, and theme settings.", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Text(
+                        text = "Saves playlists, play counts, stats & streak, artist rules, DSP & EQ curves, themes, folder colours & all preferences into one JSON file.",
+                        color = Color(0xFF64748B),
+                        fontSize = 12.sp
+                    )
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = {
-                                manager.triggerHapticFeedback(false)
-                                exportBackupLauncher.launch("melovish_backup.json")
+                                manager.triggerHapticFeedback(true)
+                                exportBackupLauncher.launch(MelovishBackupManager.defaultBackupFileName())
                             },
+                            enabled = !isBackupBusy,
                             modifier = Modifier.weight(1f).height(46.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("Export JSON", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (isBackupBusy) "Working..." else "Export JSON",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
 
                         Button(
                             onClick = {
-                                manager.triggerHapticFeedback(false)
+                                manager.triggerHapticFeedback(true)
                                 importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                             },
+                            enabled = !isBackupBusy,
                             modifier = Modifier.weight(1f).height(46.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                             border = BorderStroke(1.2.dp, glassBorderBrush),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("Import JSON", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text("Restore JSON", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
+                    }
+
+                    if (!backupStatusMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = backupStatusMessage!!,
+                            color = if (backupStatusMessage!!.startsWith("✓")) accent else Color(0xFFEF4444),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
