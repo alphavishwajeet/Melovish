@@ -1823,7 +1823,7 @@ fun HomeScreen(
 
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val sortedSongs: ImmutableList<Song> by produceState(
+    val sortedSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         manager.libraryVersion,
         manager.currentSortOrder
@@ -2391,7 +2391,7 @@ fun LibraryScreen(
     val accent = manager.accentColor
     var showFolderSortMenu by remember { mutableStateOf(false) }
 
-    val folderState by produceState(
+    val folderState by produceState<Pair<ImmutableList<String>, Map<String, List<Song>>>>(
         initialValue = Pair(persistentListOf<String>(), emptyMap<String, List<Song>>()),
         manager.libraryVersion,
         manager.currentFolderSortOrder
@@ -2752,7 +2752,7 @@ fun PlaylistDetailScreen(
     val isSelectionMode = selectedSongIds.isNotEmpty()
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val sortedSongs: ImmutableList<Song> by produceState(
+    val sortedSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         playlist.songIds,
         manager.libraryVersion,
@@ -3098,7 +3098,7 @@ fun FolderSongsScreen(
     val isSelectionMode = selectedSongIds.isNotEmpty()
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val sortedSongs: ImmutableList<Song> by produceState(
+    val sortedSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         folderName,
         manager.libraryVersion,
@@ -3785,7 +3785,7 @@ fun ManagePlaylistsDialog(
 fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
 
-    val folders: ImmutableList<String> by produceState(
+    val folders: ImmutableList<String> by produceState<ImmutableList<String>>(
         initialValue = persistentListOf(),
         manager.libraryVersion
     ) {
@@ -4930,7 +4930,7 @@ fun SearchScreen(
         }
     }
 
-    val filtered: ImmutableList<Song> by produceState(
+    val filtered: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         query,
         manager.libraryVersion
@@ -5133,7 +5133,7 @@ fun PlaylistAddSearchDialog(
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
 
-    val filteredSongs: ImmutableList<Song> by produceState(
+    val filteredSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         searchQuery,
         manager.libraryVersion
@@ -5149,7 +5149,7 @@ fun PlaylistAddSearchDialog(
         }
     }
 
-    val folderData by produceState(
+    val folderData by produceState<Pair<ImmutableList<String>, Map<String, Int>>>(
         initialValue = Pair(persistentListOf<String>(), emptyMap<String, Int>()),
         manager.libraryVersion
     ) {

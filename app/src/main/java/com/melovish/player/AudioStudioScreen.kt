@@ -2407,7 +2407,7 @@ private fun StudioSongPickerSheet(
     val accent = manager.accentColor
     var query by remember { mutableStateOf("") }
 
-    val filtered: ImmutableList<Song> by produceState(
+    val filtered: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         query,
         manager.libraryVersion

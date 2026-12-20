@@ -123,7 +123,7 @@ fun ProfileScreen(
     }
     val avatarModel: Any? = pickedImageUri ?: existingAvatarFile
 
-    val mostPlayed: ImmutableList<Song> by produceState(
+    val mostPlayed: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         manager.libraryVersion,
         manager.historyVersion
@@ -137,7 +137,7 @@ fun ProfileScreen(
         }
     }
 
-    val lessPlayed: ImmutableList<Song> by produceState(
+    val lessPlayed: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         manager.libraryVersion,
         manager.historyVersion

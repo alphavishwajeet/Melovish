@@ -314,7 +314,7 @@ fun BulkRenamerStudioScreen(
         listOf("{Title}", "{Artist}", "{Album}", "{Year}", "{Folder}", "{TrackNo}", "{Counter}")
     }
 
-    val folders: ImmutableList<String> by produceState(
+    val folders: ImmutableList<String> by produceState<ImmutableList<String>>(
         initialValue = persistentListOf("All Songs"),
         manager.libraryVersion
     ) {
@@ -342,7 +342,7 @@ fun BulkRenamerStudioScreen(
         inlineEditingSongId = null
     }
 
-    val scopeSongs: ImmutableList<Song> by produceState(
+    val scopeSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         selectedFolder,
         manager.libraryVersion
@@ -355,7 +355,7 @@ fun BulkRenamerStudioScreen(
         }
     }
 
-    val previewPlans: ImmutableList<BulkRenamePlan> by produceState(
+    val previewPlans: ImmutableList<BulkRenamePlan> by produceState<ImmutableList<BulkRenamePlan>>(
         initialValue = persistentListOf(),
         scopeSongs,
         renameMode,
@@ -387,7 +387,7 @@ fun BulkRenamerStudioScreen(
         }
     }
 
-    val changedPlans: ImmutableList<BulkRenamePlan> by produceState(
+    val changedPlans: ImmutableList<BulkRenamePlan> by produceState<ImmutableList<BulkRenamePlan>>(
         initialValue = persistentListOf(),
         previewPlans,
         renameMode,

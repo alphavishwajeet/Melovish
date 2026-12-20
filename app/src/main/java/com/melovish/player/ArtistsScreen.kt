@@ -1536,7 +1536,7 @@ fun ArtistsScreen(
     val artistsSnapshot = manager.parsedArtistsList.toList()
     val currentSort = manager.artistsSortOrder
 
-    val sortedArtists: ImmutableList<ArtistItem> by produceState(
+    val sortedArtists: ImmutableList<ArtistItem> by produceState<ImmutableList<ArtistItem>>(
         initialValue = persistentListOf(),
         artistsSnapshot,
         query,
@@ -2009,7 +2009,7 @@ fun ArtistDetailScreen(
         ?.songs ?: artistItem.songs
     val innerSortOrder = manager.artistInnerSortOrder
 
-    val sortedSongs: ImmutableList<Song> by produceState(
+    val sortedSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = currentSongs,
         currentSongs,
         innerSortOrder,
@@ -2355,7 +2355,7 @@ fun ArtistAddSongsDialog(
     }
 
     var addSongSearch by remember { mutableStateOf("") }
-    val candidates: ImmutableList<Song> by produceState(
+    val candidates: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         addSongSearch,
         currentSongIdSet,
@@ -2488,7 +2488,7 @@ fun CreateArtistDialog(
     var searchSongQuery by remember { mutableStateOf("") }
     val selectedSongMap = remember { mutableStateMapOf<Long, Song>() }
 
-    val filteredSongs: ImmutableList<Song> by produceState(
+    val filteredSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         searchSongQuery,
         manager.libraryVersion

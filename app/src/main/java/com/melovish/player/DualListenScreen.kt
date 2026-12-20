@@ -1766,7 +1766,7 @@ private fun DualDeckMusicPickerModal(
         }
     }
 
-    val pickerIndex by produceState(
+    val pickerIndex by produceState<Pair<ImmutableList<Pair<String, ImmutableList<Song>>>, Map<Long, Song>>>(
         initialValue = Pair(
             persistentListOf<Pair<String, ImmutableList<Song>>>(),
             emptyMap<Long, Song>()
@@ -1789,7 +1789,7 @@ private fun DualDeckMusicPickerModal(
     val folders = pickerIndex.first
     val songLookup = pickerIndex.second
 
-    val filteredAllSongs: ImmutableList<Song> by produceState(
+    val filteredAllSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
         searchQuery,
         manager.libraryVersion,
