@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,8 +38,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -499,6 +503,9 @@ fun SettingsScreen(
                                             when (manager.darkThemeSubStyle) {
                                                 DarkThemeSubStyle.AMOLED_BLACK -> "BLACK"
                                                 DarkThemeSubStyle.BLUISH -> "Slate"
+                                                DarkThemeSubStyle.EMERALD_GREEN -> "Emerald"
+                                                DarkThemeSubStyle.OLIVE_EMBER -> "Olive"
+                                                DarkThemeSubStyle.MIDNIGHT_WINE -> "Wine"
                                                 DarkThemeSubStyle.CUSTOM -> "Custom"
                                             },
                                             color = accent.copy(alpha = 0.85f),
@@ -510,6 +517,9 @@ fun SettingsScreen(
                                             when (manager.lightThemeSubStyle) {
                                                 LightThemeSubStyle.WHITE -> "White"
                                                 LightThemeSubStyle.CREAM -> "Cream"
+                                                LightThemeSubStyle.MINT_FROST -> "Mint"
+                                                LightThemeSubStyle.BUTTER_CREAM -> "Butter"
+                                                LightThemeSubStyle.LILAC_FROST -> "Lilac"
                                                 LightThemeSubStyle.CUSTOM -> "Custom"
                                             },
                                             color = accent.copy(alpha = 0.8f),
@@ -1745,8 +1755,11 @@ fun DarkThemeVariantDialog(
     }
     val darkOptions = remember {
         listOf(
-            Pair(DarkThemeSubStyle.BLUISH, Pair("Midnight Bluish Slate", "Deep slate blue background")),
-            Pair(DarkThemeSubStyle.AMOLED_BLACK, Pair("Pure Pitch Black", "True pure black background"))
+            Triple(DarkThemeSubStyle.AMOLED_BLACK, Pair("Pure Pitch Black", "True pure AMOLED black (Default)"), Color(0xFF000000)),
+            Triple(DarkThemeSubStyle.BLUISH, Pair("Midnight Bluish Slate", "Deep slate blue background"), Color(0xFF0A0F1D)),
+            Triple(DarkThemeSubStyle.EMERALD_GREEN, Pair("Dark Emerald Green", "Deep forest emerald dark tint"), Color(0xFF122B16)),
+            Triple(DarkThemeSubStyle.OLIVE_EMBER, Pair("Dark Olive Ember", "Deep warm dark olive tint"), Color(0xFF282712)),
+            Triple(DarkThemeSubStyle.MIDNIGHT_WINE, Pair("Midnight Wine Dark", "Deep burgundy wine atmosphere"), Color(0xFF2B1419))
         )
     }
 
@@ -1765,12 +1778,15 @@ fun DarkThemeVariantDialog(
                 .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text("Select Dark Mode Variant", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor)
                 Text("Choose your preferred dark background aesthetic.", color = Color(0xFF64748B), fontSize = 12.sp)
                 Spacer(modifier = Modifier.height(6.dp))
 
-                darkOptions.forEach { (style, textPair) ->
+                darkOptions.forEach { (style, textPair, swatchColor) ->
                     val isSel = currentStyle == style
                     Row(
                         modifier = Modifier
@@ -1787,9 +1803,19 @@ fun DarkThemeVariantDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
-                            Text(textPair.first, color = if (isSel) accent else textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Text(textPair.second, color = Color(0xFF64748B), fontSize = 11.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .border(1.4.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(textPair.first, color = if (isSel) accent else textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text(textPair.second, color = Color(0xFF64748B), fontSize = 11.sp)
+                            }
                         }
                         if (isSel) Text("✓", color = accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
@@ -1810,14 +1836,14 @@ fun DarkThemeVariantDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(26.dp)
                                 .clip(CircleShape)
                                 .background(rainbowBrush)
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text("Custom Dark Frosted Hue", color = if (currentStyle == DarkThemeSubStyle.CUSTOM) accent else textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             Text("Pick any custom atmosphere colour tint", color = Color(0xFF64748B), fontSize = 11.sp)
@@ -1860,8 +1886,11 @@ fun LightThemeVariantDialog(
     }
     val lightOptions = remember {
         listOf(
-            Pair(LightThemeSubStyle.WHITE, Pair("Pure Porcelain White", "Clean modern white background")),
-            Pair(LightThemeSubStyle.CREAM, Pair("Pale Warm Cream", "Gentle white cream background"))
+            Triple(LightThemeSubStyle.WHITE, Pair("Pure Porcelain White", "Clean modern white background (Default)"), Color(0xFFF8FAFC)),
+            Triple(LightThemeSubStyle.CREAM, Pair("Pale Warm Cream", "Gentle white cream background"), Color(0xFFFBF8F2)),
+            Triple(LightThemeSubStyle.MINT_FROST, Pair("Soft Mint Frost", "Cool pastel mint-aqua frost tint"), Color(0xFFC7F9E5)),
+            Triple(LightThemeSubStyle.BUTTER_CREAM, Pair("Warm Butter Cream", "Soft pastel butter-yellow warmth"), Color(0xFFF8F2C8)),
+            Triple(LightThemeSubStyle.LILAC_FROST, Pair("Dreamy Lilac Frost", "Soft pastel lavender-lilac haze"), Color(0xFFE7D4FA))
         )
     }
 
@@ -1880,12 +1909,15 @@ fun LightThemeVariantDialog(
                 .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text("Select Light Mode Variant", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor)
                 Text("Choose your preferred light background shade or tint.", color = Color(0xFF64748B), fontSize = 12.sp)
                 Spacer(modifier = Modifier.height(6.dp))
 
-                lightOptions.forEach { (style, textPair) ->
+                lightOptions.forEach { (style, textPair, swatchColor) ->
                     val isSel = currentStyle == style
                     Row(
                         modifier = Modifier
@@ -1902,9 +1934,19 @@ fun LightThemeVariantDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
-                            Text(textPair.first, color = if (isSel) accent else textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Text(textPair.second, color = Color(0xFF64748B), fontSize = 11.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .border(1.4.dp, Color(0xFF94A3B8).copy(alpha = 0.65f), CircleShape)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(textPair.first, color = if (isSel) accent else textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text(textPair.second, color = Color(0xFF64748B), fontSize = 11.sp)
+                            }
                         }
                         if (isSel) Text("✓", color = accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
@@ -1925,14 +1967,14 @@ fun LightThemeVariantDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(26.dp)
                                 .clip(CircleShape)
                                 .background(rainbowBrush)
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text("Custom Frosted Hue", color = if (currentStyle == LightThemeSubStyle.CUSTOM) accent else textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             Text("Pick any custom atmosphere colour tint", color = Color(0xFF64748B), fontSize = 11.sp)
@@ -2120,6 +2162,7 @@ fun ManageHiddenFoldersFullScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun ManageHiddenAudioFullScreen(
@@ -2133,6 +2176,12 @@ fun ManageHiddenAudioFullScreen(
     val accent = manager.accentColor
     val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     var query by remember { mutableStateOf("") }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            manager.flushPendingHideAudioSync()
+        }
+    }
 
     // Minimum Track Duration filter controls (zero main-thread SharedPreferences reads)
     val durationPresets = remember { listOf(5, 15, 30, 60) }
@@ -2156,32 +2205,30 @@ fun ManageHiddenAudioFullScreen(
         }
     }
 
-    val hiddenIdsSnapshot = HashSet(manager.hiddenAudioIds)
-    val filteredPair by produceState(
-        initialValue = Pair(emptyList<Song>(), emptyList<Song>()),
+    val searchedSongs by produceState(
+        initialValue = emptyList<Song>(),
         query,
-        manager.libraryVersion,
-        manager.rawStorageSongs.size,
-        hiddenIdsSnapshot
+        manager.rawStorageSongs.size
     ) {
         val rawSnapshot = manager.rawStorageSongs.toList()
         val trimmed = query.trim()
         if (trimmed.isNotEmpty()) delay(80L)
         value = withContext(Dispatchers.Default) {
-            val hidden = ArrayList<Song>()
-            val visible = ArrayList<Song>(rawSnapshot.size)
-            for (song in rawSnapshot) {
-                val matchesQuery = trimmed.isEmpty() ||
-                    song.title.contains(trimmed, ignoreCase = true) ||
-                    song.artist.contains(trimmed, ignoreCase = true)
-                if (!matchesQuery) continue
-                if (song.id in hiddenIdsSnapshot) hidden.add(song) else visible.add(song)
+            if (trimmed.isEmpty()) rawSnapshot
+            else rawSnapshot.filter {
+                it.title.contains(trimmed, ignoreCase = true) ||
+                    it.artist.contains(trimmed, ignoreCase = true)
             }
-            hidden to visible
         }
     }
-    val filteredHidden = filteredPair.first
-    val filteredVisible = filteredPair.second
+
+    val hiddenIdsSnapshot = manager.hiddenAudioIds.toHashSet()
+    val filteredHidden = remember(searchedSongs, hiddenIdsSnapshot) {
+        searchedSongs.filter { it.id in hiddenIdsSnapshot }
+    }
+    val filteredVisible = remember(searchedSongs, hiddenIdsSnapshot) {
+        searchedSongs.filter { it.id !in hiddenIdsSnapshot }
+    }
 
     val hiddenAudioListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
@@ -2194,6 +2241,7 @@ fun ManageHiddenAudioFullScreen(
                 isDark = isDark,
                 onClick = {
                     manager.triggerHapticFeedback(false)
+                    manager.flushPendingHideAudioSync()
                     onBack()
                 }
             )
@@ -2397,6 +2445,7 @@ fun ManageHiddenAudioFullScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
                             .clip(RoundedCornerShape(18.dp))
                             .background(if (isDark) Color(0x1AE53935) else Color.White)
                             .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(18.dp))
@@ -2435,6 +2484,7 @@ fun ManageHiddenAudioFullScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
                         .clip(RoundedCornerShape(18.dp))
                         .background(cardBg)
                         .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))

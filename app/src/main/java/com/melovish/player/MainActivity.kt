@@ -18,6 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -41,6 +42,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -3406,7 +3409,7 @@ fun FolderSongsScreen(
 }
 
 // =========================================================================
-// 📌 MANAGE PLAYLISTS DIALOG (120Hz Floating Drag, Right-Handle Lock & Symmetrical Auto-Edge Scroll)
+// 📌 MANAGE PLAYLISTS DIALOG (120Hz Drag + Swipe Right Pin to Top + Swipe Left Remove w/ Undo)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3421,6 +3424,7 @@ fun ManagePlaylistsDialog(
     val cardBg = manager.getCurrentSurfaceColor()
     val accent = manager.accentColor
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
     val itemHeightPx = with(density) { 68.dp.toPx() }
@@ -3428,6 +3432,8 @@ fun ManagePlaylistsDialog(
     val extraReachPx = with(density) { 180.dp.toPx() }
     val minScrollSpeedPxPerSec = with(density) { 150.dp.toPx() }
     val maxScrollSpeedPxPerSec = with(density) { 2100.dp.toPx() }
+    val swipeThresholdPx = with(density) { 82.dp.toPx() }
+    val maxSwipePx = with(density) { 126.dp.toPx() }
 
     val tempList = remember { mutableStateListOf<Playlist>() }
 
@@ -3440,6 +3446,23 @@ fun ManagePlaylistsDialog(
     var containerHeightPx by remember { mutableFloatStateOf(0f) }
     var fingerYInList by remember { mutableFloatStateOf(0f) }
     var grabOffsetY by remember { mutableFloatStateOf(itemHeightPx / 2f) }
+
+    var undoRemovedPlaylist by remember { mutableStateOf<Pair<Int, Playlist>?>(null) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(undoRemovedPlaylist) {
+        if (undoRemovedPlaylist != null) {
+            delay(4000L)
+            undoRemovedPlaylist = null
+        }
+    }
+
+    LaunchedEffect(statusBanner) {
+        if (statusBanner != null) {
+            delay(2200L)
+            statusBanner = null
+        }
+    }
 
     val dialogScrollInterceptor = remember {
         object : NestedScrollConnection {
@@ -3548,7 +3571,7 @@ fun ManagePlaylistsDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.78f)
+                .fillMaxHeight(0.80f)
                 .imePadding()
                 .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
@@ -3563,10 +3586,11 @@ fun ManagePlaylistsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("Manage Playlists", color = textColor, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                        Text("Hold and drag bars to reorder playlists", color = Color(0xFF64748B), fontSize = 12.sp)
+                        Text("Swipe → pin to top • Swipe ← remove • Hold ≡ to drag", color = Color(0xFF64748B), fontSize = 11.5.sp)
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
                             onDismiss()
@@ -3628,6 +3652,7 @@ fun ManagePlaylistsDialog(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 52.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         itemsIndexed(
@@ -3635,62 +3660,167 @@ fun ManagePlaylistsDialog(
                             key = { _, pl -> pl.id }
                         ) { _, pl ->
                             val isBeingDragged = draggingPlaylistId == pl.id
+                            val swipeOffsetX = remember(pl.id) { Animatable(0f) }
 
-                            Row(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.90f))
-                                    .graphicsLayer {
-                                        alpha = if (isBeingDragged) 0.20f else 1f
-                                    }
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(if (isBeingDragged) accent.copy(alpha = 0.12f) else cardBg)
-                                    .border(
-                                        width = if (isBeingDragged) 1.5.dp else 1.2.dp,
-                                        brush = if (isBeingDragged) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                                        shape = RoundedCornerShape(14.dp)
-                                    )
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    GlassmorphicFolderIcon(folderColor = Color(pl.iconColorHex), modifier = Modifier.size(34.dp))
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text(pl.name, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${pl.songIds.size} songs", color = Color(0xFF64748B), fontSize = 11.sp)
+                                if (abs(swipeOffsetX.value) > 4f) {
+                                    val isRight = swipeOffsetX.value > 0f
+                                    val armed = abs(swipeOffsetX.value) >= swipeThresholdPx
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .background(
+                                                if (isRight) accent.copy(alpha = if (armed) 0.90f else 0.45f)
+                                                else Color(0xFFEF4444).copy(alpha = if (armed) 0.90f else 0.48f)
+                                            )
+                                            .padding(horizontal = 18.dp),
+                                        contentAlignment = if (isRight) Alignment.CenterStart else Alignment.CenterEnd
+                                    ) {
+                                        Text(
+                                            text = if (isRight) "📌 Pin to Top" else "🗑 Remove",
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
                                     }
                                 }
 
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0x1AEF4444))
-                                            .clickable {
-                                                if (draggingPlaylistId == null) {
-                                                    manager.triggerHapticFeedback(true)
-                                                    manager.removePlaylist(pl)
-                                                    tempList.remove(pl)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            translationX = swipeOffsetX.value
+                                            alpha = if (isBeingDragged) 0.20f else 1f
+                                        }
+                                        .pointerInput(pl.id, draggingPlaylistId != null) {
+                                            if (draggingPlaylistId != null) return@pointerInput
+                                            val touchSlop = viewConfiguration.touchSlop
+                                            val handleGuardPx = 68.dp.toPx()
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                if (down.position.x > size.width - handleGuardPx) return@awaitEachGesture
+
+                                                var totalDx = 0f
+                                                var totalDy = 0f
+                                                var isSwipingH = false
+                                                var triggeredHaptic = false
+
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!change.pressed) {
+                                                        if (isSwipingH) {
+                                                            val finalX = swipeOffsetX.value
+                                                            if (finalX >= swipeThresholdPx) {
+                                                                val idx = tempList.indexOfFirst { it.id == pl.id }
+                                                                if (idx > 0) {
+                                                                    manager.triggerHapticFeedback(true)
+                                                                    val moved = tempList.removeAt(idx)
+                                                                    tempList.add(0, moved)
+                                                                    manager.reorderCustomPlaylists(tempList)
+                                                                    statusBanner = "📌 Pinned \"${pl.name}\" to top"
+                                                                    scope.launch { listState.animateScrollToItem(0) }
+                                                                } else {
+                                                                    statusBanner = "\"${pl.name}\" is already at top"
+                                                                }
+                                                                scope.launch { swipeOffsetX.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.8f)) }
+                                                            } else if (finalX <= -swipeThresholdPx) {
+                                                                val idx = tempList.indexOfFirst { it.id == pl.id }
+                                                                if (idx != -1) {
+                                                                    manager.triggerHapticFeedback(true)
+                                                                    val removed = tempList.removeAt(idx)
+                                                                    manager.removePlaylist(removed)
+                                                                    undoRemovedPlaylist = idx to removed
+                                                                }
+                                                                scope.launch { swipeOffsetX.snapTo(0f) }
+                                                            } else {
+                                                                scope.launch { swipeOffsetX.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.8f)) }
+                                                            }
+                                                        }
+                                                        break
+                                                    }
+
+                                                    val delta = change.position - change.previousPosition
+                                                    if (!isSwipingH) {
+                                                        totalDx += delta.x
+                                                        totalDy += delta.y
+                                                        if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) break
+                                                        if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.25f) {
+                                                            isSwipingH = true
+                                                            change.consume()
+                                                        }
+                                                    } else {
+                                                        change.consume()
+                                                        val nextX = (swipeOffsetX.value + delta.x).coerceIn(-maxSwipePx, maxSwipePx)
+                                                        if (!triggeredHaptic && abs(nextX) >= swipeThresholdPx) {
+                                                            triggeredHaptic = true
+                                                            manager.triggerHapticFeedback(false)
+                                                        } else if (triggeredHaptic && abs(nextX) < swipeThresholdPx * 0.8f) {
+                                                            triggeredHaptic = false
+                                                        }
+                                                        scope.launch { swipeOffsetX.snapTo(nextX) }
+                                                    }
                                                 }
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("🗑", fontSize = 14.sp)
+                                            }
+                                        }
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (isBeingDragged) accent.copy(alpha = 0.12f) else cardBg)
+                                        .border(
+                                            width = if (isBeingDragged) 1.5.dp else 1.2.dp,
+                                            brush = if (isBeingDragged) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        GlassmorphicFolderIcon(folderColor = Color(pl.iconColorHex), modifier = Modifier.size(34.dp))
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text(pl.name, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${pl.songIds.size} songs", color = Color(0xFF64748B), fontSize = 11.sp)
+                                        }
                                     }
 
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0x1AEF4444))
+                                                .clickable {
+                                                    if (draggingPlaylistId == null) {
+                                                        val idx = tempList.indexOfFirst { it.id == pl.id }
+                                                        if (idx != -1) {
+                                                            manager.triggerHapticFeedback(true)
+                                                            val removed = tempList.removeAt(idx)
+                                                            manager.removePlaylist(removed)
+                                                            undoRemovedPlaylist = idx to removed
+                                                        }
+                                                    }
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text("🗑", fontSize = 14.sp)
+                                        }
 
-                                    Box(
-                                        modifier = Modifier.size(42.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        ReorderDragHandle(
-                                            tint = Color(0xFF64748B),
-                                            modifier = Modifier.size(20.dp)
-                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+
+                                        Box(
+                                            modifier = Modifier.size(42.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ReorderDragHandle(
+                                                tint = Color(0xFF64748B),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -3757,9 +3887,89 @@ fun ManagePlaylistsDialog(
                             }
                         }
                     }
+
+                    // Undo Remove / Pin Status Pill
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .zIndex(60f),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        AnimatedVisibility(
+                            visible = undoRemovedPlaylist != null,
+                            enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
+                            exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it })
+                        ) {
+                            undoRemovedPlaylist?.let { (origIdx, removedPl) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .shadow(12.dp, RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
+                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Removed \"${removedPl.name}\"",
+                                        color = Color.White,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "UNDO",
+                                        color = accent,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier
+                                            .clickable {
+                                                manager.triggerHapticFeedback(true)
+                                                val safeIdx = origIdx.coerceIn(0, tempList.size)
+                                                tempList.add(safeIdx, removedPl)
+                                                manager.reorderCustomPlaylists(tempList)
+                                                undoRemovedPlaylist = null
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = statusBanner != null && undoRemovedPlaylist == null,
+                            enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
+                            exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it })
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .shadow(10.dp, RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
+                                    .border(1.2.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = statusBanner ?: "",
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Button(
                     onClick = {
                         manager.reorderCustomPlaylists(tempList)
@@ -3778,39 +3988,54 @@ fun ManagePlaylistsDialog(
 }
 
 // =========================================================================
-// 📌 CREATE PLAYLIST DIALOG (Alphabetically Sorted Folders A to Z)
+// 📌 CREATE PLAYLIST DIALOG (1B: Tall Grouped Sheet + Live Search + Multi-Select Folders)
 // =========================================================================
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     var name by remember { mutableStateOf("") }
+    var folderQuery by remember { mutableStateOf("") }
+    val selectedFolders = remember { mutableStateListOf<String>() }
 
-    val folders: ImmutableList<String> by produceState<ImmutableList<String>>(
-        initialValue = persistentListOf(),
+    val folderCountsByName: Map<String, Int> by produceState(
+        initialValue = emptyMap(),
         manager.libraryVersion
     ) {
         val snapshot = manager.allSongs.toList()
         value = withContext(Dispatchers.Default) {
-            snapshot.map { it.folderName }
-                .distinct()
-                .sortedBy { it.lowercase(Locale.getDefault()) }
-                .toImmutableList()
+            val map = HashMap<String, Int>()
+            for (s in snapshot) {
+                map[s.folderName] = (map[s.folderName] ?: 0) + 1
+            }
+            map
         }
     }
 
-    var selectedFolderToPin by remember { mutableStateOf<String?>(null) }
+    val alreadyPinnedFolders = remember(manager.customPlaylists.size) {
+        manager.customPlaylists
+            .mapNotNull { it.folderName?.lowercase(Locale.getDefault()) }
+            .toHashSet()
+    }
+
+    val groupedFolders = remember(folderCountsByName, folderQuery, alreadyPinnedFolders) {
+        val q = folderQuery.trim()
+        val allSorted = folderCountsByName.keys
+            .filter { q.isEmpty() || it.contains(q, ignoreCase = true) }
+            .sortedBy { it.lowercase(Locale.getDefault()) }
+        val unpinned = allSorted.filter { it.lowercase(Locale.getDefault()) !in alreadyPinnedFolders }
+        val pinned = allSorted.filter { it.lowercase(Locale.getDefault()) in alreadyPinnedFolders }
+        unpinned to pinned
+    }
+    val unpinnedFolders = groupedFolders.first
+    val pinnedFolders = groupedFolders.second
+    val allUnpinnedSelected = unpinnedFolders.isNotEmpty() && unpinnedFolders.all { it in selectedFolders }
+
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val accent = manager.accentColor
-
-    val density = LocalDensity.current
-    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
-    val bottomInsetPadding = if (isImeVisible) {
-        WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-    } else {
-        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    }
-
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val dialogSurface = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
 
@@ -3828,31 +4053,41 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = bottomInsetPadding)
+                .fillMaxHeight(0.84f)
+                .imePadding()
+                .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(dialogSurface)
                 .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
-                .padding(24.dp)
+                .padding(horizontal = 22.dp, vertical = 18.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Text(
-                    text = "Create New Playlist",
-                    color = textColor,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(bottom = 10.dp)
+                        .width(42.dp)
+                        .height(4.5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
-                Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = "Create or Add Folders",
+                    color = textColor,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Playlist Name") },
+                    label = { Text("Custom Playlist Name") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = textColor,
                         unfocusedTextColor = textColor,
@@ -3865,55 +4100,235 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         unfocusedLabelColor = Color(0xFF64748B)
                     )
                 )
+
                 Spacer(modifier = Modifier.height(14.dp))
-                Text("Or Pin an Entire Device Folder (A-Z):", color = Color(0xFF64748B), fontSize = 12.sp)
-                Spacer(modifier = Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(
-                        items = folders,
-                        key = { it },
-                        contentType = { "dialog_folder_chip" }
-                    ) { folder ->
-                        val isSel = selectedFolderToPin == folder
-                        val fColor = manager.getFolderColor(folder)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Pin Device Folders (${unpinnedFolders.size} available)",
+                        color = textColor,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (unpinnedFolders.isNotEmpty()) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSel) accent else cardBg)
+                                .background(if (allUnpinnedSelected) accent.copy(alpha = 0.18f) else cardBg)
                                 .border(
-                                    width = 1.2.dp,
-                                    brush = if (isSel) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                                    shape = RoundedCornerShape(10.dp)
+                                    1.dp,
+                                    if (allUnpinnedSelected) accentBorderBrush else glassBorderBrush,
+                                    RoundedCornerShape(10.dp)
                                 )
                                 .clickable {
-                                    selectedFolderToPin = folder
-                                    name = folder
+                                    manager.triggerHapticFeedback(false)
+                                    if (allUnpinnedSelected) {
+                                        selectedFolders.removeAll(unpinnedFolders.toSet())
+                                    } else {
+                                        unpinnedFolders.forEach { if (it !in selectedFolders) selectedFolders.add(it) }
+                                    }
                                 }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                GlassmorphicFolderIcon(folderColor = fColor, modifier = Modifier.size(20.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(folder, color = if (isSel) Color.White else textColor, fontSize = 12.sp)
+                            Text(
+                                text = if (allUnpinnedSelected) "Deselect All" else "Select All",
+                                color = if (allUnpinnedSelected) accent else textColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = folderQuery,
+                    onValueChange = { folderQuery = it },
+                    placeholder = { Text("Search folders...", color = Color(0xFF64748B), fontSize = 13.sp) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = textColor,
+                        unfocusedTextColor = textColor,
+                        focusedContainerColor = cardBg,
+                        unfocusedContainerColor = cardBg,
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = manager.getCurrentBorderColor(),
+                        cursorColor = accent
+                    ),
+                    trailingIcon = {
+                        if (folderQuery.isNotEmpty()) {
+                            Text(
+                                text = "✕",
+                                color = Color(0xFF64748B),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clickable { folderQuery = "" }
+                                    .padding(8.dp)
+                            )
+                        }
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (unpinnedFolders.isEmpty() && pinnedFolders.isEmpty()) {
+                        item(key = "no_folders_found") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("No matching folders found.", color = Color(0xFF64748B), fontSize = 13.sp)
+                            }
+                        }
+                    }
+
+                    items(items = unpinnedFolders, key = { "unpinned_$it" }) { folder ->
+                        val isSel = folder in selectedFolders
+                        val fColor = manager.getFolderColor(folder)
+                        val count = folderCountsByName[folder] ?: 0
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isSel) accent.copy(alpha = 0.16f) else cardBg)
+                                .border(
+                                    width = if (isSel) 1.5.dp else 1.1.dp,
+                                    brush = if (isSel) accentBorderBrush else glassBorderBrush,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .combinedClickable(
+                                    onClick = {
+                                        manager.triggerHapticFeedback(false)
+                                        if (isSel) selectedFolders.remove(folder) else selectedFolders.add(folder)
+                                    },
+                                    onLongClick = {
+                                        manager.triggerHapticFeedback(true)
+                                        if (isSel) selectedFolders.remove(folder) else selectedFolders.add(folder)
+                                    }
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                GlassmorphicFolderIcon(folderColor = fColor, modifier = Modifier.size(34.dp))
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(folder, color = if (isSel) accent else textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("$count ${if (count == 1) "track" else "tracks"}", color = Color(0xFF64748B), fontSize = 11.5.sp)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSel) accent else Color.Transparent)
+                                    .border(1.5.dp, if (isSel) accent else Color(0xFF64748B), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSel) {
+                                    Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                                }
+                            }
+                        }
+                    }
+
+                    if (pinnedFolders.isNotEmpty()) {
+                        item(key = "already_pinned_hdr") {
+                            Text(
+                                text = "Already Added (${pinnedFolders.size})",
+                                color = Color(0xFF64748B),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                            )
+                        }
+                        items(items = pinnedFolders, key = { "pinned_$it" }) { folder ->
+                            val fColor = manager.getFolderColor(folder)
+                            val count = folderCountsByName[folder] ?: 0
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer { alpha = 0.50f }
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(cardBg)
+                                    .border(1.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    GlassmorphicFolderIcon(folderColor = fColor, modifier = Modifier.size(32.dp))
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
+                                        Text(folder, color = textColor, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("$count tracks • Added", color = Color(0xFF64748B), fontSize = 11.sp)
+                                    }
+                                }
+                                Text("✓ Added", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(20.dp))
-                Button(
-                    onClick = {
-                        if (selectedFolderToPin != null) {
-                            manager.pinFolderAsPlaylist(selectedFolderToPin!!)
-                        } else if (name.isNotBlank()) {
-                            manager.createPlaylist(name)
-                        }
-                        onDismiss()
-                    },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = accent)
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Sticky Footer
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Create", color = Color.White, fontWeight = FontWeight.Bold)
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(0.42f).height(48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                        border = BorderStroke(1.2.dp, glassBorderBrush),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
+                    }
+
+                    val canSubmit = selectedFolders.isNotEmpty() || name.isNotBlank()
+                    val ctaLabel = when {
+                        selectedFolders.isNotEmpty() && name.isNotBlank() -> "Add (${selectedFolders.size}) + Create"
+                        selectedFolders.isNotEmpty() -> "Add Selected (${selectedFolders.size})"
+                        else -> "Create Playlist"
+                    }
+
+                    Button(
+                        onClick = {
+                            manager.triggerHapticFeedback(true)
+                            val added = if (selectedFolders.isNotEmpty()) {
+                                manager.pinFoldersAsPlaylists(selectedFolders.toList())
+                            } else 0
+                            if (name.isNotBlank()) {
+                                manager.createPlaylist(name.trim())
+                            }
+                            if (added > 0) {
+                                Toast.makeText(context, "Added $added folder(s) to Favourites!", Toast.LENGTH_SHORT).show()
+                            }
+                            onDismiss()
+                        },
+                        enabled = canSubmit,
+                        modifier = Modifier.weight(0.58f).height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent)
+                    ) {
+                        Text(ctaLabel, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
                 }
             }
         }

@@ -229,6 +229,10 @@ fun artistFastScrollLabel(artist: ArtistItem, sortOrder: ArtistSortOrder): Strin
         ArtistSortOrder.MOST_TRACKS, ArtistSortOrder.FEWEST_TRACKS -> {
             if (artist.songs.size == 1) "1 track" else "${artist.songs.size} tracks"
         }
+        ArtistSortOrder.MOST_PLAYED, ArtistSortOrder.LEAST_PLAYED -> {
+            val plays = artist.songs.sumOf { it.playCount }
+            if (plays == 1) "1 play" else "$plays plays"
+        }
     }
 }
 

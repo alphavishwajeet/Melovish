@@ -84,7 +84,9 @@ enum class ArtistSortOrder {
     NAME_A_TO_Z,
     NAME_Z_TO_A,
     MOST_TRACKS,
-    FEWEST_TRACKS
+    FEWEST_TRACKS,
+    MOST_PLAYED,
+    LEAST_PLAYED
 }
 
 enum class ArtistSongSortOrder {
@@ -95,14 +97,20 @@ enum class ArtistSongSortOrder {
 }
 
 enum class DarkThemeSubStyle {
-    BLUISH,
     AMOLED_BLACK,
+    BLUISH,
+    EMERALD_GREEN,
+    OLIVE_EMBER,
+    MIDNIGHT_WINE,
     CUSTOM
 }
 
 enum class LightThemeSubStyle {
     WHITE,
     CREAM,
+    MINT_FROST,
+    BUTTER_CREAM,
+    LILAC_FROST,
     CUSTOM
 }
 

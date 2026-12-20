@@ -703,10 +703,13 @@ class MusicManager(val context: Context) {
 
     var darkThemeSubStyle by mutableStateOf(
         try {
-            DarkThemeSubStyle.valueOf(prefs.getString("pref_dark_sub_style", DarkThemeSubStyle.BLUISH.name) ?: DarkThemeSubStyle.BLUISH.name)
+            DarkThemeSubStyle.valueOf(
+                prefs.getString("pref_dark_sub_style", DarkThemeSubStyle.AMOLED_BLACK.name)
+                    ?: DarkThemeSubStyle.AMOLED_BLACK.name
+            )
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            DarkThemeSubStyle.BLUISH
+            DarkThemeSubStyle.AMOLED_BLACK
         }
     )
 
@@ -789,6 +792,9 @@ class MusicManager(val context: Context) {
             when (darkThemeSubStyle) {
                 DarkThemeSubStyle.AMOLED_BLACK -> Color(0xFF000000)
                 DarkThemeSubStyle.BLUISH -> Color(0xFF0A0F1D)
+                DarkThemeSubStyle.EMERALD_GREEN -> Color(0xFF122B16)
+                DarkThemeSubStyle.OLIVE_EMBER -> Color(0xFF282712)
+                DarkThemeSubStyle.MIDNIGHT_WINE -> Color(0xFF2B1419)
                 DarkThemeSubStyle.CUSTOM -> {
                     val hsv = FloatArray(3)
                     android.graphics.Color.colorToHSV(customDarkFrostedHueColor.toArgb(), hsv)
@@ -801,6 +807,9 @@ class MusicManager(val context: Context) {
             when (lightThemeSubStyle) {
                 LightThemeSubStyle.WHITE -> Color(0xFFF8FAFC)
                 LightThemeSubStyle.CREAM -> Color(0xFFFBF8F2)
+                LightThemeSubStyle.MINT_FROST -> Color(0xFFC7F9E5)
+                LightThemeSubStyle.BUTTER_CREAM -> Color(0xFFF8F2C8)
+                LightThemeSubStyle.LILAC_FROST -> Color(0xFFE7D4FA)
                 LightThemeSubStyle.CUSTOM -> {
                     val hsv = FloatArray(3)
                     android.graphics.Color.colorToHSV(customFrostedHueColor.toArgb(), hsv)
@@ -818,13 +827,12 @@ class MusicManager(val context: Context) {
                 when (darkThemeSubStyle) {
                     DarkThemeSubStyle.AMOLED_BLACK -> Color(0xFF000000)
                     DarkThemeSubStyle.BLUISH -> Color(0xFF131B2E)
-                    DarkThemeSubStyle.CUSTOM -> Color(0xFF08080C)
+                    else -> Color(0xFF08080C)
                 }
             } else {
                 when (lightThemeSubStyle) {
-                    LightThemeSubStyle.WHITE -> Color.White
                     LightThemeSubStyle.CREAM -> Color(0xFFF5EFE6)
-                    LightThemeSubStyle.CUSTOM -> Color.White
+                    else -> Color.White
                 }
             }
         }
@@ -847,7 +855,7 @@ class MusicManager(val context: Context) {
                 when (darkThemeSubStyle) {
                     DarkThemeSubStyle.AMOLED_BLACK -> Color(0xFF000000)
                     DarkThemeSubStyle.BLUISH -> Color(0xFF131B2E)
-                    DarkThemeSubStyle.CUSTOM -> Color(0xFF0A0A10)
+                    else -> Color(0xFF0A0A10)
                 }
             } else {
                 when (lightThemeSubStyle) {
@@ -2297,11 +2305,20 @@ class MusicManager(val context: Context) {
     }
 
     fun getSortedArtists(): List<ArtistItem> {
+        val liveById = allSongs.associateBy { it.id }
         return when (artistsSortOrder) {
             ArtistSortOrder.NAME_A_TO_Z -> parsedArtistsList.sortedBy { it.name.lowercase(Locale.getDefault()) }
             ArtistSortOrder.NAME_Z_TO_A -> parsedArtistsList.sortedByDescending { it.name.lowercase(Locale.getDefault()) }
             ArtistSortOrder.MOST_TRACKS -> parsedArtistsList.sortedByDescending { it.songs.size }
             ArtistSortOrder.FEWEST_TRACKS -> parsedArtistsList.sortedBy { it.songs.size }
+            ArtistSortOrder.MOST_PLAYED -> parsedArtistsList.sortedWith(
+                compareByDescending<ArtistItem> { a -> a.songs.sumOf { liveById[it.id]?.playCount ?: it.playCount } }
+                    .thenBy { it.name.lowercase(Locale.getDefault()) }
+            )
+            ArtistSortOrder.LEAST_PLAYED -> parsedArtistsList.sortedWith(
+                compareBy<ArtistItem> { a -> a.songs.sumOf { liveById[it.id]?.playCount ?: it.playCount } }
+                    .thenBy { it.name.lowercase(Locale.getDefault()) }
+            )
         }
     }
 
@@ -3584,6 +3601,32 @@ class MusicManager(val context: Context) {
         savePlaylists()
     }
 
+    fun pinFoldersAsPlaylists(folderNames: List<String>): Int {
+        if (folderNames.isEmpty()) return 0
+        val existingFolders = customPlaylists.mapNotNull { it.folderName?.lowercase(Locale.getDefault()) }.toHashSet()
+        var addedCount = 0
+        val baseTime = System.currentTimeMillis()
+        folderNames.forEachIndexed { idx, folderName ->
+            if (existingFolders.add(folderName.lowercase(Locale.getDefault()))) {
+                val songsInFolder = allSongs.filter { it.folderName == folderName }.map { it.id }.toImmutableList()
+                customPlaylists.add(
+                    Playlist(
+                        id = "folder_${baseTime}_$idx",
+                        name = folderName,
+                        songIds = songsInFolder,
+                        isFolderPinned = true,
+                        folderName = folderName,
+                        icon = "📁",
+                        iconColorHex = getFolderColor(folderName).toArgb().toLong()
+                    )
+                )
+                addedCount++
+            }
+        }
+        if (addedCount > 0) savePlaylists()
+        return addedCount
+    }
+
     fun removePlaylist(playlist: Playlist) {
         customPlaylists.removeAll { it.id == playlist.id }
         savePlaylists()
@@ -4345,35 +4388,33 @@ class MusicManager(val context: Context) {
         applyVisibilityFiltersToCatalog()
     }
 
+    private var hideAudioSyncJob: Job? = null
+    private var hasPendingHideAudioSync = false
+
     fun toggleHideAudio(songId: Long) {
         if (songId in hiddenAudioIds) {
             hiddenAudioIds.remove(songId)
-            rawStorageSongs.find { it.id == songId }?.let { restoredSong ->
-                val minMs = minDurationFilterSeconds * 1000L
-                if (restoredSong.folderName !in hiddenFolders &&
-                    (minMs <= 0L || restoredSong.duration >= minMs) &&
-                    allSongs.none { it.id == songId }
-                ) {
-                    allSongs.add(restoredSong)
-                    libraryVersion++
-                }
-            }
         } else {
             hiddenAudioIds.add(songId)
-            allSongs.removeAll { it.id == songId }
-            libraryVersion++
         }
-        totalSongsCount = allSongs.size
+        hasPendingHideAudioSync = true
         val snapshot = hiddenAudioIds.map { it.toString() }.toSet()
-        val countSnapshot = totalSongsCount
         managerScope.launch(Dispatchers.IO) {
-            prefs.edit()
-                .putStringSet("hidden_audio", snapshot)
-                .putInt("total_library_song_count", countSnapshot)
-                .apply()
+            prefs.edit().putStringSet("hidden_audio", snapshot).apply()
         }
-        refreshHistory()
-        refreshArtistsInBackground()
+        hideAudioSyncJob?.cancel()
+        hideAudioSyncJob = managerScope.launch {
+            delay(700L)
+            flushPendingHideAudioSync()
+        }
+    }
+
+    fun flushPendingHideAudioSync() {
+        hideAudioSyncJob?.cancel()
+        hideAudioSyncJob = null
+        if (!hasPendingHideAudioSync) return
+        hasPendingHideAudioSync = false
+        applyVisibilityFiltersToCatalog()
     }
 
     fun hideAudioList(songIds: List<Long>) {

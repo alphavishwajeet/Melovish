@@ -1321,6 +1321,7 @@ fun RootArtistActionModal(
         }
     }
 }
+
 @Composable
 private fun rememberExistingImageFile(path: String?): File? {
     val file by produceState<File?>(initialValue = null, key1 = path) {
@@ -1499,7 +1500,7 @@ fun ArtistSquareCard(
 }
 
 // =========================================================================
-// 📌 ARTISTS SCREEN (Off-Thread Sort + Symmetrical Cards + Fast Scroller)
+// 📌 ARTISTS SCREEN (Off-Thread Sort + Most/Least Played + Symmetrical Cards + Fast Scroller)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1541,13 +1542,18 @@ fun ArtistsScreen(
         artistsSnapshot,
         query,
         currentSort,
+        manager.libraryVersion,
         ArtistDataManager.refreshTrigger
     ) {
         val trimmed = query.trim()
+        val liveSongsById = manager.allSongs.toList().associateBy { it.id }
         if (trimmed.isNotEmpty()) delay(60L)
         value = withContext(Dispatchers.Default) {
-            val filtered = if (trimmed.isEmpty()) artistsSnapshot
-            else artistsSnapshot.filter { it.name.contains(trimmed, ignoreCase = true) }
+            val liveArtists = artistsSnapshot.map { a ->
+                a.copy(songs = a.songs.map { liveSongsById[it.id] ?: it }.toImmutableList())
+            }
+            val filtered = if (trimmed.isEmpty()) liveArtists
+            else liveArtists.filter { it.name.contains(trimmed, ignoreCase = true) }
 
             fun specialRank(name: String): Int = when {
                 name.equals("Others", ignoreCase = true) -> 1
@@ -1568,6 +1574,12 @@ fun ArtistsScreen(
                 }
                 ArtistSortOrder.MOST_TRACKS -> compareByDescending<ArtistItem> { it.songs.size }
                 ArtistSortOrder.FEWEST_TRACKS -> compareBy<ArtistItem> { it.songs.size }
+                ArtistSortOrder.MOST_PLAYED -> compareByDescending<ArtistItem> { a ->
+                    a.songs.sumOf { it.playCount }
+                }.thenBy { it.name.lowercase(Locale.getDefault()) }
+                ArtistSortOrder.LEAST_PLAYED -> compareBy<ArtistItem> { a ->
+                    a.songs.sumOf { it.playCount }
+                }.thenBy { it.name.lowercase(Locale.getDefault()) }
             }
 
             val pinned = filtered.filter { it.isPinned }.sortedWith(comparator)
@@ -1664,7 +1676,9 @@ fun ArtistsScreen(
                                 Pair("Name (A to Z)", ArtistSortOrder.NAME_A_TO_Z),
                                 Pair("Name (Z to A)", ArtistSortOrder.NAME_Z_TO_A),
                                 Pair("Most Tracks", ArtistSortOrder.MOST_TRACKS),
-                                Pair("Fewest Tracks", ArtistSortOrder.FEWEST_TRACKS)
+                                Pair("Fewest Tracks", ArtistSortOrder.FEWEST_TRACKS),
+                                Pair("Most Played", ArtistSortOrder.MOST_PLAYED),
+                                Pair("Least Played", ArtistSortOrder.LEAST_PLAYED)
                             ).forEach { (label, order) ->
                                 GlassDropdownMenuItem(
                                     text = label,
@@ -1817,7 +1831,14 @@ fun ArtistsScreen(
                                                 Text("📌", fontSize = 11.sp)
                                             }
                                         }
-                                        Text("${artist.songs.size} ${if (artist.songs.size == 1) "track" else "tracks"}", color = Color(0xFF64748B), fontSize = 12.sp)
+                                        val isPlaySort = currentSort == ArtistSortOrder.MOST_PLAYED || currentSort == ArtistSortOrder.LEAST_PLAYED
+                                        val totalPlays = remember(artist.songs) { artist.songs.sumOf { it.playCount } }
+                                        val subtitle = if (isPlaySort) {
+                                            "$totalPlays ${if (totalPlays == 1) "play" else "plays"} • ${artist.songs.size} ${if (artist.songs.size == 1) "track" else "tracks"}"
+                                        } else {
+                                            "${artist.songs.size} ${if (artist.songs.size == 1) "track" else "tracks"}"
+                                        }
+                                        Text(subtitle, color = Color(0xFF64748B), fontSize = 12.sp)
                                     }
                                     Text("⋮", fontSize = 20.sp, color = textColor, modifier = Modifier.clickable { onArtistLongClick(artist) }.padding(4.dp))
                                 }

@@ -792,7 +792,7 @@ fun ProfileScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Recently Added", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                Text("Newest tracks discovered on your device.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                Text("Newest tracks on your device", color = Color(0xFF64748B), fontSize = 12.sp)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 SectionPlayPauseButton(

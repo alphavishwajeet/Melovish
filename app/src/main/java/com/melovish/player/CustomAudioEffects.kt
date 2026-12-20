@@ -2200,7 +2200,7 @@ fun AudioEffectsSettingsSection(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Custom Audio Effects", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text("Real-time DSP rack powered by Melovish engine.", color = Color(0xFF64748B), fontSize = 12.sp)
+                Text("By real Melovish DSP engine", color = Color(0xFF64748B), fontSize = 12.sp)
             }
             if (activeCount > 0) {
                 Row(
