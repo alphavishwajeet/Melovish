@@ -3889,84 +3889,25 @@ fun ManagePlaylistsDialog(
                     }
 
                     // Undo Remove / Pin Status Pill
-                    Box(
+                    ManagePlaylistsStatusPills(
+                        isDark = isDark,
+                        accent = accent,
+                        glassBorderBrush = glassBorderBrush,
+                        undoRemovedPlaylist = undoRemovedPlaylist,
+                        statusBanner = statusBanner,
+                        onUndoRemove = { origIdx, removedPl ->
+                            manager.triggerHapticFeedback(true)
+                            val safeIdx = origIdx.coerceIn(0, tempList.size)
+                            tempList.add(safeIdx, removedPl)
+                            manager.reorderCustomPlaylists(tempList)
+                            undoRemovedPlaylist = null
+                        },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .padding(bottom = 6.dp)
-                            .zIndex(60f),
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        AnimatedVisibility(
-                            visible = undoRemovedPlaylist != null,
-                            enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
-                            exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it })
-                        ) {
-                            undoRemovedPlaylist?.let { (origIdx, removedPl) ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .shadow(12.dp, RoundedCornerShape(14.dp))
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
-                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Removed \"${removedPl.name}\"",
-                                        color = Color.White,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = "UNDO",
-                                        color = accent,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        modifier = Modifier
-                                            .clickable {
-                                                manager.triggerHapticFeedback(true)
-                                                val safeIdx = origIdx.coerceIn(0, tempList.size)
-                                                tempList.add(safeIdx, removedPl)
-                                                manager.reorderCustomPlaylists(tempList)
-                                                undoRemovedPlaylist = null
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        AnimatedVisibility(
-                            visible = statusBanner != null && undoRemovedPlaylist == null,
-                            enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
-                            exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it })
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .shadow(10.dp, RoundedCornerShape(14.dp))
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
-                                    .border(1.2.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = statusBanner ?: "",
-                                    color = Color.White,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
+                            .zIndex(60f)
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -3982,6 +3923,86 @@ fun ManagePlaylistsDialog(
                 ) {
                     Text("Done", color = textColor, fontWeight = FontWeight.Bold)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManagePlaylistsStatusPills(
+    isDark: Boolean,
+    accent: Color,
+    glassBorderBrush: Brush,
+    undoRemovedPlaylist: Pair<Int, Playlist>?,
+    statusBanner: String?,
+    onUndoRemove: (Int, Playlist) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        AnimatedVisibility(
+            visible = undoRemovedPlaylist != null,
+            enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
+            exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it })
+        ) {
+            undoRemovedPlaylist?.let { (origIdx, removedPl) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .shadow(12.dp, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
+                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Removed \"${removedPl.name}\"",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "UNDO",
+                        color = accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .clickable { onUndoRemove(origIdx, removedPl) }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = statusBanner != null && undoRemovedPlaylist == null,
+            enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
+            exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it })
+        ) {
+            Box(
+                modifier = Modifier
+                    .shadow(10.dp, RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
+                    .border(1.2.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = statusBanner ?: "",
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
