@@ -20,7 +20,6 @@ import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -114,7 +113,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
@@ -436,6 +434,56 @@ private sealed class RootScreenRoute(val isDetail: Boolean) {
     data class MainTab(val tab: String) : RootScreenRoute(false)
 }
 
+// Synchronous Frame-1 Caches (Eliminates "No Audio Files Found" / "No Folders Found" flash on tab switches)
+private object HomeSortedSongsCache {
+    private var lastKey: Pair<Int, SongSortOrder>? = null
+    private var lastList: ImmutableList<Song> = persistentListOf()
+
+    fun get(libraryVersion: Int, order: SongSortOrder, songs: List<Song>): ImmutableList<Song> {
+        val key = libraryVersion to order
+        if (lastKey == key && (lastList.isNotEmpty() || songs.isEmpty())) return lastList
+        val computed = when (order) {
+            SongSortOrder.A_TO_Z -> songs.sortedBy { it.title.lowercase(Locale.getDefault()) }
+            SongSortOrder.Z_TO_A -> songs.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
+            SongSortOrder.NEWEST -> songs.sortedByDescending { it.id }
+            SongSortOrder.OLDEST -> songs.sortedBy { it.id }
+            SongSortOrder.ARTIST -> songs.sortedBy { it.artist.lowercase(Locale.getDefault()) }
+            SongSortOrder.DURATION -> songs.sortedByDescending { it.duration }
+            SongSortOrder.FILE_SIZE -> songs.sortedByDescending { it.size }
+            SongSortOrder.MOST_PLAYED -> songs.sortedWith(
+                compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
+            )
+        }.toImmutableList()
+        lastKey = key
+        lastList = computed
+        return computed
+    }
+}
+
+private object LibraryFoldersCache {
+    private var lastKey: Pair<Int, FolderSortOrder>? = null
+    private var lastResult: Pair<ImmutableList<String>, Map<String, List<Song>>> = persistentListOf<String>() to emptyMap()
+
+    fun get(libraryVersion: Int, order: FolderSortOrder, songs: List<Song>): Pair<ImmutableList<String>, Map<String, List<Song>>> {
+        val key = libraryVersion to order
+        if (lastKey == key && (lastResult.first.isNotEmpty() || songs.isEmpty())) return lastResult
+        val grouped = songs.groupBy { it.folderName }
+        val sorted = when (order) {
+            FolderSortOrder.A_TO_Z -> grouped.keys.sortedBy { it.lowercase(Locale.getDefault()) }
+            FolderSortOrder.Z_TO_A -> grouped.keys.sortedByDescending { it.lowercase(Locale.getDefault()) }
+            FolderSortOrder.LATEST -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.maxOfOrNull { it.id } ?: 0L }
+            FolderSortOrder.OLDEST -> grouped.keys.sortedBy { folder -> grouped[folder]?.minOfOrNull { it.id } ?: 0L }
+            FolderSortOrder.MOST_PLAYED -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.sumOf { it.playCount } ?: 0 }
+            FolderSortOrder.LARGEST_SIZE -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.sumOf { it.size } ?: 0L }
+            FolderSortOrder.MOST_SONGS -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.size ?: 0 }
+        }.toImmutableList()
+        val result = sorted to grouped
+        lastKey = key
+        lastResult = result
+        return result
+    }
+}
+
 @UnstableApi
 @Composable
 fun MelovishRootApp(manager: MusicManager) {
@@ -726,12 +774,6 @@ fun MelovishRootApp(manager: MusicManager) {
     )
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-    val animatedRootBlur by animateDpAsState(
-        targetValue = if (isAnyRootModalOpen) 22.dp else 0.dp,
-        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-        label = "rootBlurAnim"
-    )
-
     val currentRoute: RootScreenRoute = when {
         activeScreen == "settings" -> RootScreenRoute.Settings
         activeScreen == "profile" -> RootScreenRoute.Profile
@@ -823,7 +865,6 @@ fun MelovishRootApp(manager: MusicManager) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(animatedRootBlur)
                     .padding(top = statusBarTopPadding)
             ) {
                 if (isMainTabScreen) {
@@ -831,10 +872,10 @@ fun MelovishRootApp(manager: MusicManager) {
                         visible = isTopBarVisible,
                         enter = expandVertically(
                             animationSpec = MelovishMotion.intSizeSpring()
-                        ) + fadeIn(animationSpec = tween(180)),
+                        ) + fadeIn(animationSpec = tween(150)),
                         exit = shrinkVertically(
                             animationSpec = MelovishMotion.intSizeSpring()
-                        ) + fadeOut(animationSpec = tween(140))
+                        ) + fadeOut(animationSpec = tween(120))
                     ) {
                         TopBar(
                             manager = manager,
@@ -871,16 +912,15 @@ fun MelovishRootApp(manager: MusicManager) {
                             val poppingDetail = !targetState.isDetail && initialState.isDetail
                             when {
                                 pushingDetail -> {
-                                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it } + fadeIn(tween(180))) togetherWith
-                                        (slideOutHorizontally(animationSpec = tween(220, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(150)))
+                                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it } + fadeIn(tween(150))) togetherWith
+                                        (slideOutHorizontally(animationSpec = tween(180, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(120)))
                                 }
                                 poppingDetail -> {
-                                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { -it / 4 } + fadeIn(tween(180))) togetherWith
-                                        (slideOutHorizontally(animationSpec = tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140)))
+                                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { -it / 4 } + fadeIn(tween(150))) togetherWith
+                                        (slideOutHorizontally(animationSpec = tween(170, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(120)))
                                 }
                                 else -> {
-                                    (fadeIn(tween(180)) + scaleIn(initialScale = 0.98f, animationSpec = MelovishMotion.spatialSpring())) togetherWith
-                                        (fadeOut(tween(130)) + scaleOut(targetScale = 0.98f))
+                                    fadeIn(tween(100)) togetherWith fadeOut(tween(80))
                                 }
                             }
                         },
@@ -1071,10 +1111,7 @@ fun MelovishRootApp(manager: MusicManager) {
             }
 
             // =========================================================================
-            // 📌 DUAL FLOATING CAPSULES (MAX-WIDTH APPLE LIQUID GLASS NAV + INSET MINIPLAYER)
-            //    Option A (Default): Slide-Down + MiniPlayer Drop & Widen
-            //    Option B (Toggle ON): Compact 56dp Left Glass Orb + MiniPlayer Side-by-Side
-            //    Trigger A: Reappears on Scroll-Up or 950ms after scroll stops
+            // 📌 DUAL FLOATING CAPSULES (CRASH-FREE OPTION A + OPTION B + TRIGGER A)
             // =========================================================================
             if (showMiniPlayer || showBottomNav) {
                 Box(
@@ -1089,9 +1126,7 @@ fun MelovishRootApp(manager: MusicManager) {
 
                     if (manager.isCompactNavMorphEnabled) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .animateContentSize(animationSpec = MelovishMotion.intSizeSpring()),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             if (isCompactMorph) {
@@ -1122,8 +1157,8 @@ fun MelovishRootApp(manager: MusicManager) {
                             } else {
                                 AnimatedVisibility(
                                     visible = showMiniPlayer,
-                                    enter = slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(180)),
-                                    exit = slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(160)) + fadeOut(tween(140))
+                                    enter = slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(140)),
+                                    exit = slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(130)) + fadeOut(tween(110))
                                 ) {
                                     MiniPlayerDock(
                                         manager = manager,
@@ -1138,8 +1173,8 @@ fun MelovishRootApp(manager: MusicManager) {
 
                                 AnimatedVisibility(
                                     visible = showBottomNav,
-                                    enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(180)),
-                                    exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(180)) + fadeOut(tween(140))
+                                    enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(140)),
+                                    exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(140)) + fadeOut(tween(110))
                                 ) {
                                     BottomNavBar(
                                         manager = manager,
@@ -1156,25 +1191,23 @@ fun MelovishRootApp(manager: MusicManager) {
                         val navVisibleNow = showBottomNav && !isNavMinimized
                         val miniHorizontalPad by animateDpAsState(
                             targetValue = if (navVisibleNow) 24.dp else 14.dp,
-                            animationSpec = MelovishMotion.spatialSpring(),
+                            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
                             label = "optionAMiniHorizPad"
                         )
                         val miniBottomPad by animateDpAsState(
                             targetValue = if (navVisibleNow) 8.dp else 0.dp,
-                            animationSpec = MelovishMotion.spatialSpring(),
+                            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
                             label = "optionAMiniBottomPad"
                         )
 
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .animateContentSize(animationSpec = MelovishMotion.intSizeSpring()),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             AnimatedVisibility(
                                 visible = showMiniPlayer,
-                                enter = slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(180)),
-                                exit = slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(160)) + fadeOut(tween(140))
+                                enter = slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(140)),
+                                exit = slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(130)) + fadeOut(tween(110))
                             ) {
                                 MiniPlayerDock(
                                     manager = manager,
@@ -1182,17 +1215,15 @@ fun MelovishRootApp(manager: MusicManager) {
                                     onDismiss = { isMiniPlayerDismissed = true },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = miniHorizontalPad)
-                                        .padding(bottom = miniBottomPad)
+                                        .padding(horizontal = miniHorizontalPad.coerceAtLeast(0.dp))
+                                        .padding(bottom = miniBottomPad.coerceAtLeast(0.dp))
                                 )
                             }
 
                             AnimatedVisibility(
                                 visible = navVisibleNow,
-                                enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.intOffsetSpring()) +
-                                    fadeIn(tween(180)) + scaleIn(initialScale = 0.94f, animationSpec = MelovishMotion.spatialSpring()),
-                                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(190, easing = FastOutSlowInEasing)) +
-                                    fadeOut(tween(140)) + scaleOut(targetScale = 0.94f)
+                                enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(140)),
+                                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(140, easing = FastOutSlowInEasing)) + fadeOut(tween(110))
                             ) {
                                 BottomNavBar(
                                     manager = manager,
@@ -1211,8 +1242,8 @@ fun MelovishRootApp(manager: MusicManager) {
             // Frosted Multi-Select Batch Action Bar
             AnimatedVisibility(
                 visible = selectedSongIds.isNotEmpty() && !isPlayerExpanded && !isAnyRootModalOpen,
-                enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(180)),
-                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(160)) + fadeOut(tween(140)),
+                enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(150)),
+                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(140)) + fadeOut(tween(120)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
@@ -1270,7 +1301,6 @@ fun MelovishRootApp(manager: MusicManager) {
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (allSelected) accent.copy(alpha = 0.2f) else barCardBg)
                                 .border(1.dp, if (allSelected) Brush.linearGradient(listOf(accent, accent)) else barBorder, RoundedCornerShape(10.dp))
-                                .pressScale()
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     selectedSongIds = if (allSelected) {
@@ -1431,8 +1461,8 @@ fun MelovishRootApp(manager: MusicManager) {
 
             AnimatedVisibility(
                 visible = isPlayerExpanded,
-                enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.spatialSpring()) + fadeIn(tween(180)),
-                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(220, easing = FastOutSlowInEasing)) + fadeOut(tween(160)),
+                enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.spatialSpring()) + fadeIn(tween(150)),
+                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(130)),
                 modifier = Modifier.zIndex(200f)
             ) {
                 FullPlayerSheet(
@@ -1755,7 +1785,6 @@ fun MelovishRootApp(manager: MusicManager) {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .pressScale()
                                             .clickable { showMoveTargetDialog = true }
                                             .padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -1769,7 +1798,6 @@ fun MelovishRootApp(manager: MusicManager) {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .pressScale()
                                             .clickable {
                                                 ArtistDataManager.removeSongFromArtist(artistName, song.id)
                                                 manager.refreshArtistsInBackground()
@@ -1787,7 +1815,6 @@ fun MelovishRootApp(manager: MusicManager) {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .pressScale()
                                             .clickable {
                                                 rootSelectedArtistSongForAction = null
                                                 activeSongForMenu = song
@@ -1864,7 +1891,6 @@ fun MelovishRootApp(manager: MusicManager) {
                                                     .clip(RoundedCornerShape(12.dp))
                                                     .background(cardBg)
                                                     .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                                    .pressScale()
                                                     .clickable {
                                                         ArtistDataManager.moveSongToArtist(song, artistName, target.name)
                                                         manager.refreshArtistsInBackground()
@@ -1985,7 +2011,7 @@ fun MelovishRootApp(manager: MusicManager) {
 }
 
 // =========================================================================
-// 📌 HOME SCREEN (Off-Thread Memoized Lists + Multi-Select + Fast Scroller)
+// 📌 HOME SCREEN (Zero-Flash Synchronous Cache + Multi-Select + Fast Scroller)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2017,27 +2043,8 @@ fun HomeScreen(
 
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val sortedSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
-        initialValue = persistentListOf(),
-        manager.libraryVersion,
-        manager.currentSortOrder
-    ) {
-        val snapshot = manager.allSongs.toList()
-        val order = manager.currentSortOrder
-        value = withContext(Dispatchers.Default) {
-            when (order) {
-                SongSortOrder.A_TO_Z -> snapshot.sortedBy { it.title.lowercase(Locale.getDefault()) }
-                SongSortOrder.Z_TO_A -> snapshot.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
-                SongSortOrder.NEWEST -> snapshot.sortedByDescending { it.id }
-                SongSortOrder.OLDEST -> snapshot.sortedBy { it.id }
-                SongSortOrder.ARTIST -> snapshot.sortedBy { it.artist.lowercase(Locale.getDefault()) }
-                SongSortOrder.DURATION -> snapshot.sortedByDescending { it.duration }
-                SongSortOrder.FILE_SIZE -> snapshot.sortedByDescending { it.size }
-                SongSortOrder.MOST_PLAYED -> snapshot.sortedWith(
-                    compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
-                )
-            }.toImmutableList()
-        }
+    val sortedSongs: ImmutableList<Song> = remember(manager.libraryVersion, manager.currentSortOrder) {
+        HomeSortedSongsCache.get(manager.libraryVersion, manager.currentSortOrder, manager.allSongs)
     }
 
     val recents: ImmutableList<Song> = remember(manager.historyVersion, manager.historySongs.size) {
@@ -2054,7 +2061,7 @@ fun HomeScreen(
 
     val fabBottomPadding by animateDpAsState(
         targetValue = if (isBottomNavExpanded) 86.dp else 22.dp,
-        animationSpec = MelovishMotion.spatialSpring(),
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
         label = "homeResumeFabPadding"
     )
 
@@ -2171,7 +2178,6 @@ fun HomeScreen(
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(cardBg)
                                     .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                                    .pressScale(scaleDown = 0.94f)
                                     .combinedClickable(
                                         onClick = {
                                             manager.triggerHapticFeedback(false)
@@ -2237,7 +2243,6 @@ fun HomeScreen(
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
-                                .pressScale(scaleDown = 0.90f)
                                 .clip(CircleShape)
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, CircleShape)
@@ -2555,12 +2560,12 @@ fun HomeScreen(
 
         AnimatedVisibility(
             visible = manager.currentSong == null && !showSkeleton && sortedSongs.isNotEmpty() && !isSelectionMode,
-            enter = scaleIn(initialScale = 0.7f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(180)),
-            exit = scaleOut(targetScale = 0.7f) + fadeOut(tween(140)),
+            enter = scaleIn(initialScale = 0.7f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(150)),
+            exit = scaleOut(targetScale = 0.7f) + fadeOut(tween(120)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(bottom = fabBottomPadding, end = 18.dp)
+                .padding(bottom = fabBottomPadding.coerceAtLeast(0.dp), end = 18.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -2598,7 +2603,7 @@ fun HomeScreen(
 }
 
 // =========================================================================
-// 📌 LIBRARY SCREEN (Animated View Mode Morph + Persistent Scroll + Fast Scroller)
+// 📌 LIBRARY SCREEN (Zero-Flash Synchronous Cache + Animated View Mode Morph)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2619,26 +2624,8 @@ fun LibraryScreen(
     val accent = manager.accentColor
     var showFolderSortMenu by remember { mutableStateOf(false) }
 
-    val folderState by produceState<Pair<ImmutableList<String>, Map<String, List<Song>>>>(
-        initialValue = Pair(persistentListOf<String>(), emptyMap<String, List<Song>>()),
-        manager.libraryVersion,
-        manager.currentFolderSortOrder
-    ) {
-        val snapshot = manager.allSongs.toList()
-        val sortOrder = manager.currentFolderSortOrder
-        value = withContext(Dispatchers.Default) {
-            val grouped = snapshot.groupBy { it.folderName }
-            val sorted = when (sortOrder) {
-                FolderSortOrder.A_TO_Z -> grouped.keys.sortedBy { it.lowercase(Locale.getDefault()) }
-                FolderSortOrder.Z_TO_A -> grouped.keys.sortedByDescending { it.lowercase(Locale.getDefault()) }
-                FolderSortOrder.LATEST -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.maxOfOrNull { it.id } ?: 0L }
-                FolderSortOrder.OLDEST -> grouped.keys.sortedBy { folder -> grouped[folder]?.minOfOrNull { it.id } ?: 0L }
-                FolderSortOrder.MOST_PLAYED -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.sumOf { it.playCount } ?: 0 }
-                FolderSortOrder.LARGEST_SIZE -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.sumOf { it.size } ?: 0L }
-                FolderSortOrder.MOST_SONGS -> grouped.keys.sortedByDescending { folder -> grouped[folder]?.size ?: 0 }
-            }.toImmutableList()
-            sorted to grouped
-        }
+    val folderState = remember(manager.libraryVersion, manager.currentFolderSortOrder) {
+        LibraryFoldersCache.get(manager.libraryVersion, manager.currentFolderSortOrder, manager.allSongs)
     }
     val sortedFolders = folderState.first
     val folderMap = folderState.second
@@ -2659,7 +2646,6 @@ fun LibraryScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .pressScale(scaleDown = 0.90f)
                             .clip(CircleShape)
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape)
@@ -2757,8 +2743,7 @@ fun LibraryScreen(
                 AnimatedContent(
                     targetState = manager.libraryFoldersViewMode,
                     transitionSpec = {
-                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.97f, animationSpec = MelovishMotion.spatialSpring())) togetherWith
-                            (fadeOut(tween(140)) + scaleOut(targetScale = 0.97f))
+                        fadeIn(tween(140)) togetherWith fadeOut(tween(110))
                     },
                     modifier = Modifier.fillMaxSize(),
                     label = "libraryFoldersViewMorph"
@@ -2786,7 +2771,6 @@ fun LibraryScreen(
                                             .clip(RoundedCornerShape(18.dp))
                                             .background(cardBg)
                                             .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
-                                            .pressScale()
                                             .combinedClickable(
                                                 onClick = {
                                                     manager.triggerHapticFeedback(false)
@@ -2983,7 +2967,7 @@ fun LibraryScreen(
 }
 // --- END OF PART 1 (Append Part 2 directly below this line) ---
 // =========================================================================
-// 📌 PLAYLIST DETAIL SCREEN (Synchronous Sort + Animated View Mode Morph)
+// 📌 PLAYLIST DETAIL SCREEN (Synchronous Sort + Fast View Mode Morph)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3071,7 +3055,6 @@ fun PlaylistDetailScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .pressScale(scaleDown = 0.90f)
                             .clip(CircleShape)
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape)
@@ -3163,8 +3146,7 @@ fun PlaylistDetailScreen(
                 AnimatedContent(
                     targetState = manager.playlistInnerViewMode,
                     transitionSpec = {
-                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.97f, animationSpec = MelovishMotion.spatialSpring())) togetherWith
-                            (fadeOut(tween(140)) + scaleOut(targetScale = 0.97f))
+                        fadeIn(tween(140)) togetherWith fadeOut(tween(110))
                     },
                     modifier = Modifier.fillMaxSize(),
                     label = "playlistDetailViewMorph"
@@ -3349,7 +3331,7 @@ fun PlaylistDetailScreen(
 }
 
 // =========================================================================
-// 📌 FOLDER SONGS SCREEN (Synchronous Sort + Animated View Mode Morph)
+// 📌 FOLDER SONGS SCREEN (Synchronous Sort + Fast View Mode Morph)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3417,7 +3399,6 @@ fun FolderSongsScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .pressScale(scaleDown = 0.90f)
                             .clip(CircleShape)
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape)
@@ -3511,8 +3492,7 @@ fun FolderSongsScreen(
                 AnimatedContent(
                     targetState = manager.folderInnerViewMode,
                     transitionSpec = {
-                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.97f, animationSpec = MelovishMotion.spatialSpring())) togetherWith
-                            (fadeOut(tween(140)) + scaleOut(targetScale = 0.97f))
+                        fadeIn(tween(140)) togetherWith fadeOut(tween(110))
                     },
                     modifier = Modifier.fillMaxSize(),
                     label = "folderSongsViewMorph"
@@ -4020,7 +4000,7 @@ fun ManagePlaylistsDialog(
                                                                 } else {
                                                                     statusBanner = "\"${pl.name}\" is already at top"
                                                                 }
-                                                                scope.launch { swipeOffsetX.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.8f)) }
+                                                                scope.launch { swipeOffsetX.animateTo(0f, spring(stiffness = 650f, dampingRatio = 0.85f)) }
                                                             } else if (finalX <= -swipeThresholdPx) {
                                                                 val idx = tempList.indexOfFirst { it.id == pl.id }
                                                                 if (idx != -1) {
@@ -4031,7 +4011,7 @@ fun ManagePlaylistsDialog(
                                                                 }
                                                                 scope.launch { swipeOffsetX.snapTo(0f) }
                                                             } else {
-                                                                scope.launch { swipeOffsetX.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.8f)) }
+                                                                scope.launch { swipeOffsetX.animateTo(0f, spring(stiffness = 650f, dampingRatio = 0.85f)) }
                                                             }
                                                         }
                                                         break
@@ -4235,8 +4215,8 @@ private fun ManagePlaylistsStatusPills(
     ) {
         AnimatedVisibility(
             visible = undoRemovedPlaylist != null,
-            enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
-            exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it })
+            enter = fadeIn(tween(140)) + slideInVertically(initialOffsetY = { it }),
+            exit = fadeOut(tween(120)) + slideOutVertically(targetOffsetY = { it })
         ) {
             undoRemovedPlaylist?.let { (origIdx, removedPl) ->
                 Row(
@@ -4275,8 +4255,8 @@ private fun ManagePlaylistsStatusPills(
 
         AnimatedVisibility(
             visible = statusBanner != null && undoRemovedPlaylist == null,
-            enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
-            exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it })
+            enter = fadeIn(tween(140)) + slideInVertically(initialOffsetY = { it }),
+            exit = fadeOut(tween(120)) + slideOutVertically(targetOffsetY = { it })
         ) {
             Box(
                 modifier = Modifier
@@ -4426,7 +4406,6 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                                     if (allUnpinnedSelected) accentBorderBrush else glassBorderBrush,
                                     RoundedCornerShape(10.dp)
                                 )
-                                .pressScale()
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     if (allUnpinnedSelected) {
@@ -4502,22 +4481,16 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         val isSel = folder in selectedFolders
                         val fColor = manager.getFolderColor(folder)
                         val count = folderCountsByName[folder] ?: 0
-                        val rowBg by animateColorAsState(
-                            targetValue = if (isSel) accent.copy(alpha = 0.16f) else cardBg,
-                            animationSpec = MelovishMotion.effectSpring(),
-                            label = "createPlFolderBg_$folder"
-                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(rowBg)
+                                .background(if (isSel) accent.copy(alpha = 0.16f) else cardBg)
                                 .border(
                                     width = if (isSel) 1.5.dp else 1.1.dp,
                                     brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                     shape = RoundedCornerShape(14.dp)
                                 )
-                                .pressScale()
                                 .combinedClickable(
                                     onClick = {
                                         manager.triggerHapticFeedback(false)
@@ -4745,7 +4718,7 @@ fun SquareAlbumOverlayCard(
     val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
     val artAlpha by animateFloatAsState(
         targetValue = if (safeBmp != null && artRevealed) 1f else 0f,
-        animationSpec = tween(160),
+        animationSpec = tween(140),
         label = "sqArtReveal_${song.id}"
     )
 
@@ -4760,7 +4733,6 @@ fun SquareAlbumOverlayCard(
                 brush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
                 shape = RoundedCornerShape(18.dp)
             )
-            .pressScale(scaleDown = 0.96f)
             .combinedClickable(
                 onClick = { onPlay() },
                 onLongClick = { onLongClick() }
@@ -4791,7 +4763,7 @@ fun SquareAlbumOverlayCard(
                     .border(1.5.dp, if (isSelected) Color.White else Color.White.copy(alpha = 0.7f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = isSelected,
                     enter = scaleIn(initialScale = 0.4f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(100)),
                     exit = scaleOut(targetScale = 0.4f) + fadeOut(tween(80))
@@ -4835,7 +4807,7 @@ fun SquareAlbumOverlayCard(
                     )
                 }
                 if (!isSelectionMode) {
-                    Box(modifier = Modifier.bounceClick { onMenuClick() }.padding(start = 4.dp)) {
+                    Box(modifier = Modifier.clickable { onMenuClick() }.padding(start = 4.dp)) {
                         Text("⋮", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                 }
@@ -4874,7 +4846,7 @@ fun HeroAlbumCard(
     val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
     val artAlpha by animateFloatAsState(
         targetValue = if (safeBmp != null && artRevealed) 1f else 0f,
-        animationSpec = tween(160),
+        animationSpec = tween(140),
         label = "heroArtReveal_${song.id}"
     )
 
@@ -4889,7 +4861,6 @@ fun HeroAlbumCard(
                 brush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
                 shape = RoundedCornerShape(20.dp)
             )
-            .pressScale(scaleDown = 0.96f)
             .combinedClickable(
                 onClick = { onPlay() },
                 onLongClick = { onLongClick() }
@@ -4920,7 +4891,7 @@ fun HeroAlbumCard(
                     .border(1.5.dp, if (isSelected) Color.White else Color.White.copy(alpha = 0.7f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = isSelected,
                     enter = scaleIn(initialScale = 0.4f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(100)),
                     exit = scaleOut(targetScale = 0.4f) + fadeOut(tween(80))
@@ -4956,7 +4927,7 @@ fun HeroAlbumCard(
                     modifier = Modifier.weight(1f)
                 )
                 if (!isSelectionMode) {
-                    Box(modifier = Modifier.bounceClick { onMenuClick() }.padding(start = 6.dp)) {
+                    Box(modifier = Modifier.clickable { onMenuClick() }.padding(start = 6.dp)) {
                         Text("⋮", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)
                     }
                 }
@@ -5059,22 +5030,16 @@ fun GridSizeDialog(
                     Pair(GridViewMode.HERO_GRID, "Hero Album Grid")
                 ).forEach { (mode, name) ->
                     val isSel = currentMode == mode
-                    val rowBg by animateColorAsState(
-                        targetValue = if (isSel) accent.copy(alpha = 0.16f) else Color.Transparent,
-                        animationSpec = MelovishMotion.effectSpring(),
-                        label = "gridModeBg_${mode.name}"
-                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(rowBg)
+                            .background(if (isSel) accent.copy(alpha = 0.16f) else Color.Transparent)
                             .border(
                                 width = if (isSel) 1.2.dp else 0.dp,
                                 color = if (isSel) accent.copy(alpha = 0.5f) else Color.Transparent,
                                 shape = RoundedCornerShape(14.dp)
                             )
-                            .pressScale()
                             .clickable {
                                 manager.triggerHapticFeedback(false)
                                 onSelectMode(mode)
@@ -5201,7 +5166,6 @@ fun FolderColorDialog(
                                     .clip(CircleShape)
                                     .background(color)
                                     .border(2.dp, if (isSel) Color.White else Color.Transparent, CircleShape)
-                                    .pressScale(scaleDown = 0.90f)
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         onColorSelected(color)
@@ -5225,7 +5189,6 @@ fun FolderColorDialog(
                                     .clip(CircleShape)
                                     .background(color)
                                     .border(2.dp, if (isSel) Color.White else Color.Transparent, CircleShape)
-                                    .pressScale(scaleDown = 0.90f)
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         onColorSelected(color)
@@ -5239,7 +5202,6 @@ fun FolderColorDialog(
                                 .clip(CircleShape)
                                 .background(Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)))
                                 .border(2.dp, Color.White, CircleShape)
-                                .pressScale(scaleDown = 0.90f)
                                 .clickable { onOpenRainbowPicker() },
                             contentAlignment = Alignment.Center
                         ) {
@@ -5358,7 +5320,6 @@ fun FavouritePlaylistLongPressDialog(
                                     .clip(CircleShape)
                                     .background(color)
                                     .border(2.dp, if (isSel) Color.White else Color.Transparent, CircleShape)
-                                    .pressScale(scaleDown = 0.90f)
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         manager.updatePlaylistColorOnly(playlist, color.toArgb().toLong())
@@ -5378,7 +5339,6 @@ fun FavouritePlaylistLongPressDialog(
                                     .clip(CircleShape)
                                     .background(color)
                                     .border(2.dp, if (isSel) Color.White else Color.Transparent, CircleShape)
-                                    .pressScale(scaleDown = 0.90f)
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         manager.updatePlaylistColorOnly(playlist, color.toArgb().toLong())
@@ -5392,7 +5352,6 @@ fun FavouritePlaylistLongPressDialog(
                                 .clip(CircleShape)
                                 .background(Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)))
                                 .border(2.dp, Color.White, CircleShape)
-                                .pressScale(scaleDown = 0.90f)
                                 .clickable { onOpenRainbowPicker() },
                             contentAlignment = Alignment.Center
                         ) {
@@ -5555,7 +5514,6 @@ fun LibraryFolderSquareCard(
             .clip(RoundedCornerShape(18.dp))
             .background(cardBg)
             .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
-            .pressScale(scaleDown = 0.96f)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -5768,7 +5726,7 @@ fun SearchScreen(
         AnimatedContent(
             targetState = query.isBlank(),
             transitionSpec = {
-                fadeIn(tween(180)) togetherWith fadeOut(tween(130))
+                fadeIn(tween(140)) togetherWith fadeOut(tween(110))
             },
             modifier = Modifier.weight(1f),
             label = "searchModeTransition"
@@ -5808,7 +5766,6 @@ fun SearchScreen(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(Color(0x1AEF4444))
-                                            .pressScale()
                                             .clickable {
                                                 manager.triggerHapticFeedback(true)
                                                 clearAllHistory()
@@ -5830,11 +5787,10 @@ fun SearchScreen(
                                     items(searchHistory, key = { it }) { historyQuery ->
                                         Row(
                                             modifier = Modifier
-                                                .animateItemPlacement(spring(stiffness = 600f, dampingRatio = 0.85f))
+                                                .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(cardBg)
                                                 .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                                .pressScale()
                                                 .clickable {
                                                     manager.triggerHapticFeedback(false)
                                                     query = historyQuery
@@ -6004,7 +5960,7 @@ fun PlaylistAddSearchDialog(
                     onItemSelected = { selectedTab = it },
                     manager = manager,
                     height = 42.dp,
-                    cornerRadius = 14.dp,
+                    cornerRadius = 21.dp,
                     fontSize = 12.5.sp
                 )
 
@@ -6013,9 +5969,7 @@ fun PlaylistAddSearchDialog(
                 AnimatedContent(
                     targetState = selectedTab,
                     transitionSpec = {
-                        val dir = if (targetState > initialState) 1 else -1
-                        (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it / 3 * dir } + fadeIn(tween(180))) togetherWith
-                            (slideOutHorizontally(animationSpec = tween(140)) { -it / 3 * dir } + fadeOut(tween(120)))
+                        fadeIn(tween(130)) togetherWith fadeOut(tween(100))
                     },
                     modifier = Modifier.weight(1f),
                     label = "playlistAddSearchTabSlide"
@@ -6052,7 +6006,6 @@ fun PlaylistAddSearchDialog(
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(cardBg)
                                                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                                .pressScale()
                                                 .clickable {
                                                     manager.triggerHapticFeedback(false)
                                                     if (isAdded) manager.removeSongFromPlaylist(s.id, playlist) else manager.addSongToPlaylist(s.id, playlist)
@@ -6085,7 +6038,6 @@ fun PlaylistAddSearchDialog(
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(cardBg)
                                             .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                            .pressScale()
                                             .padding(12.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
@@ -6136,7 +6088,6 @@ fun PlaylistAddSearchDialog(
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(cardBg)
                                             .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                            .pressScale()
                                             .padding(12.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
@@ -6221,8 +6172,7 @@ fun FilteredSongsScreen(
             AnimatedContent(
                 targetState = currentViewMode,
                 transitionSpec = {
-                    (fadeIn(tween(180)) + scaleIn(initialScale = 0.97f, animationSpec = MelovishMotion.spatialSpring())) togetherWith
-                        (fadeOut(tween(140)) + scaleOut(targetScale = 0.97f))
+                    fadeIn(tween(140)) togetherWith fadeOut(tween(110))
                 },
                 modifier = Modifier.fillMaxSize(),
                 label = "filteredSongsViewMorph"
@@ -6366,7 +6316,7 @@ fun FilteredSongsScreen(
 }
 
 // =========================================================================
-// 📌 SONG ACTION MODAL & DIALOGS (AnimatedSheetContainer)
+// 📌 SONG ACTION MODAL & DIALOGS (Zero-Lag AnimatedSheetContainer)
 // =========================================================================
 
 @UnstableApi
@@ -6464,7 +6414,6 @@ fun ModalActionRow(icon: String, title: String, color: Color, onClick: () -> Uni
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .pressScale(scaleDown = 0.97f)
             .clickable { onClick() }
             .padding(vertical = 10.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -6609,7 +6558,6 @@ fun BottomNavBar(
                     .offset { IntOffset(animatedPillX.roundToInt(), 0) }
                     .width(pillWidthDp)
                     .fillMaxHeight()
-                    .shadow(8.dp, pillShape, spotColor = accent.copy(alpha = 0.35f))
                     .clip(pillShape)
                     .background(pillGradient)
                     .border(1.2.dp, pillRim, pillShape)
@@ -6640,7 +6588,6 @@ fun BottomNavBar(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(pillShape)
-                        .pressScale(scaleDown = 0.93f)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -6729,7 +6676,7 @@ fun RecentlyPlayedCard(song: Song, manager: MusicManager, onClick: () -> Unit) {
     val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
     val artAlpha by animateFloatAsState(
         targetValue = if (safeBmp != null && artRevealed) 1f else 0f,
-        animationSpec = tween(160),
+        animationSpec = tween(140),
         label = "recentArtReveal_${song.id}"
     )
 
@@ -6740,7 +6687,6 @@ fun RecentlyPlayedCard(song: Song, manager: MusicManager, onClick: () -> Unit) {
             .clip(RoundedCornerShape(20.dp))
             .background(Color(0xFF1E293B))
             .border(1.2.dp, glassBorderBrush, RoundedCornerShape(20.dp))
-            .pressScale(scaleDown = 0.95f)
             .clickable { onClick() }
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -6917,20 +6863,12 @@ fun UniversalSongRow(
     val isPlayingThis = manager.currentSong?.id == song.id
     val accent = manager.accentColor
 
-    val textColor by animateColorAsState(
-        targetValue = if (isSelected || isPlayingThis) accent else manager.getCurrentTextColor(),
-        animationSpec = MelovishMotion.effectSpring(),
-        label = "songRowText_${song.id}"
-    )
-    val cardBg by animateColorAsState(
-        targetValue = when {
-            isSelected -> accent.copy(alpha = 0.20f)
-            isPlayingThis -> accent.copy(alpha = 0.12f)
-            else -> manager.getCurrentSurfaceColor()
-        },
-        animationSpec = MelovishMotion.effectSpring(),
-        label = "songRowBg_${song.id}"
-    )
+    val textColor = if (isSelected || isPlayingThis) accent else manager.getCurrentTextColor()
+    val cardBg = when {
+        isSelected -> accent.copy(alpha = 0.20f)
+        isPlayingThis -> accent.copy(alpha = 0.12f)
+        else -> manager.getCurrentSurfaceColor()
+    }
     val glassBorderBrush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush()
 
     val cachedArt = remember(song.id) { manager.getCachedAlbumArt(song.id) }
@@ -6946,7 +6884,7 @@ fun UniversalSongRow(
     val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
     val artAlpha by animateFloatAsState(
         targetValue = if (safeBmp != null && artRevealed) 1f else 0f,
-        animationSpec = tween(160),
+        animationSpec = tween(140),
         label = "songRowArtReveal_${song.id}"
     )
 
@@ -6956,7 +6894,6 @@ fun UniversalSongRow(
             .clip(RoundedCornerShape(16.dp))
             .background(cardBg)
             .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-            .pressScale()
             .combinedClickable(
                 onClick = { onPlay() },
                 onLongClick = { onLongClick() }
@@ -7020,7 +6957,7 @@ fun UniversalSongRow(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .bounceClick { onMenuClick() },
+                    .clickable { onMenuClick() },
                 contentAlignment = Alignment.Center
             ) {
                 Text("⋮", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)

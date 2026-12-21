@@ -7,7 +7,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -29,7 +28,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -216,14 +214,12 @@ private fun SettingsCardSlot(
     }
 
     Column(
-        modifier = cardModifier
-            .animateContentSize(animationSpec = MelovishMotion.intSizeSpring())
-            .padding(
-                start = 18.dp,
-                end = 18.dp,
-                top = innerTopPadding,
-                bottom = innerBottomPadding
-            ),
+        modifier = cardModifier.padding(
+            start = 18.dp,
+            end = 18.dp,
+            top = innerTopPadding,
+            bottom = innerBottomPadding
+        ),
         content = content
     )
 }
@@ -351,11 +347,11 @@ fun SettingsScreen(
             transitionSpec = {
                 val isForward = targetState != null
                 if (isForward) {
-                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it } + fadeIn(tween(180))) togetherWith
-                        (slideOutHorizontally(animationSpec = tween(220, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(150)))
+                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it } + fadeIn(tween(150))) togetherWith
+                        (slideOutHorizontally(animationSpec = tween(180, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(120)))
                 } else {
-                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { -it / 4 } + fadeIn(tween(180))) togetherWith
-                        (slideOutHorizontally(animationSpec = tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140)))
+                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { -it / 4 } + fadeIn(tween(150))) togetherWith
+                        (slideOutHorizontally(animationSpec = tween(170, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(120)))
                 }
             },
             label = "settingsSubScreenTransition"
@@ -417,7 +413,6 @@ fun SettingsScreen(
                                     .clip(RoundedCornerShape(22.dp))
                                     .background(cardBg)
                                     .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
-                                    .pressScale()
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         onOpenProfile()
@@ -471,7 +466,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 2. Appearance Section (Apple Liquid Glass Sliding Pills + Compact Morph Nav Toggle)
+                        // 2. Appearance Section (Clean Full-Capsule Liquid Glass Pills + Compact Morph Nav Toggle)
                         item(key = "appearance_section", contentType = "appearance_card") {
                             SettingsCardSlot(
                                 position = SettingsCardPosition.SINGLE,
@@ -492,7 +487,7 @@ fun SettingsScreen(
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                // Apple Liquid Glass Sliding Pill for Theme Mode (Supports Tap + Long-Press for Variants)
+                                // Clean Full-Capsule Apple Liquid Glass Sliding Pill (No Muddy Shadow Smudge)
                                 val selectedThemeIdx = themeModes.indexOf(manager.themeMode).coerceAtLeast(0)
                                 var themeBarWidthPx by remember { mutableIntStateOf(0) }
                                 val density = LocalDensity.current
@@ -504,15 +499,16 @@ fun SettingsScreen(
                                     animationSpec = MelovishMotion.pillSpring(),
                                     label = "themeGlassPillX"
                                 )
-                                val themePillShape = RoundedCornerShape(12.dp)
+                                val themeOuterShape = RoundedCornerShape(25.dp)
+                                val themePillShape = RoundedCornerShape(21.dp)
 
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(50.dp)
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(themeOuterShape)
                                         .background(cardBg)
-                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                        .border(1.2.dp, glassBorderBrush, themeOuterShape)
                                         .onSizeChanged { themeBarWidthPx = it.width }
                                         .padding(insetDp)
                                 ) {
@@ -523,13 +519,12 @@ fun SettingsScreen(
                                                 .offset { IntOffset(animatedThemePillX.roundToInt(), 0) }
                                                 .width(pillWidthDp)
                                                 .fillMaxHeight()
-                                                .shadow(6.dp, themePillShape, spotColor = accent.copy(alpha = 0.40f))
                                                 .clip(themePillShape)
                                                 .background(
                                                     Brush.verticalGradient(
                                                         listOf(
-                                                            accent.copy(alpha = if (isDark) 0.36f else 0.24f),
-                                                            accent.copy(alpha = if (isDark) 0.20f else 0.12f)
+                                                            accent.copy(alpha = if (isDark) 0.34f else 0.22f),
+                                                            accent.copy(alpha = if (isDark) 0.18f else 0.10f)
                                                         )
                                                     )
                                                 )
@@ -537,8 +532,8 @@ fun SettingsScreen(
                                                     1.1.dp,
                                                     Brush.verticalGradient(
                                                         listOf(
-                                                            Color.White.copy(alpha = if (isDark) 0.50f else 0.92f),
-                                                            accent.copy(alpha = 0.50f)
+                                                            Color.White.copy(alpha = if (isDark) 0.55f else 0.95f),
+                                                            accent.copy(alpha = 0.45f)
                                                         )
                                                     ),
                                                     themePillShape
@@ -559,7 +554,6 @@ fun SettingsScreen(
                                                     .weight(1f)
                                                     .fillMaxHeight()
                                                     .clip(themePillShape)
-                                                    .pressScale(scaleDown = 0.94f)
                                                     .combinedClickable(
                                                         onClick = {
                                                             manager.triggerHapticFeedback(false)
@@ -601,7 +595,7 @@ fun SettingsScreen(
                                                                 LightThemeSubStyle.LILAC_FROST -> "Lilac"
                                                                 LightThemeSubStyle.CUSTOM -> "Custom"
                                                             },
-                                                            color = accent.copy(alpha = 0.8f),
+                                                            color = accent.copy(alpha = 0.85f),
                                                             fontSize = 9.sp
                                                         )
                                                     }
@@ -623,7 +617,7 @@ fun SettingsScreen(
                                     paletteColors.forEach { col ->
                                         val isSel = manager.accentColor == col
                                         val swatchScale by animateFloatAsState(
-                                            targetValue = if (isSel) 1.16f else 1.0f,
+                                            targetValue = if (isSel) 1.15f else 1.0f,
                                             animationSpec = MelovishMotion.snappySpring(),
                                             label = "paletteSwatchScale_${col.hashCode()}"
                                         )
@@ -637,7 +631,6 @@ fun SettingsScreen(
                                                 .clip(CircleShape)
                                                 .background(col)
                                                 .border(2.dp, if (isSel) Color.White else Color.Transparent, CircleShape)
-                                                .pressScale(scaleDown = 0.90f)
                                                 .clickable {
                                                     manager.triggerHapticFeedback(false)
                                                     manager.updateAccent(col)
@@ -651,7 +644,6 @@ fun SettingsScreen(
                                             .clip(CircleShape)
                                             .background(rainbowBrush)
                                             .border(2.dp, Color.White, CircleShape)
-                                            .pressScale(scaleDown = 0.90f)
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
                                                 onOpenAccentPicker()
@@ -672,7 +664,7 @@ fun SettingsScreen(
                                     onItemSelected = { idx -> manager.setStartupTab(startupTabs[idx].first) },
                                     manager = manager,
                                     height = 42.dp,
-                                    cornerRadius = 14.dp,
+                                    cornerRadius = 21.dp,
                                     fontSize = 12.5.sp
                                 )
 
@@ -695,7 +687,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 3. Frosted Glass Styling Section (Below Appearance, Above Player Settings)
+                        // 3. Frosted Glass Styling Section
                         item(key = "frosted_glass_section", contentType = "frosted_glass_card") {
                             SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
                                 SettingSwitchRow(
@@ -1164,21 +1156,15 @@ fun SettingsScreen(
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             items(playerLayouts, key = { it.name }) { layout ->
                                                 val isSel = manager.musicPlayerLayout == layout
-                                                val chipBg by animateColorAsState(
-                                                    targetValue = if (isSel) accent else cardBg,
-                                                    animationSpec = MelovishMotion.effectSpring(),
-                                                    label = "layoutChipBg_${layout.name}"
-                                                )
                                                 Box(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(12.dp))
-                                                        .background(chipBg)
+                                                        .background(if (isSel) accent else cardBg)
                                                         .border(
                                                             width = 1.2.dp,
                                                             brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                                             shape = RoundedCornerShape(12.dp)
                                                         )
-                                                        .pressScale()
                                                         .clickable {
                                                             manager.triggerHapticFeedback(false)
                                                             manager.setMusicPlayerLayout(layout)
@@ -1237,21 +1223,15 @@ fun SettingsScreen(
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             items(transitionEffects, key = { it.name }) { effect ->
                                                 val isSel = manager.pagerTransitionEffect == effect
-                                                val chipBg by animateColorAsState(
-                                                    targetValue = if (isSel) accent else cardBg,
-                                                    animationSpec = MelovishMotion.effectSpring(),
-                                                    label = "pagerEffectChipBg_${effect.name}"
-                                                )
                                                 Box(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(12.dp))
-                                                        .background(chipBg)
+                                                        .background(if (isSel) accent else cardBg)
                                                         .border(
                                                             width = 1.2.dp,
                                                             brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                                             shape = RoundedCornerShape(12.dp)
                                                         )
-                                                        .pressScale()
                                                         .clickable {
                                                             manager.triggerHapticFeedback(false)
                                                             manager.selectCustomPagerTransition(effect)
@@ -1493,7 +1473,7 @@ fun SettingsScreen(
                                     },
                                     manager = manager,
                                     height = 46.dp,
-                                    cornerRadius = 15.dp,
+                                    cornerRadius = 23.dp,
                                     fontSize = 12.5.sp
                                 )
                             }
@@ -1881,22 +1861,16 @@ fun DarkThemeVariantDialog(
 
                 darkOptions.forEach { (style, textPair, swatchColor) ->
                     val isSel = currentStyle == style
-                    val rowBg by animateColorAsState(
-                        targetValue = if (isSel) accent.copy(alpha = 0.15f) else cardBg,
-                        animationSpec = MelovishMotion.effectSpring(),
-                        label = "darkOptBg_${style.name}"
-                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(rowBg)
+                            .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
                             .border(
                                 width = 1.2.dp,
                                 brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                 shape = RoundedCornerShape(14.dp)
                             )
-                            .pressScale()
                             .clickable { onSelect(style) }
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1920,22 +1894,16 @@ fun DarkThemeVariantDialog(
                     }
                 }
 
-                val customBg by animateColorAsState(
-                    targetValue = if (currentStyle == DarkThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg,
-                    animationSpec = MelovishMotion.effectSpring(),
-                    label = "darkCustomOptBg"
-                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(customBg)
+                        .background(if (currentStyle == DarkThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg)
                         .border(
                             width = 1.2.dp,
                             brush = if (currentStyle == DarkThemeSubStyle.CUSTOM) accentBorderBrush else glassBorderBrush,
                             shape = RoundedCornerShape(14.dp)
                         )
-                        .pressScale()
                         .clickable { onOpenColorWheel() }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2029,22 +1997,16 @@ fun LightThemeVariantDialog(
 
                 lightOptions.forEach { (style, textPair, swatchColor) ->
                     val isSel = currentStyle == style
-                    val rowBg by animateColorAsState(
-                        targetValue = if (isSel) accent.copy(alpha = 0.15f) else cardBg,
-                        animationSpec = MelovishMotion.effectSpring(),
-                        label = "lightOptBg_${style.name}"
-                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(rowBg)
+                            .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
                             .border(
                                 width = 1.2.dp,
                                 brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                 shape = RoundedCornerShape(14.dp)
                             )
-                            .pressScale()
                             .clickable { onSelect(style) }
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2068,22 +2030,16 @@ fun LightThemeVariantDialog(
                     }
                 }
 
-                val customBg by animateColorAsState(
-                    targetValue = if (currentStyle == LightThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg,
-                    animationSpec = MelovishMotion.effectSpring(),
-                    label = "lightCustomOptBg"
-                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(customBg)
+                        .background(if (currentStyle == LightThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg)
                         .border(
                             width = 1.2.dp,
                             brush = if (currentStyle == LightThemeSubStyle.CUSTOM) accentBorderBrush else glassBorderBrush,
                             shape = RoundedCornerShape(14.dp)
                         )
-                        .pressScale()
                         .clickable { onOpenColorWheel() }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2155,7 +2111,7 @@ fun SettingSwitchRow(
 }
 
 // =========================================================================
-// 📌 MANAGE HIDDEN FOLDERS FULL SCREEN (With Smooth Hide-Audio Glide Animation)
+// 📌 MANAGE HIDDEN FOLDERS FULL SCREEN (120Hz Glide Animation)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2221,19 +2177,13 @@ fun ManageHiddenFoldersFullScreen(
 
                 items(items = hiddenList, key = { "hidden_$it" }, contentType = { "hidden_folder_row" }) { folder ->
                     val fColor = manager.getFolderColor(folder)
-                    val rowBg by animateColorAsState(
-                        targetValue = if (isDark) Color(0x1AE53935) else Color.White,
-                        animationSpec = MelovishMotion.effectSpring(),
-                        label = "hiddenFolderBg_$folder"
-                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
+                            .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
                             .clip(RoundedCornerShape(18.dp))
-                            .background(rowBg)
+                            .background(if (isDark) Color(0x1AE53935) else Color.White)
                             .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(18.dp))
-                            .pressScale()
                             .clickable {
                                 manager.triggerHapticFeedback(false)
                                 manager.toggleHideFolder(folder)
@@ -2270,11 +2220,10 @@ fun ManageHiddenFoldersFullScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
+                        .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
                         .clip(RoundedCornerShape(18.dp))
                         .background(cardBg)
                         .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
-                        .pressScale()
                         .clickable {
                             manager.triggerHapticFeedback(false)
                             manager.toggleHideFolder(folder)
@@ -2422,7 +2371,6 @@ fun ManageHiddenAudioFullScreen(
                         .clip(RoundedCornerShape(18.dp))
                         .background(cardBg)
                         .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
-                        .animateContentSize(animationSpec = MelovishMotion.intSizeSpring())
                         .padding(14.dp)
                 ) {
                     Row(
@@ -2486,7 +2434,6 @@ fun ManageHiddenAudioFullScreen(
                                                 brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                                 shape = RoundedCornerShape(10.dp)
                                             )
-                                            .pressScale()
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
                                                 isCustomDurationSelected = false
@@ -2517,7 +2464,6 @@ fun ManageHiddenAudioFullScreen(
                                             brush = if (isCustomDurationSelected) accentBorderBrush else glassBorderBrush,
                                             shape = RoundedCornerShape(10.dp)
                                         )
-                                        .pressScale()
                                         .clickable {
                                             manager.triggerHapticFeedback(false)
                                             isCustomDurationSelected = true
@@ -2586,11 +2532,10 @@ fun ManageHiddenAudioFullScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
+                            .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
                             .clip(RoundedCornerShape(18.dp))
                             .background(if (isDark) Color(0x1AE53935) else Color.White)
                             .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(18.dp))
-                            .pressScale()
                             .clickable {
                                 manager.triggerHapticFeedback(false)
                                 manager.toggleHideAudio(song.id)
@@ -2626,11 +2571,10 @@ fun ManageHiddenAudioFullScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
+                        .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
                         .clip(RoundedCornerShape(18.dp))
                         .background(cardBg)
                         .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
-                        .pressScale()
                         .clickable {
                             manager.triggerHapticFeedback(false)
                             manager.toggleHideAudio(song.id)
@@ -2655,7 +2599,7 @@ fun ManageHiddenAudioFullScreen(
 }
 
 // =========================================================================
-// 📌 SHUFFLE BLACKLIST MANAGER SCREEN (Liquid Glass Tabs + Hide-Audio Glide)
+// 📌 SHUFFLE BLACKLIST MANAGER SCREEN (Liquid Glass Tabs + 120Hz Glide)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2742,13 +2686,13 @@ fun ManageShuffleBlacklistFullScreen(
             onItemSelected = { selectedTab = it },
             manager = manager,
             height = 42.dp,
-            cornerRadius = 15.dp
+            cornerRadius = 21.dp
         )
 
         AnimatedVisibility(
             visible = selectedTab == 1,
-            enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(150)),
-            exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(120))
+            enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(140)),
+            exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(110))
         ) {
             Column {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2775,9 +2719,7 @@ fun ManageShuffleBlacklistFullScreen(
         AnimatedContent(
             targetState = selectedTab,
             transitionSpec = {
-                val dir = if (targetState > initialState) 1 else -1
-                (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it / 3 * dir } + fadeIn(tween(180))) togetherWith
-                    (slideOutHorizontally(animationSpec = tween(150)) { -it / 3 * dir } + fadeOut(tween(130)))
+                fadeIn(tween(130)) togetherWith fadeOut(tween(100))
             },
             modifier = Modifier.weight(1f),
             label = "shuffleBlacklistTabSlide"
@@ -2794,19 +2736,13 @@ fun ManageShuffleBlacklistFullScreen(
                             Text("Skipped in Shuffle (${blFolders.size}) — Tap to Include", color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                         items(blFolders, key = { "bl_f_$it" }, contentType = { "bl_folder_row" }) { folder ->
-                            val rowBg by animateColorAsState(
-                                targetValue = if (isDark) Color(0x1AE53935) else Color.White,
-                                animationSpec = MelovishMotion.effectSpring(),
-                                label = "blFolderBg_$folder"
-                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
+                                    .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(rowBg)
+                                    .background(if (isDark) Color(0x1AE53935) else Color.White)
                                     .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(16.dp))
-                                    .pressScale()
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         manager.toggleShuffleBlacklistFolder(folder)
@@ -2835,11 +2771,10 @@ fun ManageShuffleBlacklistFullScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
+                                .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                                .pressScale()
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     manager.toggleShuffleBlacklistFolder(folder)
@@ -2869,19 +2804,13 @@ fun ManageShuffleBlacklistFullScreen(
                             Text("Skipped in Shuffle (${blSongs.size}) — Tap to Include", color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                         items(blSongs, key = { "bl_s_${it.id}" }, contentType = { "bl_song_row" }) { song ->
-                            val rowBg by animateColorAsState(
-                                targetValue = if (isDark) Color(0x1AE53935) else Color.White,
-                                animationSpec = MelovishMotion.effectSpring(),
-                                label = "blSongBg_${song.id}"
-                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
+                                    .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(rowBg)
+                                    .background(if (isDark) Color(0x1AE53935) else Color.White)
                                     .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(16.dp))
-                                    .pressScale()
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         manager.toggleShuffleBlacklistSong(song.id)
@@ -2906,11 +2835,10 @@ fun ManageShuffleBlacklistFullScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
+                                .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                                .pressScale()
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     manager.toggleShuffleBlacklistSong(song.id)

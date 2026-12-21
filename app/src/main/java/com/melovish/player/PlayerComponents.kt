@@ -117,6 +117,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -178,15 +179,15 @@ import kotlin.math.sin
 // =========================================================================
 
 object MelovishMotion {
-    fun <T> spatialSpring(): SpringSpec<T> = spring(dampingRatio = 0.82f, stiffness = 480f)
-    fun <T> snappySpring(): SpringSpec<T> = spring(dampingRatio = 0.76f, stiffness = 620f)
-    fun <T> pillSpring(): SpringSpec<T> = spring(dampingRatio = 0.78f, stiffness = 460f)
-    fun <T> effectSpring(): SpringSpec<T> = spring(dampingRatio = 1.0f, stiffness = 700f)
-    fun intSizeSpring(): SpringSpec<IntSize> = spring(dampingRatio = 0.84f, stiffness = 520f)
-    fun intOffsetSpring(): SpringSpec<IntOffset> = spring(dampingRatio = 0.86f, stiffness = 540f)
+    fun <T> spatialSpring(): SpringSpec<T> = spring(dampingRatio = 0.88f, stiffness = 700f)
+    fun <T> snappySpring(): SpringSpec<T> = spring(dampingRatio = 0.82f, stiffness = 820f)
+    fun <T> pillSpring(): SpringSpec<T> = spring(dampingRatio = 0.85f, stiffness = 720f)
+    fun <T> effectSpring(): SpringSpec<T> = spring(dampingRatio = 1.0f, stiffness = 950f)
+    fun intSizeSpring(): SpringSpec<IntSize> = spring(dampingRatio = 0.92f, stiffness = 760f)
+    fun intOffsetSpring(): SpringSpec<IntOffset> = spring(dampingRatio = 0.92f, stiffness = 780f)
 }
 
-// Non-consuming tactile squish modifier (works cleanly alongside clickable, combinedClickable & LazyColumn)
+// Non-consuming tactile squish modifier (use on buttons, pills, nav & modals)
 fun Modifier.pressScale(
     enabled: Boolean = true,
     scaleDown: Float = 0.965f
@@ -195,7 +196,7 @@ fun Modifier.pressScale(
     var isPressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isPressed) scaleDown else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 700f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 820f),
         label = "melovishPressScale"
     )
     this
@@ -223,7 +224,7 @@ fun LiquidGlassSegmentedBar(
     manager: MusicManager,
     modifier: Modifier = Modifier,
     height: Dp = 44.dp,
-    cornerRadius: Dp = 18.dp,
+    cornerRadius: Dp = 22.dp,
     fontSize: TextUnit = 12.5.sp
 ) {
     if (items.isEmpty()) return
@@ -246,7 +247,7 @@ fun LiquidGlassSegmentedBar(
         label = "liquidGlassPillOffset"
     )
 
-    val pillShape = RoundedCornerShape((cornerRadius - 3.dp).coerceAtLeast(8.dp))
+    val pillShape = RoundedCornerShape((cornerRadius - 3.dp).coerceAtLeast(10.dp))
     val pillRimBrush = remember(isDark, accent) {
         Brush.verticalGradient(
             listOf(
@@ -273,11 +274,6 @@ fun LiquidGlassSegmentedBar(
                     .offset { IntOffset(animatedPillOffsetPx.roundToInt(), 0) }
                     .width(pillWidthDp)
                     .fillMaxHeight()
-                    .shadow(
-                        elevation = 6.dp,
-                        shape = pillShape,
-                        spotColor = accent.copy(alpha = 0.45f)
-                    )
                     .clip(pillShape)
                     .background(
                         Brush.verticalGradient(
@@ -304,7 +300,6 @@ fun LiquidGlassSegmentedBar(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(pillShape)
-                        .pressScale(scaleDown = 0.95f)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -330,18 +325,19 @@ fun LiquidGlassSegmentedBar(
     }
 }
 
-// Unified Spring Bottom Sheet Wrapper (Synchronized Scrim Fade + Spring Slide-Up)
+// Zero-Recomposition 120Hz Spring Bottom Sheet Wrapper (Draw-Phase Scrim + Translation)
 @UnstableApi
 @Composable
 fun AnimatedSheetContainer(
     manager: MusicManager,
     onDismiss: () -> Unit,
-    scrimAlphaDark: Float = 0.42f,
-    scrimAlphaLight: Float = 0.26f,
+    scrimAlphaDark: Float = 0.52f,
+    scrimAlphaLight: Float = 0.34f,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.(requestDismiss: () -> Unit) -> Unit
 ) {
     val isDark = manager.isDarkMode
+    val targetScrimAlpha = if (isDark) scrimAlphaDark else scrimAlphaLight
     val scope = rememberCoroutineScope()
     val progress = remember { Animatable(0f) }
     var isDismissing by remember { mutableStateOf(false) }
@@ -354,7 +350,7 @@ fun AnimatedSheetContainer(
         if (!isDismissing) {
             isDismissing = true
             scope.launch {
-                progress.animateTo(0f, tween(durationMillis = 175, easing = FastOutSlowInEasing))
+                progress.animateTo(0f, tween(durationMillis = 140, easing = FastOutSlowInEasing))
                 onDismiss()
             }
         }
@@ -364,13 +360,13 @@ fun AnimatedSheetContainer(
         requestDismiss()
     }
 
-    val scrimAlpha = (if (isDark) scrimAlphaDark else scrimAlphaLight) * progress.value.coerceIn(0f, 1f)
-
     Box(
         modifier = modifier
             .fillMaxSize()
             .zIndex(999f)
-            .background(Color.Black.copy(alpha = scrimAlpha))
+            .drawBehind {
+                drawRect(Color.Black.copy(alpha = targetScrimAlpha * progress.value.coerceIn(0f, 1f)))
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -393,7 +389,7 @@ fun AnimatedSheetContainer(
     }
 }
 
-// Unified Spring Center Dialog Wrapper (Scale 0.88f -> 1f + Synchronized Scrim Fade)
+// Zero-Recomposition 120Hz Spring Center Dialog Wrapper (Draw-Phase Scrim + Scale 0.90f -> 1f)
 @UnstableApi
 @Composable
 fun AnimatedCenterDialog(
@@ -403,6 +399,7 @@ fun AnimatedCenterDialog(
     content: @Composable BoxScope.(requestDismiss: () -> Unit) -> Unit
 ) {
     val isDark = manager.isDarkMode
+    val targetScrimAlpha = if (isDark) 0.56f else 0.36f
     val scope = rememberCoroutineScope()
     val progress = remember { Animatable(0f) }
     var isDismissing by remember { mutableStateOf(false) }
@@ -415,7 +412,7 @@ fun AnimatedCenterDialog(
         if (!isDismissing) {
             isDismissing = true
             scope.launch {
-                progress.animateTo(0f, tween(durationMillis = 150, easing = FastOutSlowInEasing))
+                progress.animateTo(0f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
                 onDismiss()
             }
         }
@@ -425,13 +422,13 @@ fun AnimatedCenterDialog(
         requestDismiss()
     }
 
-    val scrimAlpha = (if (isDark) 0.48f else 0.30f) * progress.value.coerceIn(0f, 1f)
-
     Box(
         modifier = modifier
             .fillMaxSize()
             .zIndex(999f)
-            .background(Color.Black.copy(alpha = scrimAlpha))
+            .drawBehind {
+                drawRect(Color.Black.copy(alpha = targetScrimAlpha * progress.value.coerceIn(0f, 1f)))
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -442,7 +439,7 @@ fun AnimatedCenterDialog(
             modifier = Modifier
                 .graphicsLayer {
                     val p = progress.value
-                    val s = 0.88f + (0.12f * p)
+                    val s = 0.90f + (0.10f * p)
                     scaleX = s
                     scaleY = s
                     alpha = p.coerceIn(0f, 1f)
@@ -852,11 +849,7 @@ fun GlassDropdownMenuItem(
     val textColor = manager.getCurrentTextColor()
     val accent = manager.accentColor
     val itemShape = RoundedCornerShape(12.dp)
-    val itemBg by animateColorAsState(
-        targetValue = if (isSelected) accent.copy(alpha = 0.15f) else Color.Transparent,
-        animationSpec = MelovishMotion.effectSpring(),
-        label = "dropdownItemBg"
-    )
+    val itemBg = if (isSelected) accent.copy(alpha = 0.15f) else Color.Transparent
 
     DropdownMenuItem(
         text = {
@@ -877,7 +870,6 @@ fun GlassDropdownMenuItem(
             .padding(horizontal = 6.dp, vertical = 2.dp)
             .clip(itemShape)
             .background(itemBg)
-            .pressScale(scaleDown = 0.96f)
     )
 }
 
@@ -890,7 +882,7 @@ fun Modifier.bounceClick(
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (isPressed) scaleDown else 1f,
-        animationSpec = spring(stiffness = 700f, dampingRatio = 0.65f),
+        animationSpec = spring(stiffness = 780f, dampingRatio = 0.68f),
         label = "bounceClickScale"
     )
     this
@@ -994,7 +986,7 @@ fun GlassBackButton(isDark: Boolean, onClick: () -> Unit, modifier: Modifier = M
     }
 }
 
-// Glassmorphic Folder Icon (Fixed smooth top-right & glass panel corners)
+// Glassmorphic Folder Icon
 @Composable
 fun GlassmorphicFolderIcon(folderColor: Color, modifier: Modifier = Modifier) {
     Spacer(
@@ -1725,7 +1717,7 @@ private fun RetroCassetteReel(
     }
 }
 
-// Full Player Sheet with 7 Layouts (Classic, Edge, Vinyl, Minimal, Glass, Floating, Retro), Animated Background & Morphing
+// Full Player Sheet with 7 Layouts (Classic, Edge, Vinyl, Minimal, Glass, Floating, Retro), Zero-Lag Modals & Morphing
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -1915,12 +1907,6 @@ fun FullPlayerSheet(
     val isAnyPlayerDialogOpen = showMenuModal || showSpeedDialog || showSleepDialog ||
         showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog || showQueueSheet
 
-    val animatedPlayerBlur by animateDpAsState(
-        targetValue = if (isAnyPlayerDialogOpen) 22.dp else 0.dp,
-        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-        label = "playerBlurAnim"
-    )
-
     val activeLayout = manager.musicPlayerLayout
     val isGlassLayout = activeLayout == MusicPlayerLayout.GLASS
     val effectiveTextPrimary = if (isGlassLayout) Color.White else animTextPrimary
@@ -1969,21 +1955,18 @@ fun FullPlayerSheet(
             )
         }
 
-        // Animated Mesh Background Aura Layer
+        // Animated Mesh Background Aura Layer (Pauses smoothly while any dialog is open)
         if (manager.isAnimatedBackgroundEnabled) {
             AnimatedMeshBackdrop(
-                isPlaying = manager.isPlaying,
+                isPlaying = manager.isPlaying && !isAnyPlayerDialogOpen,
                 orb1Color = if (isGlassLayout) animOrb1.copy(alpha = 0.24f) else animOrb1,
                 orb2Color = if (isGlassLayout) animOrb2.copy(alpha = 0.20f) else animOrb2,
-                orb3Color = if (isGlassLayout) animOrb3.copy(alpha = 0.18f) else animOrb3,
-                modifier = Modifier.blur(animatedPlayerBlur)
+                orb3Color = if (isGlassLayout) animOrb3.copy(alpha = 0.18f) else animOrb3
             )
         }
 
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .blur(animatedPlayerBlur)
+            modifier = Modifier.fillMaxSize()
         ) {
             Box(
                 modifier = Modifier
@@ -2001,7 +1984,7 @@ fun FullPlayerSheet(
                 beyondViewportPageCount = 1,
                 flingBehavior = PagerDefaults.flingBehavior(
                     state = pagerState,
-                    snapAnimationSpec = spring(stiffness = 550f, dampingRatio = 0.85f)
+                    snapAnimationSpec = spring(stiffness = 620f, dampingRatio = 0.86f)
                 ),
                 modifier = Modifier.weight(1f).fillMaxWidth()
             ) { pageIndex ->
@@ -2032,22 +2015,22 @@ fun FullPlayerSheet(
 
                 val isCurrentActiveTrack = pageSong.id == manager.currentSong?.id
                 val isThisSongPlaying = manager.isPlaying && isCurrentActiveTrack
-                val isReactivePulseActive = isThisSongPlaying && manager.isReactiveGlowEnabled
+                val isReactivePulseActive = isThisSongPlaying && manager.isReactiveGlowEnabled && !isAnyPlayerDialogOpen
 
                 val playPauseArtScale by animateFloatAsState(
                     targetValue = if (isThisSongPlaying) 1.0f else 0.84f,
-                    animationSpec = spring(stiffness = 340f, dampingRatio = 0.68f),
+                    animationSpec = spring(stiffness = 380f, dampingRatio = 0.72f),
                     label = "artPlayPauseScale"
                 )
                 val edgePlayPauseScale by animateFloatAsState(
                     targetValue = if (isThisSongPlaying) 1.0f else 0.92f,
-                    animationSpec = spring(stiffness = 340f, dampingRatio = 0.68f),
+                    animationSpec = spring(stiffness = 380f, dampingRatio = 0.72f),
                     label = "edgeArtPlayPauseScale"
                 )
 
                 val discAngleState = remember(pageSong.id) { mutableFloatStateOf(0f) }
-                LaunchedEffect(isThisSongPlaying, activeLayout) {
-                    if (isThisSongPlaying && (activeLayout == MusicPlayerLayout.VINYL || activeLayout == MusicPlayerLayout.RETRO)) {
+                LaunchedEffect(isThisSongPlaying, activeLayout, isAnyPlayerDialogOpen) {
+                    if (isThisSongPlaying && !isAnyPlayerDialogOpen && (activeLayout == MusicPlayerLayout.VINYL || activeLayout == MusicPlayerLayout.RETRO)) {
                         var lastNanos = 0L
                         val degPerSec = if (activeLayout == MusicPlayerLayout.RETRO) 72f else 36f
                         while (isActive) {
@@ -2064,7 +2047,7 @@ fun FullPlayerSheet(
 
                 val playPauseCornerRadius by animateDpAsState(
                     targetValue = if (isThisSongPlaying) 20.dp else 34.dp,
-                    animationSpec = spring(stiffness = 420f, dampingRatio = 0.72f),
+                    animationSpec = spring(stiffness = 520f, dampingRatio = 0.78f),
                     label = "playPauseSquircleMorph"
                 )
 
@@ -3095,8 +3078,8 @@ fun FullPlayerSheet(
 
                         AnimatedVisibility(
                             visible = isCurrentActiveTrack && (showAbLoopControls || manager.abLoopStartMs != null || manager.isAbLoopActive),
-                            enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(180)),
-                            exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(140))
+                            enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(150)),
+                            exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(120))
                         ) {
                             Row(
                                 modifier = Modifier
@@ -3192,7 +3175,6 @@ fun FullPlayerSheet(
                             RepeatControlIcon(
                                 repeatMode = manager.repeatModeState,
                                 tint = effectiveMonoColor,
-                                activeDotColor = userAccent,
                                 modifier = Modifier
                                     .bounceClick {
                                         manager.triggerHapticFeedback(false)
@@ -3240,8 +3222,8 @@ fun FullPlayerSheet(
                                 AnimatedContent(
                                     targetState = isThisSongPlaying,
                                     transitionSpec = {
-                                        (fadeIn(tween(150)) + scaleIn(initialScale = 0.72f, animationSpec = MelovishMotion.snappySpring())) togetherWith
-                                            (fadeOut(tween(120)) + scaleOut(targetScale = 0.72f))
+                                        (fadeIn(tween(130)) + scaleIn(initialScale = 0.75f, animationSpec = MelovishMotion.snappySpring())) togetherWith
+                                            (fadeOut(tween(100)) + scaleOut(targetScale = 0.75f))
                                     },
                                     label = "fullPlayPauseIconMorph"
                                 ) { playing ->
@@ -3281,7 +3263,6 @@ fun FullPlayerSheet(
                             ShuffleControlIcon(
                                 isShuffleOn = manager.isShuffleOn,
                                 tint = effectiveMonoColor,
-                                activeDotColor = userAccent,
                                 modifier = Modifier
                                     .bounceClick {
                                         manager.triggerHapticFeedback(false)
@@ -3457,7 +3438,7 @@ fun FullPlayerSheet(
         AnimatedVisibility(
             visible = showQueueSheet,
             enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.spatialSpring()),
-            exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(220, easing = FastOutSlowInEasing)),
+            exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(180, easing = FastOutSlowInEasing)),
             modifier = Modifier.fillMaxSize().zIndex(999f)
         ) {
             QueueSheet(
@@ -3484,7 +3465,7 @@ fun FullPlayerSheet(
         if (showAddToPlaylistDialog) AddToPlaylistDialog(manager = manager, song = activeSong, onDismiss = { showAddToPlaylistDialog = false })
     }
 }
-// --- END OF PART 1 (Append Part 2 directly below this line) --
+// --- END OF PART 1 (Append Part 2 directly below this line) ---
 private fun formatRemainingQueueTime(totalMs: Long): String {
     val totalSec = (totalMs / 1000L).coerceAtLeast(0L)
     val hrs = totalSec / 3600L
@@ -3781,7 +3762,7 @@ fun QueueSheet(
                     if (available.y > 1400f || sheetDragOffsetY.value > (sheetHeightPx * 0.28f)) {
                         onDismiss()
                     } else {
-                        sheetDragOffsetY.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.82f))
+                        sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f))
                     }
                     return available
                 }
@@ -3791,7 +3772,7 @@ fun QueueSheet(
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 if (sheetDragOffsetY.value > 0f) {
                     if (sheetDragOffsetY.value > (sheetHeightPx * 0.28f)) onDismiss()
-                    else sheetDragOffsetY.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.82f))
+                    else sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f))
                 }
                 return Velocity.Zero
             }
@@ -3871,19 +3852,19 @@ fun QueueSheet(
                     onHeaderDragEnd = { lastDelta ->
                         scope.launch {
                             if (lastDelta > 16f || sheetDragOffsetY.value > sheetHeightPx * 0.18f) onDismiss()
-                            else sheetDragOffsetY.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.82f))
+                            else sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f))
                         }
                     },
                     onHeaderDragCancel = {
-                        scope.launch { sheetDragOffsetY.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.82f)) }
+                        scope.launch { sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f)) }
                     },
                     onDismiss = onDismiss
                 )
 
                 AnimatedVisibility(
                     visible = isSearchVisible,
-                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(150)),
-                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(120))
+                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(140)),
+                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(110))
                 ) {
                     OutlinedTextField(
                         value = searchQuery,
@@ -4332,15 +4313,11 @@ private fun QueueTrackRow(
         }
     }
     val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
-    val rowBg by animateColorAsState(
-        targetValue = when {
-            isBeingDragged -> accent.copy(alpha = 0.12f)
-            isCur -> accent.copy(alpha = 0.20f)
-            else -> manager.getCurrentSurfaceColor()
-        },
-        animationSpec = MelovishMotion.effectSpring(),
-        label = "queueRowBg"
-    )
+    val rowBg = when {
+        isBeingDragged -> accent.copy(alpha = 0.12f)
+        isCur -> accent.copy(alpha = 0.20f)
+        else -> manager.getCurrentSurfaceColor()
+    }
 
     Box(modifier = modifier.clip(RoundedCornerShape(18.dp))) {
         if (abs(swipeOffsetX.value) > 4f) {
@@ -4396,9 +4373,9 @@ private fun QueueTrackRow(
                                         scope.launch { swipeOffsetX.snapTo(0f) }
                                     } else if (finalX >= swipeThresholdPx) {
                                         onSwipePlayNext()
-                                        scope.launch { swipeOffsetX.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.8f)) }
+                                        scope.launch { swipeOffsetX.animateTo(0f, spring(stiffness = 650f, dampingRatio = 0.85f)) }
                                     } else {
-                                        scope.launch { swipeOffsetX.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.8f)) }
+                                        scope.launch { swipeOffsetX.animateTo(0f, spring(stiffness = 650f, dampingRatio = 0.85f)) }
                                     }
                                 }
                                 break
@@ -4434,7 +4411,6 @@ private fun QueueTrackRow(
                     brush = if (isBeingDragged || isCur) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush(),
                     shape = RoundedCornerShape(18.dp)
                 )
-                .pressScale(enabled = !isAnyDragging)
                 .clickable {
                     if (!isAnyDragging) onClickTrack()
                 }
@@ -4612,8 +4588,8 @@ private fun QueueBottomPills(
 ) {
     AnimatedVisibility(
         visible = jumpToCurrentDirection != 0 && undoRemovedItem == null && statusBannerText == null,
-        enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it / 2 }) + scaleIn(initialScale = 0.88f),
-        exit = fadeOut(tween(140)) + slideOutVertically(targetOffsetY = { it / 2 })
+        enter = fadeIn(tween(140)) + slideInVertically(initialOffsetY = { it / 2 }) + scaleIn(initialScale = 0.88f),
+        exit = fadeOut(tween(120)) + slideOutVertically(targetOffsetY = { it / 2 })
     ) {
         Row(
             modifier = Modifier
@@ -4638,8 +4614,8 @@ private fun QueueBottomPills(
 
     AnimatedVisibility(
         visible = undoRemovedItem != null,
-        enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
-        exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it })
+        enter = fadeIn(tween(140)) + slideInVertically(initialOffsetY = { it }),
+        exit = fadeOut(tween(120)) + slideOutVertically(targetOffsetY = { it })
     ) {
         if (undoRemovedItem != null) {
             Row(
@@ -4678,8 +4654,8 @@ private fun QueueBottomPills(
 
     AnimatedVisibility(
         visible = statusBannerText != null && undoRemovedItem == null,
-        enter = fadeIn(tween(150)) + slideInVertically(initialOffsetY = { it }),
-        exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it })
+        enter = fadeIn(tween(140)) + slideInVertically(initialOffsetY = { it }),
+        exit = fadeOut(tween(120)) + slideOutVertically(targetOffsetY = { it })
     ) {
         Box(
             modifier = Modifier
@@ -4900,7 +4876,7 @@ fun MelovishPillSlider(
 }
 
 // =========================================================================
-// 📌 PHASE 3: BASIC ↔ PRO STUDIO EQUALIZER SHEET (Liquid Glass Segmented Bars + AnimatedContent)
+// 📌 PHASE 3: BASIC ↔ PRO STUDIO EQUALIZER SHEET (120Hz Zero-Lag Modal)
 // =========================================================================
 
 @UnstableApi
@@ -5036,7 +5012,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                     onItemSelected = { idx -> manager.setProEqModeActive(idx == 1) },
                     manager = manager,
                     height = 42.dp,
-                    cornerRadius = 15.dp
+                    cornerRadius = 21.dp
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -5050,9 +5026,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         AnimatedContent(
                             targetState = isProMode,
                             transitionSpec = {
-                                val dir = if (targetState) 1 else -1
-                                (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it / 4 * dir } + fadeIn(tween(180))) togetherWith
-                                    (slideOutHorizontally(animationSpec = tween(150)) { -it / 4 * dir } + fadeOut(tween(130)))
+                                fadeIn(tween(130)) togetherWith fadeOut(tween(100))
                             },
                             label = "eqBasicProTransition"
                         ) { proActive ->
@@ -5155,16 +5129,14 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                         },
                                         manager = manager,
                                         height = 38.dp,
-                                        cornerRadius = 13.dp,
+                                        cornerRadius = 19.dp,
                                         fontSize = 12.sp
                                     )
 
                                     AnimatedContent(
                                         targetState = AudioEffectsManager.proEqSubMode,
                                         transitionSpec = {
-                                            val dir = if (targetState == ProEqMode.PARAMETRIC) 1 else -1
-                                            (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it / 4 * dir } + fadeIn(tween(180))) togetherWith
-                                                (slideOutHorizontally(animationSpec = tween(140)) { -it / 4 * dir } + fadeOut(tween(120)))
+                                            fadeIn(tween(130)) togetherWith fadeOut(tween(100))
                                         },
                                         label = "proEqSubModeTransition"
                                     ) { subMode ->
@@ -5173,21 +5145,15 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     items(proPresetKeys, key = { it }) { preset ->
                                                         val isSel = AudioEffectsManager.selectedProPreset == preset && manager.isEqEnabled
-                                                        val chipBg by animateColorAsState(
-                                                            targetValue = if (isSel) accent else cardBg,
-                                                            animationSpec = MelovishMotion.effectSpring(),
-                                                            label = "proPresetBg_$preset"
-                                                        )
                                                         Box(
                                                             modifier = Modifier
                                                                 .clip(RoundedCornerShape(12.dp))
-                                                                .background(chipBg)
+                                                                .background(if (isSel) accent else cardBg)
                                                                 .border(
                                                                     1.2.dp,
                                                                     if (isSel) accentBorderBrush else glassBorderBrush,
                                                                     RoundedCornerShape(12.dp)
                                                                 )
-                                                                .pressScale()
                                                                 .clickable {
                                                                     manager.triggerHapticFeedback(false)
                                                                     AudioEffectsManager.applyPro10Preset(preset)
@@ -5272,7 +5238,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                     onItemSelected = { idx -> selectedParametricIdx = idx },
                                                     manager = manager,
                                                     height = 36.dp,
-                                                    cornerRadius = 11.dp,
+                                                    cornerRadius = 18.dp,
                                                     fontSize = 12.sp
                                                 )
 
@@ -5288,7 +5254,6 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                                     if (isSel) accentBorderBrush else glassBorderBrush,
                                                                     RoundedCornerShape(8.dp)
                                                                 )
-                                                                .pressScale()
                                                                 .clickable {
                                                                     manager.triggerHapticFeedback(false)
                                                                     AudioEffectsManager.updateParametricBand(activeBand.copy(type = fType))
@@ -5440,21 +5405,15 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             items(manager.eqPresetNames, key = { it }) { preset ->
                                                 val isSel = manager.selectedEqPreset == preset && manager.isEqEnabled
-                                                val chipBg by animateColorAsState(
-                                                    targetValue = if (isSel) accent else cardBg,
-                                                    animationSpec = MelovishMotion.effectSpring(),
-                                                    label = "basicPresetBg_$preset"
-                                                )
                                                 Box(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(12.dp))
-                                                        .background(chipBg)
+                                                        .background(if (isSel) accent else cardBg)
                                                         .border(
                                                             width = 1.2.dp,
                                                             brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                                             shape = RoundedCornerShape(12.dp)
                                                         )
-                                                        .pressScale()
                                                         .clickable {
                                                             manager.triggerHapticFeedback(false)
                                                             manager.applyEqPreset(preset)
@@ -5754,7 +5713,6 @@ fun MenuRow(icon: String, text: String, isDark: Boolean, isDanger: Boolean = fal
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .pressScale(scaleDown = 0.97f)
             .clickable { onClick() }
             .padding(vertical = 10.dp, horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -5818,7 +5776,7 @@ fun MiniPlayerDock(
 
     val miniPlayCorner by animateDpAsState(
         targetValue = if (manager.isPlaying) 13.dp else 21.dp,
-        animationSpec = spring(stiffness = 450f, dampingRatio = 0.74f),
+        animationSpec = spring(stiffness = 550f, dampingRatio = 0.78f),
         label = "miniPlaySquircle"
     )
 
@@ -5838,7 +5796,6 @@ fun MiniPlayerDock(
             .background(scrimColor)
             .background(dialogColor)
             .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(24.dp))
-            .pressScale(scaleDown = 0.98f)
             .pointerInput(manager.isPlaying, song.id) {
                 var totalX = 0f
                 var totalY = 0f
@@ -5906,8 +5863,8 @@ fun MiniPlayerDock(
                 AnimatedContent(
                     targetState = song,
                     transitionSpec = {
-                        (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it / 3 } + fadeIn(tween(180))) togetherWith
-                            (slideOutHorizontally(animationSpec = tween(140)) { -it / 3 } + fadeOut(tween(120)))
+                        (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it / 3 } + fadeIn(tween(140))) togetherWith
+                            (slideOutHorizontally(animationSpec = tween(110)) { -it / 3 } + fadeOut(tween(100)))
                     },
                     modifier = Modifier.weight(1f),
                     label = "miniPlayerTrackMeta"
@@ -5950,8 +5907,8 @@ fun MiniPlayerDock(
                     AnimatedContent(
                         targetState = manager.isPlaying,
                         transitionSpec = {
-                            (fadeIn(tween(140)) + scaleIn(initialScale = 0.72f, animationSpec = MelovishMotion.snappySpring())) togetherWith
-                                (fadeOut(tween(110)) + scaleOut(targetScale = 0.72f))
+                            (fadeIn(tween(120)) + scaleIn(initialScale = 0.75f, animationSpec = MelovishMotion.snappySpring())) togetherWith
+                                (fadeOut(tween(90)) + scaleOut(targetScale = 0.75f))
                         },
                         label = "miniPlayPauseIcon"
                     ) { playing ->
@@ -6023,7 +5980,7 @@ private fun ActiveSleepTimerBanner(
     }
 }
 
-// Sleep Timer Dialog with Spring Entrance & Shake-to-Extend Controls
+// Sleep Timer Dialog with Zero-Lag Spring Entrance & Shake-to-Extend Controls
 @UnstableApi
 @Composable
 fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
@@ -6185,7 +6142,6 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         .clip(RoundedCornerShape(16.dp))
                         .background(cardBg)
                         .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                        .animateContentSize(animationSpec = MelovishMotion.intSizeSpring())
                         .padding(14.dp)
                 ) {
                     Row(
@@ -6225,7 +6181,6 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                                             if (isSel) accentBorderBrush else glassBorderBrush,
                                             RoundedCornerShape(9.dp)
                                         )
-                                        .pressScale()
                                         .clickable {
                                             manager.triggerHapticFeedback(false)
                                             manager.setShakeExtendDuration(mins)
@@ -6507,7 +6462,7 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
     }
 }
 
-// Add to Playlist Dialog with Spring Entrance & High Contrast Text Input
+// Add to Playlist Dialog with Zero-Lag Spring Entrance
 @UnstableApi
 @Composable
 fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit) {
@@ -6530,7 +6485,7 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .padding(22.dp)
         ) {
-            Column(modifier = Modifier.animateContentSize(animationSpec = MelovishMotion.intSizeSpring())) {
+            Column {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
@@ -6621,7 +6576,6 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                .pressScale()
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     if (isAlreadyIn) {
@@ -6690,7 +6644,7 @@ fun AddMultipleToPlaylistDialog(
                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .padding(22.dp)
         ) {
-            Column(modifier = Modifier.animateContentSize(animationSpec = MelovishMotion.intSizeSpring())) {
+            Column {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
@@ -6780,7 +6734,6 @@ fun AddMultipleToPlaylistDialog(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                .pressScale()
                                 .clickable {
                                     manager.triggerHapticFeedback(true)
                                     manager.addSongsToPlaylist(songIds, pl)
@@ -6814,7 +6767,7 @@ fun AddMultipleToPlaylistDialog(
     }
 }
 
-// Magnetic Speed Dialog with Spring Entrance, Rolling Readout, MelovishPillSlider, ±0.05x Nudge & Live Duration Preview
+// Magnetic Speed Dialog with Zero-Lag Spring Entrance, Rolling Readout, MelovishPillSlider & Live Duration Preview
 @UnstableApi
 @Composable
 fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
@@ -6908,8 +6861,8 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         AnimatedContent(
                             targetState = String.format(Locale.US, "%.2fx", speed),
                             transitionSpec = {
-                                (fadeIn(tween(110)) + scaleIn(initialScale = 0.90f)) togetherWith
-                                    fadeOut(tween(90)) using SizeTransform(clip = false)
+                                (fadeIn(tween(100)) + scaleIn(initialScale = 0.92f)) togetherWith
+                                    fadeOut(tween(80)) using SizeTransform(clip = false)
                             },
                             label = "speedReadoutAnim"
                         ) { formatted ->
@@ -6982,20 +6935,12 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(modifier = Modifier.height(2.dp))
-                            AnimatedContent(
-                                targetState = formatTime(adjustedDurationMs),
-                                transitionSpec = {
-                                    fadeIn(tween(110)) togetherWith fadeOut(tween(90))
-                                },
-                                label = "adjustedDurAnim"
-                            ) { durText ->
-                                Text(
-                                    text = durText,
-                                    color = if (abs(speed - 1.0f) > 0.01f) accent else textColor,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
+                            Text(
+                                text = formatTime(adjustedDurationMs),
+                                color = if (abs(speed - 1.0f) > 0.01f) accent else textColor,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
                         }
                     }
                 }
@@ -7064,7 +7009,7 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
     }
 }
 
-// Repeat Control Icon with Animated Active Dot
+// Repeat Control Icon (Clean, No Extra Dot)
 @Composable
 fun RepeatControlIcon(
     repeatMode: Int,
@@ -7074,63 +7019,49 @@ fun RepeatControlIcon(
 ) {
     val isActive = repeatMode != Player.REPEAT_MODE_OFF
     val alpha by animateFloatAsState(
-        targetValue = if (isActive) 1f else 0.4f,
+        targetValue = if (isActive) 1f else 0.38f,
         animationSpec = MelovishMotion.effectSpring(),
         label = "repeatAlpha"
     )
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier) {
-        Box(modifier = Modifier.size(26.dp), contentAlignment = Alignment.Center) {
-            Spacer(
-                modifier = Modifier.fillMaxSize().drawWithCache {
-                    val stroke = Stroke(width = 2.4f.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val w = size.width
-                    val h = size.height
-                    val color = tint.copy(alpha = alpha)
+    Box(modifier = modifier.size(26.dp), contentAlignment = Alignment.Center) {
+        Spacer(
+            modifier = Modifier.fillMaxSize().drawWithCache {
+                val stroke = Stroke(width = 2.4f.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val w = size.width
+                val h = size.height
+                val color = tint.copy(alpha = alpha)
 
-                    val p1 = Path().apply {
-                        moveTo(w * 0.22f, h * 0.55f)
-                        lineTo(w * 0.22f, h * 0.30f)
-                        lineTo(w * 0.78f, h * 0.30f)
-                    }
-                    val a1 = Path().apply {
-                        moveTo(w * 0.66f, h * 0.18f)
-                        lineTo(w * 0.82f, h * 0.30f)
-                        lineTo(w * 0.66f, h * 0.42f)
-                    }
-                    val p2 = Path().apply {
-                        moveTo(w * 0.78f, h * 0.45f)
-                        lineTo(w * 0.78f, h * 0.70f)
-                        lineTo(w * 0.22f, h * 0.70f)
-                    }
-                    val a2 = Path().apply {
-                        moveTo(w * 0.34f, h * 0.58f)
-                        lineTo(w * 0.18f, h * 0.70f)
-                        lineTo(w * 0.34f, h * 0.82f)
-                    }
-                    onDrawBehind {
-                        drawPath(p1, color, style = stroke)
-                        drawPath(a1, color, style = stroke)
-                        drawPath(p2, color, style = stroke)
-                        drawPath(a2, color, style = stroke)
-                    }
+                val p1 = Path().apply {
+                    moveTo(w * 0.22f, h * 0.55f)
+                    lineTo(w * 0.22f, h * 0.30f)
+                    lineTo(w * 0.78f, h * 0.30f)
                 }
-            )
-            if (repeatMode == Player.REPEAT_MODE_ONE) {
-                Text("1", color = tint, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                val a1 = Path().apply {
+                    moveTo(w * 0.66f, h * 0.18f)
+                    lineTo(w * 0.82f, h * 0.30f)
+                    lineTo(w * 0.66f, h * 0.42f)
+                }
+                val p2 = Path().apply {
+                    moveTo(w * 0.78f, h * 0.45f)
+                    lineTo(w * 0.78f, h * 0.70f)
+                    lineTo(w * 0.22f, h * 0.70f)
+                }
+                val a2 = Path().apply {
+                    moveTo(w * 0.34f, h * 0.58f)
+                    lineTo(w * 0.18f, h * 0.70f)
+                    lineTo(w * 0.34f, h * 0.82f)
+                }
+                onDrawBehind {
+                    drawPath(p1, color, style = stroke)
+                    drawPath(a1, color, style = stroke)
+                    drawPath(p2, color, style = stroke)
+                    drawPath(a2, color, style = stroke)
+                }
             }
-        }
-        Spacer(modifier = Modifier.height(2.dp))
-        Box(
-            modifier = Modifier
-                .size(4.dp)
-                .graphicsLayer {
-                    val s = if (isActive) 1f else 0f
-                    scaleX = s
-                    scaleY = s
-                }
-                .clip(CircleShape)
-                .background(activeDotColor)
         )
+        if (repeatMode == Player.REPEAT_MODE_ONE) {
+            Text("1", color = tint, fontSize = 10.sp, fontWeight = FontWeight.Black)
+        }
     }
 }
 
@@ -7178,7 +7109,7 @@ fun NextControlIcon(tint: Color, modifier: Modifier = Modifier) {
     )
 }
 
-// Shuffle Control Icon with Animated Active Dot
+// Shuffle Control Icon (Clean, No Extra Dot)
 @Composable
 fun ShuffleControlIcon(
     isShuffleOn: Boolean,
@@ -7187,64 +7118,50 @@ fun ShuffleControlIcon(
     modifier: Modifier = Modifier
 ) {
     val alpha by animateFloatAsState(
-        targetValue = if (isShuffleOn) 1f else 0.4f,
+        targetValue = if (isShuffleOn) 1f else 0.38f,
         animationSpec = MelovishMotion.effectSpring(),
         label = "shuffleAlpha"
     )
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier) {
-        Spacer(
-            modifier = Modifier.size(26.dp).drawWithCache {
-                val stroke = Stroke(width = 2.4f.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                val w = size.width
-                val h = size.height
-                val color = tint.copy(alpha = alpha)
+    Spacer(
+        modifier = modifier.size(26.dp).drawWithCache {
+            val stroke = Stroke(width = 2.4f.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val w = size.width
+            val h = size.height
+            val color = tint.copy(alpha = alpha)
 
-                val p1 = Path().apply {
-                    moveTo(w * 0.18f, h * 0.28f)
-                    lineTo(w * 0.36f, h * 0.28f)
-                    lineTo(w * 0.64f, h * 0.72f)
-                    lineTo(w * 0.82f, h * 0.72f)
-                }
-                val a1 = Path().apply {
-                    moveTo(w * 0.68f, h * 0.60f)
-                    lineTo(w * 0.84f, h * 0.72f)
-                    lineTo(w * 0.68f, h * 0.84f)
-                }
-                val p2 = Path().apply {
-                    moveTo(w * 0.18f, h * 0.72f)
-                    lineTo(w * 0.36f, h * 0.72f)
-                    lineTo(w * 0.46f, h * 0.56f)
-                }
-                val p2b = Path().apply {
-                    moveTo(w * 0.54f, h * 0.44f)
-                    lineTo(w * 0.64f, h * 0.28f)
-                    lineTo(w * 0.82f, h * 0.28f)
-                }
-                val a2 = Path().apply {
-                    moveTo(w * 0.68f, h * 0.16f)
-                    lineTo(w * 0.84f, h * 0.28f)
-                    lineTo(w * 0.68f, h * 0.40f)
-                }
-                onDrawBehind {
-                    drawPath(p1, color, style = stroke)
-                    drawPath(a1, color, style = stroke)
-                    drawPath(p2, color, style = stroke)
-                    drawPath(p2b, color, style = stroke)
-                    drawPath(a2, color, style = stroke)
-                }
+            val p1 = Path().apply {
+                moveTo(w * 0.18f, h * 0.28f)
+                lineTo(w * 0.36f, h * 0.28f)
+                lineTo(w * 0.64f, h * 0.72f)
+                lineTo(w * 0.82f, h * 0.72f)
             }
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Box(
-            modifier = Modifier
-                .size(4.dp)
-                .graphicsLayer {
-                    val s = if (isShuffleOn) 1f else 0f
-                    scaleX = s
-                    scaleY = s
-                }
-                .clip(CircleShape)
-                .background(activeDotColor)
-        )
-    }
+            val a1 = Path().apply {
+                moveTo(w * 0.68f, h * 0.60f)
+                lineTo(w * 0.84f, h * 0.72f)
+                lineTo(w * 0.68f, h * 0.84f)
+            }
+            val p2 = Path().apply {
+                moveTo(w * 0.18f, h * 0.72f)
+                lineTo(w * 0.36f, h * 0.72f)
+                lineTo(w * 0.46f, h * 0.56f)
+            }
+            val p2b = Path().apply {
+                moveTo(w * 0.54f, h * 0.44f)
+                lineTo(w * 0.64f, h * 0.28f)
+                lineTo(w * 0.82f, h * 0.28f)
+            }
+            val a2 = Path().apply {
+                moveTo(w * 0.68f, h * 0.16f)
+                lineTo(w * 0.84f, h * 0.28f)
+                lineTo(w * 0.68f, h * 0.40f)
+            }
+            onDrawBehind {
+                drawPath(p1, color, style = stroke)
+                drawPath(a1, color, style = stroke)
+                drawPath(p2, color, style = stroke)
+                drawPath(p2b, color, style = stroke)
+                drawPath(a2, color, style = stroke)
+            }
+        }
+    )
 }
