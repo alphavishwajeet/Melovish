@@ -26,7 +26,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -846,6 +845,15 @@ fun MelovishRootApp(manager: MusicManager) {
     val showBottomNav = isMainTabScreen && !isPlayerExpanded && !isAnyRootModalOpen && selectedSongIds.isEmpty()
     val iosEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
 
+    // Single synchronized morph progress shared by BottomNavBar, CompactNavOrb, MiniPlayerDock, and Home Resume FAB
+    val deckCollapsedTarget = if (!showBottomNav || isNavMinimized) 1f else 0f
+    val navMorphProgress by animateFloatAsState(
+        targetValue = deckCollapsedTarget,
+        animationSpec = tween(durationMillis = 260, easing = iosEase),
+        label = "dualCapsuleMorph"
+    )
+    val clampedMorph = navMorphProgress.coerceIn(0f, 1f)
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = dynamicBg
@@ -1136,7 +1144,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                                     else -> HomeScreen(
                                                         manager = manager,
                                                         listState = homeListState,
-                                                        isBottomNavExpanded = showBottomNav && !isNavMinimized,
+                                                        navMorphProgress = clampedMorph,
                                                         onPlaylistClick = { pl: Playlist -> selectedPlaylist = pl },
                                                         onResumeClick = {
                                                             isMiniPlayerDismissed = false
@@ -1165,19 +1173,12 @@ fun MelovishRootApp(manager: MusicManager) {
             }
 
             // =========================================================================
-            // 📌 DUAL FLOATING CAPSULES (UNIFIED 120Hz GPU GLIDE — OPTION A & OPTION B)
+            // 📌 DUAL FLOATING CAPSULES (UNIFIED 120Hz GLIDE — OPTION A & OPTION B)
             // =========================================================================
             if (showMiniPlayer || showBottomNav) {
                 val density = LocalDensity.current
                 val isCompactEnabled = manager.isCompactNavMorphEnabled
-                val deckCollapsedTarget = if (!showBottomNav || isNavMinimized) 1f else 0f
-
-                val morphProgress by animateFloatAsState(
-                    targetValue = deckCollapsedTarget,
-                    animationSpec = tween(durationMillis = 260, easing = iosEase),
-                    label = "dualCapsuleMorph"
-                )
-                val p = morphProgress.coerceIn(0f, 1f)
+                val p = clampedMorph
                 val floatOffsetPx = with(density) { 68.dp.toPx() }
 
                 Box(
@@ -1242,7 +1243,7 @@ fun MelovishRootApp(manager: MusicManager) {
                         )
                     }
 
-                    // 3. Single Persistent MiniPlayerDock (glides smoothly down into lower deck spot)
+                    // 3. Single Persistent MiniPlayerDock (placement-phase offset keeps touch hit-box synced)
                     if (showMiniPlayer) {
                         val startPad = when {
                             !showBottomNav -> 14.dp
@@ -1263,15 +1264,15 @@ fun MelovishRootApp(manager: MusicManager) {
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
                                 .padding(start = startPad, end = endPad)
-                                .graphicsLayer {
-                                    translationY = if (showBottomNav) -floatOffsetPx * (1f - p) else 0f
+                                .offset {
+                                    IntOffset(0, if (showBottomNav) (-floatOffsetPx * (1f - p)).roundToInt() else 0)
                                 }
                         )
                     }
                 }
             }
 
-            // Frosted Multi-Select Batch Action Bar
+            // Frosted Multi-Select Batch Action Bar (Matches MiniPlayer & BottomNav diffusion scrim)
             AnimatedVisibility(
                 visible = selectedSongIds.isNotEmpty() && !isPlayerExpanded && !isAnyRootModalOpen,
                 enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(150)),
@@ -1289,11 +1290,19 @@ fun MelovishRootApp(manager: MusicManager) {
                 val accent = manager.accentColor
                 val allSelected = currentSelectablePool.isNotEmpty() && currentSelectablePool.all { it.id in selectedSongIds }
 
+                val baseScrimAlpha = (0.62f + (manager.frostedGlassOpacity * 0.34f)).coerceIn(0.56f, 0.96f)
+                val barScrim = if (isDark) {
+                    Color(0xFF060913).copy(alpha = baseScrimAlpha)
+                } else {
+                    Color(0xFFEFF3F8).copy(alpha = baseScrimAlpha)
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .shadow(18.dp, RoundedCornerShape(24.dp), spotColor = accent.copy(alpha = 0.35f))
+                        .shadow(20.dp, RoundedCornerShape(24.dp), spotColor = if (isDark) Color.Black.copy(alpha = 0.85f) else accent.copy(alpha = 0.32f))
                         .clip(RoundedCornerShape(24.dp))
+                        .background(barScrim)
                         .background(barDialogBg)
                         .border(1.4.dp, barBorder, RoundedCornerShape(24.dp))
                         .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -2043,7 +2052,7 @@ fun MelovishRootApp(manager: MusicManager) {
 }
 
 // =========================================================================
-// 📌 HOME SCREEN (Zero-Flash Synchronous Cache + Multi-Select + Fast Scroller)
+// 📌 HOME SCREEN (Synced Option 1 FAB + Full-Height Slide-Only Fast Scroller)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2052,7 +2061,7 @@ fun MelovishRootApp(manager: MusicManager) {
 fun HomeScreen(
     manager: MusicManager,
     listState: LazyListState,
-    isBottomNavExpanded: Boolean = true,
+    navMorphProgress: Float = 0f,
     onPlaylistClick: (Playlist) -> Unit,
     onResumeClick: () -> Unit,
     onSongClick: (Song, List<Song>) -> Unit,
@@ -2072,6 +2081,7 @@ fun HomeScreen(
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
     val isSelectionMode = selectedSongIds.isNotEmpty()
+    val density = LocalDensity.current
 
     var showSortMenu by remember { mutableStateOf(false) }
 
@@ -2091,11 +2101,9 @@ fun HomeScreen(
     val cardWidth = ((configuration.screenWidthDp - 32 - (3 * 8)) / 4).coerceAtLeast(76).dp
     val showSkeleton = (manager.isScanningStorage || manager.isInitialLoading) && manager.allSongs.isEmpty()
 
-    val fabBottomPadding by animateDpAsState(
-        targetValue = if (isBottomNavExpanded) 86.dp else 22.dp,
-        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-        label = "homeResumeFabPadding"
-    )
+    val p = navMorphProgress.coerceIn(0f, 1f)
+    val fabLiftPx = with(density) { 66.dp.toPx() }      // 12.dp (down) -> 78.dp (up, matches MiniPlayerDock)
+    val fabInsetEndPx = with(density) { 14.dp.toPx() }  // 10.dp (down, mirrors left orb) -> 24.dp (up, matches MiniPlayerDock)
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -2564,7 +2572,7 @@ fun HomeScreen(
             }
         }
 
-        if (!showSkeleton && sortedSongs.size >= 25) {
+        if (!showSkeleton && sortedSongs.size >= 12) {
             val fastScrollRowCount = when (manager.homeViewMode) {
                 GridViewMode.LIST -> sortedSongs.size
                 GridViewMode.GRID_2, GridViewMode.HERO_GRID -> chunkedGrid2.size
@@ -2576,6 +2584,7 @@ fun HomeScreen(
                 itemCount = fastScrollRowCount,
                 headerItemCount = 3,
                 minItemsToShow = 1,
+                topPadding = 8.dp,
                 bottomPadding = 148.dp,
                 manager = manager,
                 labelForIndex = { rowIdx ->
@@ -2590,6 +2599,8 @@ fun HomeScreen(
             )
         }
 
+        // Option 1: 56dp Floating Play Button mirrored with Left Orb (12dp bottom, 10dp end when down)
+        // and synced frame-for-frame to MiniPlayerDock's height & edge (78dp bottom, 24dp end when up)
         AnimatedVisibility(
             visible = manager.currentSong == null && !showSkeleton && sortedSongs.isNotEmpty() && !isSelectionMode,
             enter = scaleIn(initialScale = 0.7f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(150)),
@@ -2597,17 +2608,23 @@ fun HomeScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(bottom = fabBottomPadding.coerceAtLeast(0.dp), end = 18.dp)
+                .padding(bottom = 12.dp, end = 10.dp)
+                .offset {
+                    IntOffset(
+                        x = (-fabInsetEndPx * (1f - p)).roundToInt(),
+                        y = (-fabLiftPx * (1f - p)).roundToInt()
+                    )
+                }
         ) {
             Box(
                 modifier = Modifier
-                    .size(58.dp)
+                    .size(56.dp)
                     .bounceClick(scaleDown = 0.90f) {
                         manager.triggerHapticFeedback(true)
                         onResumeClick()
                     }
                     .shadow(
-                        elevation = 8.dp,
+                        elevation = 10.dp,
                         shape = CircleShape,
                         spotColor = manager.accentColor
                     )
@@ -2618,7 +2635,7 @@ fun HomeScreen(
             ) {
                 Canvas(
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(23.dp)
                         .offset(x = 1.5.dp)
                 ) {
                     val path = Path().apply {
@@ -2635,7 +2652,7 @@ fun HomeScreen(
 }
 
 // =========================================================================
-// 📌 LIBRARY SCREEN (Zero-Flash Synchronous Cache + Animated View Mode Morph)
+// 📌 LIBRARY SCREEN (Slide-Only Fast Scroller Active Whenever Scrollable)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2974,6 +2991,7 @@ fun LibraryScreen(
                     listState = listState,
                     itemCount = sortedFolders.size,
                     manager = manager,
+                    minItemsToShow = 6,
                     topPadding = 56.dp,
                     bottomPadding = 148.dp,
                     labelForIndex = { idx ->
@@ -2986,6 +3004,7 @@ fun LibraryScreen(
                     gridState = gridState,
                     itemCount = sortedFolders.size,
                     manager = manager,
+                    minItemsToShow = 6,
                     topPadding = 56.dp,
                     bottomPadding = 148.dp,
                     labelForIndex = { idx ->
@@ -3342,6 +3361,7 @@ fun PlaylistDetailScreen(
                     listState = listState,
                     itemCount = sortedSongs.size,
                     manager = manager,
+                    minItemsToShow = 8,
                     topPadding = 64.dp,
                     labelForIndex = { idx ->
                         songFastScrollLabel(sortedSongs[idx], manager.playlistInnerSortOrder)
@@ -3352,6 +3372,7 @@ fun PlaylistDetailScreen(
                     gridState = gridState,
                     itemCount = sortedSongs.size,
                     manager = manager,
+                    minItemsToShow = 8,
                     topPadding = 64.dp,
                     labelForIndex = { idx ->
                         songFastScrollLabel(sortedSongs[idx], manager.playlistInnerSortOrder)
@@ -3688,6 +3709,7 @@ fun FolderSongsScreen(
                     listState = listState,
                     itemCount = sortedSongs.size,
                     manager = manager,
+                    minItemsToShow = 8,
                     topPadding = 64.dp,
                     labelForIndex = { idx ->
                         songFastScrollLabel(sortedSongs[idx], manager.folderInnerSortOrder)
@@ -3698,6 +3720,7 @@ fun FolderSongsScreen(
                     gridState = gridState,
                     itemCount = sortedSongs.size,
                     manager = manager,
+                    minItemsToShow = 8,
                     topPadding = 64.dp,
                     labelForIndex = { idx ->
                         songFastScrollLabel(sortedSongs[idx], manager.folderInnerSortOrder)
@@ -5622,7 +5645,7 @@ fun LibraryFolderSquareCard(
 }
 
 // =========================================================================
-// 📌 SEARCH SCREEN (Animated Recent Searches ↔ Live Results)
+// 📌 SEARCH SCREEN (Animated History ↔ Live Results + Slide-Only Fast Scroller)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -5721,175 +5744,191 @@ fun SearchScreen(
 
     val isDark = manager.isDarkMode
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Spacer(modifier = Modifier.height(8.dp))
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Search songs, artists, or folders...", color = Color(0xFF64748B)) },
-            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = textColor,
-                unfocusedTextColor = textColor,
-                focusedContainerColor = cardBg,
-                unfocusedContainerColor = cardBg,
-                focusedBorderColor = accent,
-                unfocusedBorderColor = manager.getCurrentBorderColor(),
-                cursorColor = accent
-            ),
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    Text(
-                        text = "✕",
-                        color = Color(0xFF64748B),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .bounceClick { query = "" }
-                            .padding(8.dp)
-                    )
-                }
-            },
-            singleLine = true
-        )
-        Spacer(modifier = Modifier.height(14.dp))
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search songs, artists, or folders...", color = Color(0xFF64748B)) },
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = textColor,
+                    unfocusedTextColor = textColor,
+                    focusedContainerColor = cardBg,
+                    unfocusedContainerColor = cardBg,
+                    focusedBorderColor = accent,
+                    unfocusedBorderColor = manager.getCurrentBorderColor(),
+                    cursorColor = accent
+                ),
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        Text(
+                            text = "✕",
+                            color = Color(0xFF64748B),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .bounceClick { query = "" }
+                                .padding(8.dp)
+                        )
+                    }
+                },
+                singleLine = true
+            )
+            Spacer(modifier = Modifier.height(14.dp))
 
-        AnimatedContent(
-            targetState = query.isBlank(),
-            transitionSpec = {
-                fadeIn(tween(140)) togetherWith fadeOut(tween(110))
-            },
-            modifier = Modifier.weight(1f),
-            label = "searchModeTransition"
-        ) { showingHistory ->
-            if (showingHistory) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 150.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    if (searchHistory.isNotEmpty()) {
-                        item(key = "search_history_section") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(20.dp))
-                                    .padding(16.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+            AnimatedContent(
+                targetState = query.isBlank(),
+                transitionSpec = {
+                    fadeIn(tween(140)) togetherWith fadeOut(tween(110))
+                },
+                modifier = Modifier.weight(1f),
+                label = "searchModeTransition"
+            ) { showingHistory ->
+                if (showingHistory) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 150.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        if (searchHistory.isNotEmpty()) {
+                            item(key = "search_history_section") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(cardBg)
+                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(20.dp))
+                                        .padding(16.dp)
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("🕒", fontSize = 16.sp)
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "Recent Searches",
-                                            color = textColor,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0x1AEF4444))
-                                            .clickable {
-                                                manager.triggerHapticFeedback(true)
-                                                clearAllHistory()
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = "Clear All",
-                                            color = Color(0xFFEF4444),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(12.dp))
-
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(searchHistory, key = { it }) { historyQuery ->
-                                        Row(
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("🕒", fontSize = 16.sp)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "Recent Searches",
+                                                color = textColor,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Box(
                                             modifier = Modifier
-                                                .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(cardBg)
-                                                .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color(0x1AEF4444))
                                                 .clickable {
-                                                    manager.triggerHapticFeedback(false)
-                                                    query = historyQuery
-                                                    addQueryToHistory(historyQuery)
+                                                    manager.triggerHapticFeedback(true)
+                                                    clearAllHistory()
                                                 }
-                                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
                                         ) {
                                             Text(
-                                                text = historyQuery,
-                                                color = textColor,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "✕",
-                                                color = Color(0xFF64748B),
+                                                text = "Clear All",
+                                                color = Color(0xFFEF4444),
                                                 fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier
-                                                    .bounceClick {
-                                                        manager.triggerHapticFeedback(false)
-                                                        removeSingleHistory(historyQuery)
-                                                    }
-                                                    .padding(2.dp)
+                                                fontWeight = FontWeight.Bold
                                             )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(searchHistory, key = { it }) { historyQuery ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(cardBg)
+                                                    .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        manager.triggerHapticFeedback(false)
+                                                        query = historyQuery
+                                                        addQueryToHistory(historyQuery)
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = historyQuery,
+                                                    color = textColor,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "✕",
+                                                    color = Color(0xFF64748B),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier
+                                                        .bounceClick {
+                                                            manager.triggerHapticFeedback(false)
+                                                            removeSingleHistory(historyQuery)
+                                                        }
+                                                        .padding(2.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(bottom = 150.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(
-                        items = filtered,
-                        key = { it.id },
-                        contentType = { "search_result_row" }
-                    ) { song ->
-                        UniversalSongRow(
-                            song = song,
-                            manager = manager,
-                            isDark = isDark,
-                            isSelected = song.id in selectedSongIds,
-                            isSelectionMode = isSelectionMode,
-                            onPlay = {
-                                if (isSelectionMode) {
-                                    onToggleSongSelection(song)
-                                } else {
-                                    addQueryToHistory(query)
-                                    onSongClick(song, filtered)
-                                }
-                            },
-                            onLongClick = { onSongLongClick(song) },
-                            onMenuClick = { onSongMenuClick(song) }
-                        )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(bottom = 150.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(
+                            items = filtered,
+                            key = { it.id },
+                            contentType = { "search_result_row" }
+                        ) { song ->
+                            UniversalSongRow(
+                                song = song,
+                                manager = manager,
+                                isDark = isDark,
+                                isSelected = song.id in selectedSongIds,
+                                isSelectionMode = isSelectionMode,
+                                onPlay = {
+                                    if (isSelectionMode) {
+                                        onToggleSongSelection(song)
+                                    } else {
+                                        addQueryToHistory(query)
+                                        onSongClick(song, filtered)
+                                    }
+                                },
+                                onLongClick = { onSongLongClick(song) },
+                                onMenuClick = { onSongMenuClick(song) }
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        if (query.isNotBlank() && filtered.isNotEmpty()) {
+            MelovishFastScroller(
+                listState = listState,
+                itemCount = filtered.size,
+                manager = manager,
+                minItemsToShow = 12,
+                topPadding = 78.dp,
+                bottomPadding = 148.dp,
+                labelForIndex = { idx ->
+                    songFastScrollLabel(filtered[idx], SongSortOrder.A_TO_Z)
+                }
+            )
         }
     }
 }

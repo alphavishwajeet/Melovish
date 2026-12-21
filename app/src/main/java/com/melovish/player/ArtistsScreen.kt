@@ -4,20 +4,16 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -27,7 +23,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -724,6 +719,66 @@ object ArtistParsingEngine {
     }
 }
 
+// Synchronous Frame-1 Cache (Eliminates "No artists found." flash when switching tabs)
+private object ArtistsTabCache {
+    private var lastKey: List<Any>? = null
+    private var lastResult: ImmutableList<ArtistItem> = persistentListOf()
+
+    fun get(
+        artistsSnapshot: List<ArtistItem>,
+        allSongs: List<Song>,
+        libraryVersion: Int,
+        refreshTrigger: Int,
+        sortOrder: ArtistSortOrder,
+        query: String
+    ): ImmutableList<ArtistItem> {
+        val trimmed = query.trim()
+        val key = listOf(artistsSnapshot.size, libraryVersion, refreshTrigger, sortOrder, trimmed)
+        if (lastKey == key && (lastResult.isNotEmpty() || artistsSnapshot.isEmpty())) return lastResult
+
+        val liveSongsById = allSongs.associateBy { it.id }
+        val liveArtists = artistsSnapshot.map { a ->
+            a.copy(songs = a.songs.map { liveSongsById[it.id] ?: it }.toImmutableList())
+        }
+        val filtered = if (trimmed.isEmpty()) liveArtists
+        else liveArtists.filter { it.name.contains(trimmed, ignoreCase = true) }
+
+        fun specialRank(name: String): Int = when {
+            name.equals("Others", ignoreCase = true) -> 1
+            name.equals("Unknown Artist", ignoreCase = true) -> 2
+            else -> 0
+        }
+
+        val comparator = when (sortOrder) {
+            ArtistSortOrder.NAME_A_TO_Z -> Comparator<ArtistItem> { a, b ->
+                val ra = specialRank(a.name)
+                val rb = specialRank(b.name)
+                if (ra != rb) ra - rb else a.name.compareTo(b.name, true)
+            }
+            ArtistSortOrder.NAME_Z_TO_A -> Comparator<ArtistItem> { a, b ->
+                val ra = specialRank(a.name)
+                val rb = specialRank(b.name)
+                if (ra != rb) ra - rb else b.name.compareTo(a.name, true)
+            }
+            ArtistSortOrder.MOST_TRACKS -> compareByDescending<ArtistItem> { it.songs.size }
+            ArtistSortOrder.FEWEST_TRACKS -> compareBy<ArtistItem> { it.songs.size }
+            ArtistSortOrder.MOST_PLAYED -> compareByDescending<ArtistItem> { a ->
+                a.songs.sumOf { it.playCount }
+            }.thenBy { it.name.lowercase(Locale.getDefault()) }
+            ArtistSortOrder.LEAST_PLAYED -> compareBy<ArtistItem> { a ->
+                a.songs.sumOf { it.playCount }
+            }.thenBy { it.name.lowercase(Locale.getDefault()) }
+        }
+
+        val pinned = filtered.filter { it.isPinned }.sortedWith(comparator)
+        val unpinned = filtered.filter { !it.isPinned }.sortedWith(comparator)
+        val computed = (pinned + unpinned).toImmutableList()
+        lastKey = key
+        lastResult = computed
+        return computed
+    }
+}
+
 // =========================================================================
 // 📌 PHASE 4: ARTIST RULES MANAGEMENT SCREEN (Spring Chips + Press Scale)
 // =========================================================================
@@ -1178,7 +1233,6 @@ fun RootArtistActionModal(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(cardBg)
                                     .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                    .pressScale()
                                     .clickable {
                                         ArtistDataManager.mergeArtists(src.name, targetArtist.name)
                                         manager.refreshArtistsInBackground()
@@ -1239,7 +1293,6 @@ fun RootArtistActionModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .pressScale(scaleDown = 0.97f)
                         .clickable {
                             ArtistDataManager.togglePinArtist(artist.name)
                             manager.refreshArtistsInBackground()
@@ -1257,7 +1310,6 @@ fun RootArtistActionModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .pressScale(scaleDown = 0.97f)
                         .clickable {
                             artistForCustomImage = artist
                             imagePickerLauncher.launch("image/*")
@@ -1274,7 +1326,6 @@ fun RootArtistActionModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .pressScale(scaleDown = 0.97f)
                         .clickable {
                             addArtistToFavouritePlaylists(context, manager, artist)
                             onDismiss()
@@ -1291,7 +1342,6 @@ fun RootArtistActionModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .pressScale(scaleDown = 0.97f)
                         .clickable {
                             artistToMergeSource = artist
                         }
@@ -1307,7 +1357,6 @@ fun RootArtistActionModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .pressScale(scaleDown = 0.97f)
                         .clickable {
                             ArtistDataManager.hideArtist(artist.name)
                             manager.refreshArtistsInBackground()
@@ -1397,7 +1446,6 @@ fun ArtistSquareCard(
                 brush = if (artist.isPinned) accentBorderBrush else glassBorderBrush,
                 shape = RoundedCornerShape(18.dp)
             )
-            .pressScale(scaleDown = 0.96f)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -1515,7 +1563,7 @@ fun ArtistSquareCard(
 }
 
 // =========================================================================
-// 📌 ARTISTS SCREEN (Animated View Mode Morph + Off-Thread Sort + Fast Scroller)
+// 📌 ARTISTS SCREEN (Style A Slim Header Matching Library + Zero-Flash Cache)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1549,58 +1597,22 @@ fun ArtistsScreen(
     var isSearchFieldVisible by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val artistsSnapshot = manager.parsedArtistsList.toList()
     val currentSort = manager.artistsSortOrder
-
-    val sortedArtists: ImmutableList<ArtistItem> by produceState<ImmutableList<ArtistItem>>(
-        initialValue = persistentListOf(),
-        artistsSnapshot,
-        query,
-        currentSort,
+    val sortedArtists: ImmutableList<ArtistItem> = remember(
+        manager.parsedArtistsList.size,
         manager.libraryVersion,
-        ArtistDataManager.refreshTrigger
+        ArtistDataManager.refreshTrigger,
+        currentSort,
+        query
     ) {
-        val trimmed = query.trim()
-        val liveSongsById = manager.allSongs.toList().associateBy { it.id }
-        if (trimmed.isNotEmpty()) delay(60L)
-        value = withContext(Dispatchers.Default) {
-            val liveArtists = artistsSnapshot.map { a ->
-                a.copy(songs = a.songs.map { liveSongsById[it.id] ?: it }.toImmutableList())
-            }
-            val filtered = if (trimmed.isEmpty()) liveArtists
-            else liveArtists.filter { it.name.contains(trimmed, ignoreCase = true) }
-
-            fun specialRank(name: String): Int = when {
-                name.equals("Others", ignoreCase = true) -> 1
-                name.equals("Unknown Artist", ignoreCase = true) -> 2
-                else -> 0
-            }
-
-            val comparator = when (currentSort) {
-                ArtistSortOrder.NAME_A_TO_Z -> Comparator<ArtistItem> { a, b ->
-                    val ra = specialRank(a.name)
-                    val rb = specialRank(b.name)
-                    if (ra != rb) ra - rb else a.name.compareTo(b.name, true)
-                }
-                ArtistSortOrder.NAME_Z_TO_A -> Comparator<ArtistItem> { a, b ->
-                    val ra = specialRank(a.name)
-                    val rb = specialRank(b.name)
-                    if (ra != rb) ra - rb else b.name.compareTo(a.name, true)
-                }
-                ArtistSortOrder.MOST_TRACKS -> compareByDescending<ArtistItem> { it.songs.size }
-                ArtistSortOrder.FEWEST_TRACKS -> compareBy<ArtistItem> { it.songs.size }
-                ArtistSortOrder.MOST_PLAYED -> compareByDescending<ArtistItem> { a ->
-                    a.songs.sumOf { it.playCount }
-                }.thenBy { it.name.lowercase(Locale.getDefault()) }
-                ArtistSortOrder.LEAST_PLAYED -> compareBy<ArtistItem> { a ->
-                    a.songs.sumOf { it.playCount }
-                }.thenBy { it.name.lowercase(Locale.getDefault()) }
-            }
-
-            val pinned = filtered.filter { it.isPinned }.sortedWith(comparator)
-            val unpinned = filtered.filter { !it.isPinned }.sortedWith(comparator)
-            (pinned + unpinned).toImmutableList()
-        }
+        ArtistsTabCache.get(
+            artistsSnapshot = manager.parsedArtistsList,
+            allSongs = manager.allSongs,
+            libraryVersion = manager.libraryVersion,
+            refreshTrigger = ArtistDataManager.refreshTrigger,
+            sortOrder = currentSort,
+            query = query
+        )
     }
 
     var previousSortOrder by remember { mutableStateOf(manager.artistsSortOrder) }
@@ -1620,20 +1632,44 @@ fun ArtistsScreen(
                 .fillMaxSize()
                 .padding(horizontal = 16.dp)
         ) {
+            // Style A: Slim single-line header matching Library ("Folders & Storage")
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "Artists", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = textColor)
-                    Text("${sortedArtists.size} artists found", fontSize = 12.sp, color = Color(0xFF64748B))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    Text(
+                        text = "Artists",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textColor,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(cardBg)
+                            .border(1.1.dp, glassBorderBrush, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "${sortedArtists.size}",
+                            color = accentColor,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(36.dp)
                             .bounceClick {
                                 manager.triggerHapticFeedback(false)
                                 isSearchFieldVisible = !isSearchFieldVisible
@@ -1643,20 +1679,19 @@ fun ArtistsScreen(
                             .background(if (isSearchFieldVisible || query.isNotEmpty()) accentColor.copy(alpha = 0.22f) else cardBg)
                             .border(
                                 1.2.dp,
-                                if (isSearchFieldVisible || query.isNotEmpty()) accentColor else Color.White.copy(alpha = 0.25f),
+                                if (isSearchFieldVisible || query.isNotEmpty()) accentBorderBrush else glassBorderBrush,
                                 CircleShape
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = "🔍", fontSize = 16.sp)
+                        Text(text = "🔍", fontSize = 15.sp)
                     }
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
 
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
-                            .pressScale(scaleDown = 0.92f)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape)
@@ -1672,15 +1707,15 @@ fun ArtistsScreen(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        GridViewModeVectorIcon(mode = manager.artistsViewMode, tint = accentColor, modifier = Modifier.size(18.dp))
+                        GridViewModeVectorIcon(mode = manager.artistsViewMode, tint = accentColor, modifier = Modifier.size(16.dp))
                     }
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
 
                     Box {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(36.dp)
                                 .bounceClick {
                                     manager.triggerHapticFeedback(false)
                                     showSortMenu = true
@@ -1690,7 +1725,7 @@ fun ArtistsScreen(
                                 .border(1.2.dp, glassBorderBrush, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            SortListVector(tint = accentColor, modifier = Modifier.size(19.dp))
+                            SortListVector(tint = accentColor, modifier = Modifier.size(18.dp))
                         }
 
                         GlassmorphicDropdownMenu(
@@ -1719,34 +1754,36 @@ fun ArtistsScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
 
-                    Button(
-                        onClick = {
-                            manager.triggerHapticFeedback(false)
-                            onOpenCreateArtist()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.pressScale()
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .bounceClick {
+                                manager.triggerHapticFeedback(false)
+                                onOpenCreateArtist()
+                            }
+                            .clip(CircleShape)
+                            .background(accentColor)
+                            .border(1.2.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("+ New", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        AddTrackActionVector(tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
             }
 
             AnimatedVisibility(
                 visible = isSearchFieldVisible,
-                enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(180)),
-                exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(140))
+                enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(160)),
+                exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(130))
             ) {
                 Column {
-                    Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
                         placeholder = { Text("Search artists...", color = Color(0xFF64748B)) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = textColor,
@@ -1775,18 +1812,15 @@ fun ArtistsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (sortedArtists.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (sortedArtists.isEmpty() && !manager.isScanningStorage && !manager.isInitialLoading) {
+                Box(modifier = Modifier.fillMaxSize().padding(bottom = 120.dp), contentAlignment = Alignment.Center) {
                     Text("No artists found.", color = Color(0xFF64748B))
                 }
             } else {
                 AnimatedContent(
                     targetState = manager.artistsViewMode,
                     transitionSpec = {
-                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.97f, animationSpec = MelovishMotion.spatialSpring())) togetherWith
-                            (fadeOut(tween(140)) + scaleOut(targetScale = 0.97f))
+                        fadeIn(tween(140)) togetherWith fadeOut(tween(110))
                     },
                     modifier = Modifier.fillMaxSize(),
                     label = "artistsViewModeMorph"
@@ -1796,7 +1830,7 @@ fun ArtistsScreen(
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = 120.dp),
+                                contentPadding = PaddingValues(bottom = 150.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(
@@ -1828,7 +1862,6 @@ fun ArtistsScreen(
                                                 brush = if (artist.isPinned) accentBorderBrush else glassBorderBrush,
                                                 shape = RoundedCornerShape(18.dp)
                                             )
-                                            .pressScale()
                                             .combinedClickable(
                                                 onClick = { onArtistClick(artist) },
                                                 onLongClick = { onArtistLongClick(artist) }
@@ -1889,7 +1922,7 @@ fun ArtistsScreen(
                             LazyVerticalGrid(
                                 state = gridState,
                                 columns = GridCells.Fixed(2),
-                                contentPadding = PaddingValues(bottom = 120.dp),
+                                contentPadding = PaddingValues(bottom = 150.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize()
@@ -1919,7 +1952,7 @@ fun ArtistsScreen(
                             LazyVerticalGrid(
                                 state = gridState,
                                 columns = GridCells.Fixed(3),
-                                contentPadding = PaddingValues(bottom = 120.dp),
+                                contentPadding = PaddingValues(bottom = 150.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxSize()
@@ -1949,7 +1982,7 @@ fun ArtistsScreen(
                             LazyVerticalGrid(
                                 state = gridState,
                                 columns = GridCells.Fixed(4),
-                                contentPadding = PaddingValues(bottom = 120.dp),
+                                contentPadding = PaddingValues(bottom = 150.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.fillMaxSize()
@@ -1979,7 +2012,7 @@ fun ArtistsScreen(
                             LazyVerticalGrid(
                                 state = gridState,
                                 columns = GridCells.Fixed(2),
-                                contentPadding = PaddingValues(bottom = 120.dp),
+                                contentPadding = PaddingValues(bottom = 150.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxSize()
@@ -2016,7 +2049,9 @@ fun ArtistsScreen(
                     listState = listState,
                     itemCount = sortedArtists.size,
                     manager = manager,
-                    topPadding = if (isSearchFieldVisible) 128.dp else 64.dp,
+                    minItemsToShow = 8,
+                    topPadding = if (isSearchFieldVisible) 118.dp else 56.dp,
+                    bottomPadding = 148.dp,
                     labelForIndex = { idx ->
                         artistFastScrollLabel(sortedArtists[idx], manager.artistsSortOrder)
                     }
@@ -2026,7 +2061,9 @@ fun ArtistsScreen(
                     gridState = gridState,
                     itemCount = sortedArtists.size,
                     manager = manager,
-                    topPadding = if (isSearchFieldVisible) 128.dp else 64.dp,
+                    minItemsToShow = 8,
+                    topPadding = if (isSearchFieldVisible) 118.dp else 56.dp,
+                    bottomPadding = 148.dp,
                     labelForIndex = { idx ->
                         artistFastScrollLabel(sortedArtists[idx], manager.artistsSortOrder)
                     }
@@ -2037,7 +2074,7 @@ fun ArtistsScreen(
 }
 
 // =========================================================================
-// 📌 ARTIST DETAIL SCREEN (Synchronous First-Frame Sort + Animated View Morph)
+// 📌 ARTIST DETAIL SCREEN (Synchronous First-Frame Sort + Fast View Morph)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2142,7 +2179,6 @@ fun ArtistDetailScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .pressScale(scaleDown = 0.92f)
                             .clip(CircleShape)
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape)
@@ -2226,8 +2262,7 @@ fun ArtistDetailScreen(
                 AnimatedContent(
                     targetState = manager.artistInnerViewMode,
                     transitionSpec = {
-                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.97f, animationSpec = MelovishMotion.spatialSpring())) togetherWith
-                            (fadeOut(tween(140)) + scaleOut(targetScale = 0.97f))
+                        fadeIn(tween(140)) togetherWith fadeOut(tween(110))
                     },
                     modifier = Modifier.fillMaxSize(),
                     label = "artistDetailViewModeMorph"
@@ -2391,6 +2426,7 @@ fun ArtistDetailScreen(
                     listState = listState,
                     itemCount = sortedSongs.size,
                     manager = manager,
+                    minItemsToShow = 8,
                     topPadding = 64.dp,
                     labelForIndex = { idx ->
                         songFastScrollLabel(sortedSongs[idx], manager.artistInnerSortOrder)
@@ -2401,6 +2437,7 @@ fun ArtistDetailScreen(
                     gridState = gridState,
                     itemCount = sortedSongs.size,
                     manager = manager,
+                    minItemsToShow = 8,
                     topPadding = 64.dp,
                     labelForIndex = { idx ->
                         songFastScrollLabel(sortedSongs[idx], manager.artistInnerSortOrder)
@@ -2519,7 +2556,6 @@ fun ArtistAddSongsDialog(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                .pressScale()
                                 .clickable {
                                     justAddedIds[song.id] = true
                                     ArtistDataManager.addSongToArtist(artistName, song.id)
@@ -2661,7 +2697,6 @@ fun CreateArtistDialog(
                                     brush = if (isPicked) accentBorderBrush else glassBorderBrush,
                                     shape = RoundedCornerShape(12.dp)
                                 )
-                                .pressScale()
                                 .clickable {
                                     if (isPicked) selectedSongMap.remove(song.id)
                                     else selectedSongMap[song.id] = song

@@ -495,7 +495,7 @@ fun AnimatedCenterDialog(
 }
 
 // =========================================================================
-// 📌 SORT-AWARE FLOATING FAST SCROLLER (TRUE OVERLAY, 120Hz)
+// 📌 SORT-AWARE SLIDE-ONLY FLOATING FAST SCROLLER (TRUE OVERLAY, 120Hz)
 // =========================================================================
 
 private val monthYearFormatter = ThreadLocal.withInitial {
@@ -587,10 +587,14 @@ fun MelovishFastScroller(
     val visibleCount by remember(listState) {
         derivedStateOf { listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1) }
     }
+    val canScroll by remember(listState) {
+        derivedStateOf { listState.canScrollForward || listState.canScrollBackward }
+    }
     MelovishFastScrollerCore(
         firstVisibleItemIndex = listState.firstVisibleItemIndex,
         visibleItemsCount = visibleCount,
         isScrollInProgress = listState.isScrollInProgress,
+        canScroll = canScroll,
         itemCount = itemCount,
         headerItemCount = headerItemCount,
         minItemsToShow = minItemsToShow,
@@ -623,10 +627,14 @@ fun MelovishFastScroller(
     val visibleCount by remember(gridState) {
         derivedStateOf { gridState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1) }
     }
+    val canScroll by remember(gridState) {
+        derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward }
+    }
     MelovishFastScrollerCore(
         firstVisibleItemIndex = gridState.firstVisibleItemIndex,
         visibleItemsCount = visibleCount,
         isScrollInProgress = gridState.isScrollInProgress,
+        canScroll = canScroll,
         itemCount = itemCount,
         headerItemCount = 0,
         minItemsToShow = minItemsToShow,
@@ -649,6 +657,7 @@ private fun MelovishFastScrollerCore(
     firstVisibleItemIndex: Int,
     visibleItemsCount: Int,
     isScrollInProgress: Boolean,
+    canScroll: Boolean,
     itemCount: Int,
     headerItemCount: Int,
     minItemsToShow: Int,
@@ -659,14 +668,14 @@ private fun MelovishFastScrollerCore(
     onScrollToIndex: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (itemCount < minItemsToShow) return
+    var isDragging by remember { mutableStateOf(false) }
+    if (itemCount < minItemsToShow || (!canScroll && !isDragging)) return
 
     val density = LocalDensity.current
     val accentColor = manager.accentColor
     val dialogBg = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
 
-    var isDragging by remember { mutableStateOf(false) }
     var isThumbVisible by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var trackHeightPx by remember { mutableFloatStateOf(0f) }
@@ -765,20 +774,24 @@ private fun MelovishFastScrollerCore(
             }
         }
 
+        // Strict slide-only edge rail: 16dp idle sits strictly inside the screen margin (never hits Shuffle/menu buttons),
+        // and only activates scrubbing once the finger slides vertically past touchSlop (taps pass straight through).
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
-                .width(28.dp)
+                .width(if (isThumbVisible || isDragging) 24.dp else 16.dp)
                 .onSizeChanged { trackHeightPx = it.height.toFloat() }
                 .pointerInput(itemCount, headerItemCount) {
+                    val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        isDragging = true
-                        isThumbVisible = true
                         val thumbHalf = thumbHeightPx / 2f
                         val usable = (size.height - thumbHeightPx).coerceAtLeast(1f)
                         var lastScrolledIdx = -1
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var dragLocked = false
 
                         fun scrubToY(yPos: Float) {
                             val frac = ((yPos - thumbHalf) / usable).coerceIn(0f, 1f)
@@ -792,18 +805,33 @@ private fun MelovishFastScrollerCore(
                             }
                         }
 
-                        scrubToY(down.position.y)
                         while (true) {
                             val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (change.pressed) {
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+
+                            if (!dragLocked) {
+                                val delta = change.position - change.previousPosition
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
+                                    break
+                                }
+                                if (abs(totalDy) > touchSlop && abs(totalDy) >= abs(totalDx)) {
+                                    dragLocked = true
+                                    isDragging = true
+                                    isThumbVisible = true
+                                    change.consume()
+                                    scrubToY(change.position.y)
+                                }
+                            } else {
                                 change.consume()
                                 scrubToY(change.position.y)
-                            } else {
-                                break
                             }
                         }
-                        isDragging = false
+                        if (dragLocked) {
+                            isDragging = false
+                        }
                     }
                 }
         ) {

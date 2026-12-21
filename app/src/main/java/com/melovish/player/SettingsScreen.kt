@@ -673,9 +673,9 @@ fun SettingsScreen(
                                     icon = "🧭",
                                     title = "Compact Morph Nav on Scroll",
                                     subtitle = if (manager.isCompactNavMorphEnabled) {
-                                        "ON (Option B): Nav shrinks into a left glass orb beside MiniPlayer."
+                                        "Morphs nav into a compact glass orb."
                                     } else {
-                                        "OFF (Option A): Nav slides down while MiniPlayer drops down."
+                                        "Slides nav bar away while scrolling."
                                     },
                                     checked = manager.isCompactNavMorphEnabled,
                                     textColor = textColor,
