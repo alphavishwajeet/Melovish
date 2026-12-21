@@ -3357,7 +3357,7 @@ class MusicManager(val context: Context) {
 
     fun setMagneticSpeed(targetSpeed: Float): Float {
         val anchors = floatArrayOf(0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f)
-        val snapThreshold = 0.05f
+        val snapThreshold = 0.02f
         var finalSpeed = targetSpeed
 
         for (anchor in anchors) {

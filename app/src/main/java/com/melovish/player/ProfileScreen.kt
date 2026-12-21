@@ -89,6 +89,107 @@ private data class TopFolderSummary(
     val songs: ImmutableList<Song>
 )
 
+@Immutable
+private data class ProfileAnalyticsSnapshot(
+    val mostPlayed: ImmutableList<Song>,
+    val lessPlayed: ImmutableList<Song>,
+    val recentlyAdded: ImmutableList<Song>,
+    val topArtists: ImmutableList<TopArtistSummary>,
+    val topFolders: ImmutableList<TopFolderSummary>
+)
+
+private object ProfileAnalyticsCache {
+    private var lastKey: Triple<Int, Int, Int>? = null
+    private var lastSnapshot: ProfileAnalyticsSnapshot? = null
+
+    fun getOrCompute(
+        libraryVersion: Int,
+        historyVersion: Int,
+        artistsCount: Int,
+        allSongs: List<Song>,
+        parsedArtists: List<ArtistItem>
+    ): ProfileAnalyticsSnapshot {
+        val key = Triple(libraryVersion, historyVersion, artistsCount)
+        val cached = lastSnapshot
+        if (lastKey == key && cached != null) return cached
+
+        val liveSongsById = allSongs.associateBy { it.id }
+
+        val mostPlayed = allSongs.filter { it.playCount > 0 }
+            .sortedByDescending { it.playCount }
+            .take(999)
+            .toImmutableList()
+
+        val lessPlayed = allSongs.sortedWith(
+            compareBy<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
+        ).take(999).toImmutableList()
+
+        val recentlyAdded = allSongs.sortedByDescending { it.id }
+            .take(150)
+            .toImmutableList()
+
+        val topArtists = if (parsedArtists.isNotEmpty()) {
+            parsedArtists
+                .filter { !it.name.equals("Unknown Artist", ignoreCase = true) && !it.name.equals("Others", ignoreCase = true) }
+                .map { a ->
+                    val liveSongs = a.songs.map { liveSongsById[it.id] ?: it }
+                        .sortedByDescending { it.playCount }
+                    TopArtistSummary(
+                        name = a.name,
+                        totalPlays = liveSongs.sumOf { it.playCount },
+                        songs = liveSongs.toImmutableList()
+                    )
+                }
+                .filter { it.totalPlays > 0 }
+                .sortedByDescending { it.totalPlays }
+                .take(5)
+                .toImmutableList()
+        } else {
+            allSongs
+                .groupBy { it.artist.ifBlank { "Unknown Artist" } }
+                .filterKeys { !it.equals("Unknown Artist", ignoreCase = true) }
+                .map { (name, list) ->
+                    val sorted = list.sortedByDescending { it.playCount }
+                    TopArtistSummary(
+                        name = name,
+                        totalPlays = sorted.sumOf { it.playCount },
+                        songs = sorted.toImmutableList()
+                    )
+                }
+                .filter { it.totalPlays > 0 }
+                .sortedByDescending { it.totalPlays }
+                .take(5)
+                .toImmutableList()
+        }
+
+        val topFolders = allSongs
+            .groupBy { it.folderName.ifBlank { "Music" } }
+            .map { (name, list) ->
+                val sorted = list.sortedByDescending { it.playCount }
+                TopFolderSummary(
+                    name = name,
+                    totalPlays = sorted.sumOf { it.playCount },
+                    songs = sorted.toImmutableList()
+                )
+            }
+            .filter { it.totalPlays > 0 }
+            .sortedByDescending { it.totalPlays }
+            .take(5)
+            .toImmutableList()
+
+        return ProfileAnalyticsSnapshot(
+            mostPlayed = mostPlayed,
+            lessPlayed = lessPlayed,
+            recentlyAdded = recentlyAdded,
+            topArtists = topArtists,
+            topFolders = topFolders
+        ).also {
+            lastKey = key
+            lastSnapshot = it
+        }
+    }
+}
+
 @UnstableApi
 @Composable
 fun ProfileScreen(
@@ -204,116 +305,24 @@ fun ProfileScreen(
     }
     val avatarModel: Any? = pickedImageUri ?: existingAvatarFile
 
-    val mostPlayed: ImmutableList<Song> by produceState<ImmutableList<Song>>(
-        initialValue = persistentListOf(),
-        manager.libraryVersion,
-        manager.historyVersion
-    ) {
-        val snapshot = manager.allSongs.toList()
-        value = withContext(Dispatchers.Default) {
-            snapshot.filter { it.playCount > 0 }
-                .sortedByDescending { it.playCount }
-                .take(999)
-                .toImmutableList()
-        }
-    }
-
-    val lessPlayed: ImmutableList<Song> by produceState<ImmutableList<Song>>(
-        initialValue = persistentListOf(),
-        manager.libraryVersion,
-        manager.historyVersion
-    ) {
-        val snapshot = manager.allSongs.toList()
-        value = withContext(Dispatchers.Default) {
-            snapshot.sortedWith(
-                compareBy<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
-            ).take(999).toImmutableList()
-        }
-    }
-
-    val recentlyAdded: ImmutableList<Song> by produceState<ImmutableList<Song>>(
-        initialValue = persistentListOf(),
-        manager.libraryVersion
-    ) {
-        val snapshot = manager.allSongs.toList()
-        value = withContext(Dispatchers.Default) {
-            snapshot.sortedByDescending { it.id }
-                .take(150)
-                .toImmutableList()
-        }
-    }
-
-    // Strictly ranked by live play counts from allSongs (never by track count)
-    val topArtists: ImmutableList<TopArtistSummary> by produceState<ImmutableList<TopArtistSummary>>(
-        initialValue = persistentListOf(),
+    val analytics = remember(
         manager.libraryVersion,
         manager.historyVersion,
         manager.parsedArtistsList.size
     ) {
-        val artistsSnap = manager.parsedArtistsList.toList()
-        val songsSnap = manager.allSongs.toList()
-        value = withContext(Dispatchers.Default) {
-            val liveSongsById = songsSnap.associateBy { it.id }
-            if (artistsSnap.isNotEmpty()) {
-                artistsSnap
-                    .filter { !it.name.equals("Unknown Artist", ignoreCase = true) && !it.name.equals("Others", ignoreCase = true) }
-                    .map { a ->
-                        val liveSongs = a.songs.map { liveSongsById[it.id] ?: it }
-                            .sortedByDescending { it.playCount }
-                        TopArtistSummary(
-                            name = a.name,
-                            totalPlays = liveSongs.sumOf { it.playCount },
-                            songs = liveSongs.toImmutableList()
-                        )
-                    }
-                    .filter { it.totalPlays > 0 }
-                    .sortedByDescending { it.totalPlays }
-                    .take(5)
-                    .toImmutableList()
-            } else {
-                songsSnap
-                    .groupBy { it.artist.ifBlank { "Unknown Artist" } }
-                    .filterKeys { !it.equals("Unknown Artist", ignoreCase = true) }
-                    .map { (name, list) ->
-                        val sorted = list.sortedByDescending { it.playCount }
-                        TopArtistSummary(
-                            name = name,
-                            totalPlays = sorted.sumOf { it.playCount },
-                            songs = sorted.toImmutableList()
-                        )
-                    }
-                    .filter { it.totalPlays > 0 }
-                    .sortedByDescending { it.totalPlays }
-                    .take(5)
-                    .toImmutableList()
-            }
-        }
+        ProfileAnalyticsCache.getOrCompute(
+            libraryVersion = manager.libraryVersion,
+            historyVersion = manager.historyVersion,
+            artistsCount = manager.parsedArtistsList.size,
+            allSongs = manager.allSongs.toList(),
+            parsedArtists = manager.parsedArtistsList.toList()
+        )
     }
-
-    // Strictly ranked by most played (totalPlays > 0)
-    val topFolders: ImmutableList<TopFolderSummary> by produceState<ImmutableList<TopFolderSummary>>(
-        initialValue = persistentListOf(),
-        manager.libraryVersion,
-        manager.historyVersion
-    ) {
-        val songsSnap = manager.allSongs.toList()
-        value = withContext(Dispatchers.Default) {
-            songsSnap
-                .groupBy { it.folderName.ifBlank { "Music" } }
-                .map { (name, list) ->
-                    val sorted = list.sortedByDescending { it.playCount }
-                    TopFolderSummary(
-                        name = name,
-                        totalPlays = sorted.sumOf { it.playCount },
-                        songs = sorted.toImmutableList()
-                    )
-                }
-                .filter { it.totalPlays > 0 }
-                .sortedByDescending { it.totalPlays }
-                .take(5)
-                .toImmutableList()
-        }
-    }
+    val mostPlayed = analytics.mostPlayed
+    val lessPlayed = analytics.lessPlayed
+    val recentlyAdded = analytics.recentlyAdded
+    val topArtists = analytics.topArtists
+    val topFolders = analytics.topFolders
 
     val historyList: ImmutableList<Song> = remember(manager.historyVersion, manager.historySongs.size) {
         manager.historySongs.toImmutableList()

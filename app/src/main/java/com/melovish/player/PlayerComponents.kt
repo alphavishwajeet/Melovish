@@ -6355,18 +6355,40 @@ fun AddMultipleToPlaylistDialog(
     }
 }
 
-// Magnetic Speed Dialog with Frosted Glass Surface & Compact 16dp Vertical Indicator
+// Magnetic Speed Dialog with MelovishPillSlider, ±0.05x Fine Nudge & Live Track Duration Preview
 @UnstableApi
 @Composable
 fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
-    var speed by remember { mutableFloatStateOf(manager.playbackSpeed) }
+    var speed by remember { mutableFloatStateOf(manager.playbackSpeed.coerceIn(0.25f, 3.0f)) }
     val isDark = manager.isDarkMode
     val accent = manager.accentColor
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
-    val prominentSteps = remember {
-        listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.25f, 2.5f, 2.75f, 3.0f)
+
+    val originalDurationMs = (manager.currentSong?.duration ?: manager.duration).coerceAtLeast(0L)
+    val adjustedDurationMs = if (speed > 0f && originalDurationMs > 0L) {
+        (originalDurationMs / speed).toLong().coerceAtLeast(1000L)
+    } else {
+        originalDurationMs
+    }
+
+    val snapAnchors = remember { floatArrayOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f) }
+
+    fun applySpeed(rawSpeed: Float, allowAnchorSnap: Boolean) {
+        var stepped = ((rawSpeed.coerceIn(0.25f, 3.0f) * 20f).roundToInt() / 20f).coerceIn(0.25f, 3.0f)
+        if (allowAnchorSnap) {
+            for (anchor in snapAnchors) {
+                if (abs(rawSpeed - anchor) <= 0.03f) {
+                    stepped = anchor
+                    break
+                }
+            }
+        }
+        if (abs(stepped - speed) > 0.001f) {
+            manager.triggerHapticFeedback(abs(stepped - 1.0f) < 0.001f)
+            speed = manager.setMagneticSpeed(stepped)
+        }
     }
 
     Box(
@@ -6383,160 +6405,166 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clickable(enabled = false) {}
-                .padding(24.dp)
+                .padding(22.dp)
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "Playback Speed: ${String.format(Locale.US, "%.2fx", speed)}",
-                    color = textColor,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(22.dp))
-
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(34.dp)
-                        .pointerInput(prominentSteps) {
-                            val touchSlop = viewConfiguration.touchSlop
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val horizontalPaddingPx = 16.dp.toPx()
-                                val usableWidth = (size.width - (horizontalPaddingPx * 2)).coerceAtLeast(1f)
+                        .width(42.dp)
+                        .height(4.5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xFF64748B).copy(alpha = 0.45f))
+                )
+                Spacer(modifier = Modifier.height(14.dp))
 
-                                fun updateFromX(touchX: Float) {
-                                    val frac = ((touchX - horizontalPaddingPx) / usableWidth).coerceIn(0f, 1f)
-                                    val rawVal = 0.25f + (frac * (3.0f - 0.25f))
-                                    var closest = prominentSteps.first()
-                                    var minDiff = Float.MAX_VALUE
-                                    for (st in prominentSteps) {
-                                        val diff = abs(rawVal - st)
-                                        if (diff < minDiff) {
-                                            minDiff = diff
-                                            closest = st
-                                        }
-                                    }
-                                    if (closest != speed) {
-                                        manager.triggerHapticFeedback(closest == 1.0f)
-                                        speed = manager.setMagneticSpeed(closest)
-                                    }
-                                }
+                Text(
+                    text = "Playback Speed",
+                    color = textColor,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(modifier = Modifier.height(14.dp))
 
-                                var totalDx = 0f
-                                var totalDy = 0f
-                                var isDraggingHorizontal = false
-                                var cancelledByVerticalScroll = false
-
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-
-                                    if (!change.pressed) {
-                                        if (!isDraggingHorizontal && !cancelledByVerticalScroll && !change.isConsumed) {
-                                            updateFromX(change.position.x)
-                                        }
-                                        break
-                                    }
-
-                                    if (!isDraggingHorizontal) {
-                                        val delta = change.position - change.previousPosition
-                                        totalDx += delta.x
-                                        totalDy += delta.y
-
-                                        if (change.isConsumed || (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx))) {
-                                            cancelledByVerticalScroll = true
-                                            break
-                                        }
-                                        if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
-                                            isDraggingHorizontal = true
-                                            change.consume()
-                                            updateFromX(change.position.x)
-                                        }
-                                    } else {
-                                        change.consume()
-                                        updateFromX(change.position.x)
-                                    }
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center
+                // Speed Readout + Fine Nudge (-0.05x / +0.05x) Controls
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Canvas(
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp)
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, CircleShape)
+                            .clickable(enabled = speed > 0.25f) {
+                                applySpeed(speed - 0.05f, allowAnchorSnap = false)
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        val centerY = size.height / 2f
-                        val horizontalPaddingPx = 16.dp.toPx()
-                        val usableWidth = size.width - (horizontalPaddingPx * 2)
-
-                        val currentFraction = ((speed - 0.25f) / (3.0f - 0.25f)).coerceIn(0f, 1f)
-                        val activeX = horizontalPaddingPx + (currentFraction * usableWidth)
-
-                        drawRoundRect(
-                            color = if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0),
-                            topLeft = Offset(horizontalPaddingPx, centerY - 4.dp.toPx()),
-                            size = Size(usableWidth, 8.dp.toPx()),
-                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        Text(
+                            text = "−",
+                            color = if (speed > 0.25f) textColor else Color(0xFF64748B),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold
                         )
+                    }
 
-                        if (activeX > horizontalPaddingPx) {
-                            drawRoundRect(
-                                color = accent.copy(alpha = 0.55f),
-                                topLeft = Offset(horizontalPaddingPx, centerY - 4.dp.toPx()),
-                                size = Size(activeX - horizontalPaddingPx, 8.dp.toPx()),
-                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                            )
-                        }
+                    Spacer(modifier = Modifier.width(20.dp))
 
-                        prominentSteps.forEach { step ->
-                            val stepFraction = (step - 0.25f) / (3.0f - 0.25f)
-                            val dotX = horizontalPaddingPx + (stepFraction * usableWidth)
-                            val is1X = (step == 1.0f)
-                            val isSelected = (step == speed)
-
-                            drawCircle(
-                                color = when {
-                                    isSelected -> accent
-                                    is1X -> accent.copy(alpha = 0.85f)
-                                    isDark -> Color(0xFF64748B)
-                                    else -> Color(0xFF94A3B8)
-                                },
-                                radius = if (is1X || isSelected) 3.5.dp.toPx() else 2.2.dp.toPx(),
-                                center = Offset(dotX, centerY)
-                            )
-                        }
-
-                        val indicatorWidth = 3.5.dp.toPx()
-                        val indicatorHeight = 16.dp.toPx()
-                        drawRoundRect(
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = String.format(Locale.US, "%.2fx", speed),
                             color = accent,
-                            topLeft = Offset(activeX - (indicatorWidth / 2f), centerY - (indicatorHeight / 2f)),
-                            size = Size(indicatorWidth, indicatorHeight),
-                            cornerRadius = CornerRadius(indicatorWidth / 2f, indicatorWidth / 2f)
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            text = when {
+                                abs(speed - 1.0f) < 0.01f -> "Normal"
+                                speed < 1.0f -> "Slowed"
+                                else -> "Sped Up"
+                            },
+                            color = Color(0xFF64748B),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(20.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, CircleShape)
+                            .clickable(enabled = speed < 3.0f) {
+                                applySpeed(speed + 0.05f, allowAnchorSnap = false)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "+",
+                            color = if (speed < 3.0f) textColor else Color(0xFF64748B),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                // Live Track Duration Preview alongside Original
+                if (originalDurationMs > 0L) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(horizontalAlignment = Alignment.Start, modifier = Modifier.weight(1f)) {
+                            Text("Original", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(formatTime(originalDurationMs), color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        Text("→", color = accent, fontSize = 18.sp, fontWeight = FontWeight.Black)
+
+                        Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "At ${String.format(Locale.US, "%.2fx", speed)}",
+                                color = Color(0xFF64748B),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = formatTime(adjustedDurationMs),
+                                color = if (abs(speed - 1.0f) > 0.01f) accent else textColor,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                MelovishPillSlider(
+                    value = speed,
+                    valueRange = 0.25f..3.0f,
+                    onValueChange = { raw ->
+                        applySpeed(raw, allowAnchorSnap = true)
+                    },
+                    accent = accent,
+                    isDark = isDark,
+                    dotCount = 11
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("0.25x", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Text("1.0x (Normal)", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Text("3.0x", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("1.00x", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("3.00x", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
 
-                Spacer(modifier = Modifier.height(22.dp))
+                Spacer(modifier = Modifier.height(20.dp))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -6544,7 +6572,7 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     if (abs(speed - 1.0f) > 0.01f) {
                         Button(
                             onClick = {
-                                manager.triggerHapticFeedback(false)
+                                manager.triggerHapticFeedback(true)
                                 manager.resetPlaybackSpeed()
                                 speed = 1.0f
                             },

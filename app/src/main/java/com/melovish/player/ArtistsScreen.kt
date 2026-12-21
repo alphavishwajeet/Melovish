@@ -1996,7 +1996,7 @@ fun ArtistsScreen(
 }
 
 // =========================================================================
-// 📌 ARTIST DETAIL SCREEN
+// 📌 ARTIST DETAIL SCREEN (Synchronous First-Frame Sort — Zero Scroll Jump / Flicker)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2025,30 +2025,41 @@ fun ArtistDetailScreen(
 
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val currentSongs = manager.parsedArtistsList
-        .find { it.name.equals(artistItem.name, ignoreCase = true) }
-        ?.songs ?: artistItem.songs
-    val innerSortOrder = manager.artistInnerSortOrder
-
-    val sortedSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
-        initialValue = currentSongs,
-        currentSongs,
-        innerSortOrder,
+    val currentSongs = remember(
+        artistItem.name,
+        manager.parsedArtistsList.size,
+        manager.libraryVersion,
         ArtistDataManager.refreshTrigger
     ) {
-        value = withContext(Dispatchers.Default) {
-            when (innerSortOrder) {
-                SongSortOrder.A_TO_Z -> currentSongs.sortedBy { it.title.lowercase(Locale.getDefault()) }
-                SongSortOrder.Z_TO_A -> currentSongs.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
-                SongSortOrder.DURATION -> currentSongs.sortedByDescending { it.duration }
-                SongSortOrder.FILE_SIZE -> currentSongs.sortedByDescending { it.size }
-                SongSortOrder.NEWEST -> currentSongs.sortedByDescending { it.id }
-                SongSortOrder.OLDEST -> currentSongs.sortedBy { it.id }
-                SongSortOrder.ARTIST -> currentSongs.sortedBy { it.artist.lowercase(Locale.getDefault()) }
-                SongSortOrder.MOST_PLAYED -> currentSongs.sortedWith(
-                    compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
-                )
-            }.toImmutableList()
+        val liveById = manager.allSongs.associateBy { it.id }
+        val base = manager.parsedArtistsList
+            .find { it.name.equals(artistItem.name, ignoreCase = true) }
+            ?.songs ?: artistItem.songs
+        base.map { liveById[it.id] ?: it }.toImmutableList()
+    }
+    val innerSortOrder = manager.artistInnerSortOrder
+
+    val sortedSongs: ImmutableList<Song> = remember(currentSongs, innerSortOrder) {
+        when (innerSortOrder) {
+            SongSortOrder.A_TO_Z -> currentSongs.sortedBy { it.title.lowercase(Locale.getDefault()) }
+            SongSortOrder.Z_TO_A -> currentSongs.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
+            SongSortOrder.DURATION -> currentSongs.sortedByDescending { it.duration }
+            SongSortOrder.FILE_SIZE -> currentSongs.sortedByDescending { it.size }
+            SongSortOrder.NEWEST -> currentSongs.sortedByDescending { it.id }
+            SongSortOrder.OLDEST -> currentSongs.sortedBy { it.id }
+            SongSortOrder.ARTIST -> currentSongs.sortedBy { it.artist.lowercase(Locale.getDefault()) }
+            SongSortOrder.MOST_PLAYED -> currentSongs.sortedWith(
+                compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
+            )
+        }.toImmutableList()
+    }
+
+    var previousInnerSort by remember { mutableStateOf(innerSortOrder) }
+    LaunchedEffect(innerSortOrder) {
+        if (innerSortOrder != previousInnerSort) {
+            previousInnerSort = innerSortOrder
+            try { listState.scrollToItem(0) } catch (_: Exception) {}
+            try { gridState.scrollToItem(0) } catch (_: Exception) {}
         }
     }
 
