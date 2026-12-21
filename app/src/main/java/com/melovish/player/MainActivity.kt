@@ -129,6 +129,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1176,130 +1177,108 @@ fun MelovishRootApp(manager: MusicManager) {
             }
 
             // =========================================================================
-            // 📌 DUAL FLOATING CAPSULES (CRASH-FREE OPTION A + OPTION B + TRIGGER A)
+            // 📌 DUAL FLOATING CAPSULES (UNIFIED 120Hz GPU GLIDE — OPTION A & OPTION B)
             // =========================================================================
             if (showMiniPlayer || showBottomNav) {
+                val density = LocalDensity.current
+                val isCompactEnabled = manager.isCompactNavMorphEnabled
+                val deckCollapsedTarget = if (!showBottomNav || isNavMinimized) 1f else 0f
+
+                val morphProgress by animateFloatAsState(
+                    targetValue = deckCollapsedTarget,
+                    animationSpec = tween(durationMillis = 260, easing = iosEase),
+                    label = "dualCapsuleMorph"
+                )
+                val p = morphProgress.coerceIn(0f, 1f)
+                val floatOffsetPx = with(density) { 68.dp.toPx() }
+
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(bottom = 10.dp)
+                        .height(if (showBottomNav) 132.dp else 66.dp)
                         .zIndex(20f)
                 ) {
-                    val isCompactMorph = manager.isCompactNavMorphEnabled && isNavMinimized && showBottomNav
-
-                    if (manager.isCompactNavMorphEnabled) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            if (isCompactMorph) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    CompactNavOrbButton(
-                                        activeTab = activeScreen,
-                                        manager = manager,
-                                        onClick = {
-                                            manager.triggerHapticFeedback(false)
-                                            isNavMinimized = false
-                                        }
-                                    )
-                                    if (showMiniPlayer) {
-                                        MiniPlayerDock(
-                                            manager = manager,
-                                            onClick = { isPlayerExpanded = true },
-                                            onDismiss = { isMiniPlayerDismissed = true },
-                                            modifier = Modifier.weight(1f)
-                                        )
+                    // 1. Lower Deck: Full BottomNavBar (slides down in Option A, morphs left into orb in Option B)
+                    if (showBottomNav && p < 0.99f) {
+                        BottomNavBar(
+                            manager = manager,
+                            activeTab = activeScreen,
+                            onTabSelected = { tab, focusSearch ->
+                                if (p < 0.45f) onBottomTabSelected(tab, focusSearch)
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp)
+                                .graphicsLayer {
+                                    if (isCompactEnabled) {
+                                        transformOrigin = TransformOrigin(0.08f, 0.5f)
+                                        scaleX = 1f - (0.65f * p)
+                                        scaleY = 1f - (0.12f * p)
+                                        alpha = (1f - (p * 1.55f)).coerceIn(0f, 1f)
+                                    } else {
+                                        translationY = with(density) { 82.dp.toPx() } * p
+                                        val s = 1f - (0.06f * p)
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = (1f - (p * 1.35f)).coerceIn(0f, 1f)
                                     }
                                 }
-                            } else {
-                                AnimatedVisibility(
-                                    visible = showMiniPlayer,
-                                    enter = slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(140)),
-                                    exit = slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(130)) + fadeOut(tween(110))
-                                ) {
-                                    MiniPlayerDock(
-                                        manager = manager,
-                                        onClick = { isPlayerExpanded = true },
-                                        onDismiss = { isMiniPlayerDismissed = true },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = if (showBottomNav) 24.dp else 14.dp)
-                                            .padding(bottom = if (showBottomNav) 8.dp else 0.dp)
-                                    )
-                                }
-
-                                AnimatedVisibility(
-                                    visible = showBottomNav,
-                                    enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(140)),
-                                    exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(140)) + fadeOut(tween(110))
-                                ) {
-                                    BottomNavBar(
-                                        manager = manager,
-                                        activeTab = activeScreen,
-                                        onTabSelected = onBottomTabSelected,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp)
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        val navVisibleNow = showBottomNav && !isNavMinimized
-                        val miniHorizontalPad by animateDpAsState(
-                            targetValue = if (navVisibleNow) 24.dp else 14.dp,
-                            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-                            label = "optionAMiniHorizPad"
                         )
-                        val miniBottomPad by animateDpAsState(
-                            targetValue = if (navVisibleNow) 8.dp else 0.dp,
-                            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-                            label = "optionAMiniBottomPad"
+                    }
+
+                    // 2. Option B Left Glass Orb (blooms in smoothly as BottomNavBar collapses)
+                    if (showBottomNav && isCompactEnabled && p > 0.05f) {
+                        val orbProgress = ((p - 0.20f) / 0.80f).coerceIn(0f, 1f)
+                        CompactNavOrbButton(
+                            activeTab = activeScreen,
+                            manager = manager,
+                            onClick = {
+                                if (orbProgress > 0.4f) {
+                                    manager.triggerHapticFeedback(false)
+                                    isNavMinimized = false
+                                }
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 10.dp, bottom = 2.dp)
+                                .graphicsLayer {
+                                    val s = 0.68f + (0.32f * orbProgress)
+                                    scaleX = s
+                                    scaleY = s
+                                    alpha = orbProgress
+                                }
                         )
+                    }
 
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            AnimatedVisibility(
-                                visible = showMiniPlayer,
-                                enter = slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(140)),
-                                exit = slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(130)) + fadeOut(tween(110))
-                            ) {
-                                MiniPlayerDock(
-                                    manager = manager,
-                                    onClick = { isPlayerExpanded = true },
-                                    onDismiss = { isMiniPlayerDismissed = true },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = miniHorizontalPad.coerceAtLeast(0.dp))
-                                        .padding(bottom = miniBottomPad.coerceAtLeast(0.dp))
-                                )
-                            }
-
-                            AnimatedVisibility(
-                                visible = navVisibleNow,
-                                enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.intOffsetSpring()) + fadeIn(tween(140)),
-                                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(140, easing = FastOutSlowInEasing)) + fadeOut(tween(110))
-                            ) {
-                                BottomNavBar(
-                                    manager = manager,
-                                    activeTab = activeScreen,
-                                    onTabSelected = onBottomTabSelected,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp)
-                                )
-                            }
+                    // 3. Single Persistent MiniPlayerDock (glides smoothly down into lower deck spot)
+                    if (showMiniPlayer) {
+                        val startPad = when {
+                            !showBottomNav -> 14.dp
+                            isCompactEnabled -> (24f + (50f * p)).dp   // 24.dp -> 74.dp (makes room for left orb)
+                            else -> (24f - (12f * p)).dp               // 24.dp -> 12.dp (widens to match lower deck)
                         }
+                        val endPad = when {
+                            !showBottomNav -> 14.dp
+                            isCompactEnabled -> (24f - (14f * p)).dp   // 24.dp -> 10.dp
+                            else -> (24f - (12f * p)).dp               // 24.dp -> 12.dp
+                        }
+
+                        MiniPlayerDock(
+                            manager = manager,
+                            onClick = { isPlayerExpanded = true },
+                            onDismiss = { isMiniPlayerDismissed = true },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(start = startPad, end = endPad)
+                                .graphicsLayer {
+                                    translationY = if (showBottomNav) -floatOffsetPx * (1f - p) else 0f
+                                }
+                        )
                     }
                 }
             }
@@ -6697,7 +6676,8 @@ fun BottomNavBar(
 private fun CompactNavOrbButton(
     activeTab: String,
     manager: MusicManager,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val isDark = manager.isDarkMode
     val accent = manager.accentColor
@@ -6706,7 +6686,7 @@ private fun CompactNavOrbButton(
     val orbScrim = if (isDark) Color(0xFF060913).copy(alpha = baseScrimAlpha) else Color(0xFFEFF3F8).copy(alpha = baseScrimAlpha)
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(56.dp)
             .bounceClick(scaleDown = 0.88f, onClick = onClick)
             .shadow(16.dp, CircleShape, spotColor = accent.copy(alpha = 0.40f))
