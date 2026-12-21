@@ -19,8 +19,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -113,6 +115,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
@@ -133,6 +136,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -431,7 +435,7 @@ private sealed class RootScreenRoute(val isDetail: Boolean) {
     data class Album(val albumName: String) : RootScreenRoute(true)
     data class PlaylistDetail(val playlist: Playlist) : RootScreenRoute(true)
     data class Folder(val folderName: String) : RootScreenRoute(true)
-    data class MainTab(val tab: String) : RootScreenRoute(false)
+    data object MainTabs : RootScreenRoute(false)
 }
 
 // Synchronous Frame-1 Caches (Eliminates "No Audio Files Found" / "No Folders Found" flash on tab switches)
@@ -781,7 +785,7 @@ fun MelovishRootApp(manager: MusicManager) {
         selectedAlbum != null -> RootScreenRoute.Album(selectedAlbum!!)
         selectedPlaylist != null -> RootScreenRoute.PlaylistDetail(selectedPlaylist!!)
         selectedFolder != null -> RootScreenRoute.Folder(selectedFolder!!)
-        else -> RootScreenRoute.MainTab(activeScreen)
+        else -> RootScreenRoute.MainTabs
     }
 
     val onBottomTabSelected: (String, Boolean) -> Unit = { tab, shouldFocusSearch ->
@@ -851,6 +855,7 @@ fun MelovishRootApp(manager: MusicManager) {
 
     val showMiniPlayer = manager.currentSong != null && !isPlayerExpanded && !isMiniPlayerDismissed && !isAnyRootModalOpen && selectedSongIds.isEmpty()
     val showBottomNav = isMainTabScreen && !isPlayerExpanded && !isAnyRootModalOpen && selectedSongIds.isEmpty()
+    val iosEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -860,39 +865,25 @@ fun MelovishRootApp(manager: MusicManager) {
             modifier = Modifier
                 .fillMaxSize()
                 .background(dynamicBg)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        MelovishTouchOrigin.record(
+                            x = down.position.x,
+                            y = down.position.y,
+                            width = size.width.toFloat(),
+                            height = size.height.toFloat()
+                        )
+                    }
+                }
                 .nestedScroll(topBarNestedScrollConnection)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (isAnyRootModalOpen) Modifier.blur(26.dp) else Modifier)
                     .padding(top = statusBarTopPadding)
             ) {
-                if (isMainTabScreen) {
-                    AnimatedVisibility(
-                        visible = isTopBarVisible,
-                        enter = expandVertically(
-                            animationSpec = MelovishMotion.intSizeSpring()
-                        ) + fadeIn(animationSpec = tween(150)),
-                        exit = shrinkVertically(
-                            animationSpec = MelovishMotion.intSizeSpring()
-                        ) + fadeOut(animationSpec = tween(120))
-                    ) {
-                        TopBar(
-                            manager = manager,
-                            onProfileClick = {
-                                clearSongSelection()
-                                if (activeScreen != "profile") previousActiveScreen = activeScreen
-                                activeScreen = "profile"
-                            },
-                            onSettingsClick = {
-                                clearSongSelection()
-                                if (activeScreen != "settings") previousActiveScreen = activeScreen
-                                activeScreen = "settings"
-                            }
-                        )
-                    }
-                }
-
                 Box(modifier = Modifier.weight(1f)) {
                     AnimatedContent(
                         targetState = currentRoute,
@@ -904,205 +895,279 @@ fun MelovishRootApp(manager: MusicManager) {
                                 is RootScreenRoute.Album -> "route_album_${route.albumName}"
                                 is RootScreenRoute.PlaylistDetail -> "route_playlist_${route.playlist.id}"
                                 is RootScreenRoute.Folder -> "route_folder_${route.folderName}"
-                                is RootScreenRoute.MainTab -> "route_tab_${route.tab}"
+                                RootScreenRoute.MainTabs -> "route_main_tabs"
                             }
                         },
                         transitionSpec = {
-                            val pushingDetail = targetState.isDetail && !initialState.isDetail
-                            val poppingDetail = !targetState.isDetail && initialState.isDetail
+                            val slideSpec = tween<IntOffset>(durationMillis = 260, easing = iosEase)
+                            val fadeSpec = tween<Float>(durationMillis = 180, easing = FastOutSlowInEasing)
+
+                            val openingProfileFromLeft =
+                                initialState is RootScreenRoute.MainTabs && targetState is RootScreenRoute.Profile
+                            val closingProfileToLeft =
+                                initialState is RootScreenRoute.Profile && targetState is RootScreenRoute.MainTabs
+                            val openingProfileFromSettings =
+                                initialState is RootScreenRoute.Settings && targetState is RootScreenRoute.Profile
+                            val closingProfileToSettings =
+                                initialState is RootScreenRoute.Profile && targetState is RootScreenRoute.Settings
+
+                            val pushingFromRight =
+                                (!initialState.isDetail && targetState.isDetail) || openingProfileFromSettings
+                            val poppingToRight =
+                                (initialState.isDetail && !targetState.isDetail) || closingProfileToSettings
+
                             when {
-                                pushingDetail -> {
-                                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it } + fadeIn(tween(150))) togetherWith
-                                        (slideOutHorizontally(animationSpec = tween(180, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(120)))
-                                }
-                                poppingDetail -> {
-                                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { -it / 4 } + fadeIn(tween(150))) togetherWith
-                                        (slideOutHorizontally(animationSpec = tween(170, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(120)))
-                                }
-                                else -> {
-                                    fadeIn(tween(100)) togetherWith fadeOut(tween(80))
-                                }
+                                // Profile icon (top-left) -> slides IN cleanly from LEFT
+                                openingProfileFromLeft -> ContentTransform(
+                                    targetContentEnter = slideInHorizontally(animationSpec = slideSpec) { -it },
+                                    initialContentExit = slideOutHorizontally(animationSpec = slideSpec) { it / 4 } + fadeOut(fadeSpec),
+                                    targetContentZIndex = 1f
+                                )
+                                // Back from Profile -> slides OUT cleanly to LEFT
+                                closingProfileToLeft -> ContentTransform(
+                                    targetContentEnter = slideInHorizontally(animationSpec = slideSpec) { it / 4 } + fadeIn(fadeSpec),
+                                    initialContentExit = slideOutHorizontally(animationSpec = slideSpec) { -it },
+                                    targetContentZIndex = 0f
+                                )
+                                // Settings icon (top-right) & detail screens -> slide IN cleanly from RIGHT
+                                pushingFromRight -> ContentTransform(
+                                    targetContentEnter = slideInHorizontally(animationSpec = slideSpec) { it },
+                                    initialContentExit = slideOutHorizontally(animationSpec = slideSpec) { -it / 4 } + fadeOut(fadeSpec),
+                                    targetContentZIndex = 1f
+                                )
+                                // Back from Settings & detail screens -> slide OUT cleanly to RIGHT
+                                poppingToRight -> ContentTransform(
+                                    targetContentEnter = slideInHorizontally(animationSpec = slideSpec) { -it / 4 } + fadeIn(fadeSpec),
+                                    initialContentExit = slideOutHorizontally(animationSpec = slideSpec) { it },
+                                    targetContentZIndex = 0f
+                                )
+                                else -> ContentTransform(
+                                    targetContentEnter = fadeIn(tween(110)),
+                                    initialContentExit = fadeOut(tween(90))
+                                )
                             }
                         },
                         label = "rootNavigationTransition"
                     ) { route ->
-                        when (route) {
-                            RootScreenRoute.Settings -> SettingsScreen(
-                                manager = manager,
-                                listState = settingsListState,
-                                onBackClick = {
-                                    activeScreen = if (previousActiveScreen != "settings") previousActiveScreen else "home"
-                                },
-                                onOpenProfile = {
-                                    if (activeScreen != "profile") previousActiveScreen = activeScreen
-                                    activeScreen = "profile"
-                                },
-                                onOpenEqualizer = { isSettingsEqOpen = true },
-                                onDarkSubStyleClick = { showRootDarkSubStyleDialog = true },
-                                onLightSubStyleClick = { showRootLightSubStyleDialog = true },
-                                onOpenAccentPicker = { rootColorPickerMode = "accent" }
-                            )
-                            RootScreenRoute.Profile -> ProfileScreen(
-                                manager = manager,
-                                listState = profileListState,
-                                onBackClick = {
-                                    clearSongSelection()
-                                    activeScreen = if (previousActiveScreen != "profile") previousActiveScreen else "home"
-                                },
-                                onSongMenuClick = { song -> activeSongForMenu = song },
-                                selectedSongIds = selectedSongIds,
-                                onSongLongClick = startSongSelection,
-                                onToggleSongSelection = toggleSongSelection
-                            )
-                            is RootScreenRoute.Artist -> {
-                                val curArtist = route.artist
-                                val curListState = artistListStates.getOrPut(curArtist.name) { LazyListState() }
-                                val curGridState = artistGridStates.getOrPut(curArtist.name) { LazyGridState() }
-
-                                ArtistDetailScreen(
-                                    artistItem = curArtist,
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(dynamicBg)
+                        ) {
+                            when (route) {
+                                RootScreenRoute.Settings -> SettingsScreen(
                                     manager = manager,
-                                    isDark = isDark,
-                                    listState = curListState,
-                                    gridState = curGridState,
-                                    onBack = {
+                                    listState = settingsListState,
+                                    onBackClick = {
+                                        activeScreen = if (previousActiveScreen != "settings") previousActiveScreen else "home"
+                                    },
+                                    onOpenProfile = {
+                                        if (activeScreen != "profile") previousActiveScreen = activeScreen
+                                        activeScreen = "profile"
+                                    },
+                                    onOpenEqualizer = { isSettingsEqOpen = true },
+                                    onDarkSubStyleClick = { showRootDarkSubStyleDialog = true },
+                                    onLightSubStyleClick = { showRootLightSubStyleDialog = true },
+                                    onOpenAccentPicker = { rootColorPickerMode = "accent" }
+                                )
+                                RootScreenRoute.Profile -> ProfileScreen(
+                                    manager = manager,
+                                    listState = profileListState,
+                                    onBackClick = {
                                         clearSongSelection()
-                                        selectedArtist = null
+                                        activeScreen = if (previousActiveScreen != "profile") previousActiveScreen else "home"
                                     },
-                                    onSongMenuClick = { song: Song ->
-                                        rootSelectedArtistSongForAction = Pair(song, curArtist.name)
-                                    },
-                                    onSongClick = { song, songs -> handleSmartSongClick(song, songs, curArtist.name) },
-                                    onOpenGridSizeDialog = { showRootGridSizeDialog = true },
-                                    onOpenAddSongsDialog = { showRootArtistAddSongsDialog = true },
+                                    onSongMenuClick = { song -> activeSongForMenu = song },
                                     selectedSongIds = selectedSongIds,
                                     onSongLongClick = startSongSelection,
                                     onToggleSongSelection = toggleSongSelection
                                 )
-                            }
-                            is RootScreenRoute.Album -> {
-                                val curAlbum = route.albumName
-                                val albumSongs = remember(curAlbum, manager.libraryVersion) {
-                                    manager.allSongs.filter { it.album.equals(curAlbum, ignoreCase = true) }.toImmutableList()
-                                }
-                                val curListState = albumListStates.getOrPut(curAlbum) { LazyListState() }
-                                val curGridState = albumGridStates.getOrPut(curAlbum) { LazyGridState() }
+                                is RootScreenRoute.Artist -> {
+                                    val curArtist = route.artist
+                                    val curListState = artistListStates.getOrPut(curArtist.name) { LazyListState() }
+                                    val curGridState = artistGridStates.getOrPut(curArtist.name) { LazyGridState() }
 
-                                FilteredSongsScreen(
-                                    title = "Album: $curAlbum",
-                                    songs = albumSongs,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    listState = curListState,
-                                    gridState = curGridState,
-                                    onBack = {
-                                        clearSongSelection()
-                                        selectedAlbum = null
-                                    },
-                                    onSongMenuClick = { song: Song -> activeSongForMenu = song },
-                                    onSongClick = { song -> handleSmartSongClick(song, albumSongs, "Album: $curAlbum") },
-                                    selectedSongIds = selectedSongIds,
-                                    onSongLongClick = startSongSelection,
-                                    onToggleSongSelection = toggleSongSelection
-                                )
-                            }
-                            is RootScreenRoute.PlaylistDetail -> {
-                                val curPlaylist = manager.customPlaylists.find { it.id == route.playlist.id } ?: route.playlist
-                                val curListState = playlistListStates.getOrPut(curPlaylist.id) { LazyListState() }
-                                val curGridState = playlistGridStates.getOrPut(curPlaylist.id) { LazyGridState() }
-
-                                PlaylistDetailScreen(
-                                    playlist = curPlaylist,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    listState = curListState,
-                                    gridState = curGridState,
-                                    onBack = {
-                                        clearSongSelection()
-                                        selectedPlaylist = null
-                                    },
-                                    onSongMenuClick = { song: Song -> activeSongForMenu = song },
-                                    onSongClick = { song, songs -> handleSmartSongClick(song, songs, curPlaylist.name) },
-                                    onFolderClick = { folder: String -> selectedFolder = folder },
-                                    onOpenGridSizeDialog = { showRootGridSizeDialog = true },
-                                    onOpenAddSongsDialog = { activePlaylistForAddSearch = curPlaylist },
-                                    selectedSongIds = selectedSongIds,
-                                    onSongLongClick = startSongSelection,
-                                    onToggleSongSelection = toggleSongSelection
-                                )
-                            }
-                            is RootScreenRoute.Folder -> {
-                                val curFolder = route.folderName
-                                val curListState = folderListStates.getOrPut(curFolder) { LazyListState() }
-                                val curGridState = folderGridStates.getOrPut(curFolder) { LazyGridState() }
-
-                                FolderSongsScreen(
-                                    folderName = curFolder,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    listState = curListState,
-                                    gridState = curGridState,
-                                    onBack = {
-                                        clearSongSelection()
-                                        selectedFolder = null
-                                    },
-                                    onSongMenuClick = { song: Song -> activeSongForMenu = song },
-                                    onSongClick = { song, songs -> handleSmartSongClick(song, songs, curFolder) },
-                                    onOpenGridSizeDialog = { showRootGridSizeDialog = true },
-                                    selectedSongIds = selectedSongIds,
-                                    onSongLongClick = startSongSelection,
-                                    onToggleSongSelection = toggleSongSelection
-                                )
-                            }
-                            is RootScreenRoute.MainTab -> {
-                                when (route.tab) {
-                                    "artists" -> ArtistsScreen(
+                                    ArtistDetailScreen(
+                                        artistItem = curArtist,
                                         manager = manager,
-                                        listState = artistsListState,
-                                        gridState = artistsGridState,
-                                        onArtistClick = { artist: ArtistItem -> selectedArtist = artist },
-                                        onArtistLongClick = { artist: ArtistItem -> rootSelectedArtistForActions = artist },
-                                        onOpenCreateArtist = { showRootCreateArtistDialog = true },
-                                        onOpenGridSizeDialog = { showRootGridSizeDialog = true }
-                                    )
-                                    "search" -> SearchScreen(
-                                        manager = manager,
-                                        listState = searchListState,
-                                        focusSearchTrigger = focusSearchTrigger,
-                                        onSongMenuClick = { song: Song -> activeSongForMenu = song },
-                                        onSongClick = { song, songs -> handleSmartSongClick(song, songs, "Search Results") },
+                                        isDark = isDark,
+                                        listState = curListState,
+                                        gridState = curGridState,
+                                        onBack = {
+                                            clearSongSelection()
+                                            selectedArtist = null
+                                        },
+                                        onSongMenuClick = { song: Song ->
+                                            rootSelectedArtistSongForAction = Pair(song, curArtist.name)
+                                        },
+                                        onSongClick = { song, songs -> handleSmartSongClick(song, songs, curArtist.name) },
+                                        onOpenGridSizeDialog = { showRootGridSizeDialog = true },
+                                        onOpenAddSongsDialog = { showRootArtistAddSongsDialog = true },
                                         selectedSongIds = selectedSongIds,
                                         onSongLongClick = startSongSelection,
                                         onToggleSongSelection = toggleSongSelection
                                     )
-                                    "library" -> LibraryScreen(
+                                }
+                                is RootScreenRoute.Album -> {
+                                    val curAlbum = route.albumName
+                                    val albumSongs = remember(curAlbum, manager.libraryVersion) {
+                                        manager.allSongs.filter { it.album.equals(curAlbum, ignoreCase = true) }.toImmutableList()
+                                    }
+                                    val curListState = albumListStates.getOrPut(curAlbum) { LazyListState() }
+                                    val curGridState = albumGridStates.getOrPut(curAlbum) { LazyGridState() }
+
+                                    FilteredSongsScreen(
+                                        title = "Album: $curAlbum",
+                                        songs = albumSongs,
                                         manager = manager,
-                                        listState = libraryListState,
-                                        gridState = libraryGridState,
-                                        onFolderClick = { folder: String -> selectedFolder = folder },
-                                        onFolderLongClick = { folder: String -> rootCustomizingFolder = folder },
-                                        onOpenGridSizeDialog = { showRootGridSizeDialog = true }
-                                    )
-                                    else -> HomeScreen(
-                                        manager = manager,
-                                        listState = homeListState,
-                                        isBottomNavExpanded = showBottomNav && !isNavMinimized,
-                                        onPlaylistClick = { pl: Playlist -> selectedPlaylist = pl },
-                                        onResumeClick = {
-                                            isMiniPlayerDismissed = false
-                                            manager.resumeLastPlayed()
+                                        isDark = isDark,
+                                        listState = curListState,
+                                        gridState = curGridState,
+                                        onBack = {
+                                            clearSongSelection()
+                                            selectedAlbum = null
                                         },
-                                        onSongClick = { song, songs -> handleSmartSongClick(song, songs, "All Songs") },
                                         onSongMenuClick = { song: Song -> activeSongForMenu = song },
-                                        onOpenCreatePlaylist = { showRootCreatePlaylistDialog = true },
-                                        onOpenManagePlaylists = { showRootManagePlaylistsDialog = true },
-                                        onOpenArrangePlaylists = { showRootArrangePlaylistsDialog = true },
-                                        onPlaylistLongClick = { pl: Playlist -> rootCustomizingPlaylist = pl },
+                                        onSongClick = { song -> handleSmartSongClick(song, albumSongs, "Album: $curAlbum") },
+                                        selectedSongIds = selectedSongIds,
+                                        onSongLongClick = startSongSelection,
+                                        onToggleSongSelection = toggleSongSelection
+                                    )
+                                }
+                                is RootScreenRoute.PlaylistDetail -> {
+                                    val curPlaylist = manager.customPlaylists.find { it.id == route.playlist.id } ?: route.playlist
+                                    val curListState = playlistListStates.getOrPut(curPlaylist.id) { LazyListState() }
+                                    val curGridState = playlistGridStates.getOrPut(curPlaylist.id) { LazyGridState() }
+
+                                    PlaylistDetailScreen(
+                                        playlist = curPlaylist,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        listState = curListState,
+                                        gridState = curGridState,
+                                        onBack = {
+                                            clearSongSelection()
+                                            selectedPlaylist = null
+                                        },
+                                        onSongMenuClick = { song: Song -> activeSongForMenu = song },
+                                        onSongClick = { song, songs -> handleSmartSongClick(song, songs, curPlaylist.name) },
+                                        onFolderClick = { folder: String -> selectedFolder = folder },
+                                        onOpenGridSizeDialog = { showRootGridSizeDialog = true },
+                                        onOpenAddSongsDialog = { activePlaylistForAddSearch = curPlaylist },
+                                        selectedSongIds = selectedSongIds,
+                                        onSongLongClick = startSongSelection,
+                                        onToggleSongSelection = toggleSongSelection
+                                    )
+                                }
+                                is RootScreenRoute.Folder -> {
+                                    val curFolder = route.folderName
+                                    val curListState = folderListStates.getOrPut(curFolder) { LazyListState() }
+                                    val curGridState = folderGridStates.getOrPut(curFolder) { LazyGridState() }
+
+                                    FolderSongsScreen(
+                                        folderName = curFolder,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        listState = curListState,
+                                        gridState = curGridState,
+                                        onBack = {
+                                            clearSongSelection()
+                                            selectedFolder = null
+                                        },
+                                        onSongMenuClick = { song: Song -> activeSongForMenu = song },
+                                        onSongClick = { song, songs -> handleSmartSongClick(song, songs, curFolder) },
                                         onOpenGridSizeDialog = { showRootGridSizeDialog = true },
                                         selectedSongIds = selectedSongIds,
                                         onSongLongClick = startSongSelection,
                                         onToggleSongSelection = toggleSongSelection
                                     )
+                                }
+                                RootScreenRoute.MainTabs -> {
+                                    Column(modifier = Modifier.fillMaxSize()) {
+                                        AnimatedVisibility(
+                                            visible = isTopBarVisible,
+                                            enter = expandVertically(
+                                                animationSpec = MelovishMotion.intSizeSpring()
+                                            ) + fadeIn(animationSpec = tween(150)),
+                                            exit = shrinkVertically(
+                                                animationSpec = MelovishMotion.intSizeSpring()
+                                            ) + fadeOut(animationSpec = tween(120))
+                                        ) {
+                                            TopBar(
+                                                manager = manager,
+                                                onProfileClick = {
+                                                    clearSongSelection()
+                                                    if (activeScreen != "profile") previousActiveScreen = activeScreen
+                                                    activeScreen = "profile"
+                                                },
+                                                onSettingsClick = {
+                                                    clearSongSelection()
+                                                    if (activeScreen != "settings") previousActiveScreen = activeScreen
+                                                    activeScreen = "settings"
+                                                }
+                                            )
+                                        }
+
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            AnimatedContent(
+                                                targetState = activeScreen,
+                                                transitionSpec = {
+                                                    fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+                                                },
+                                                label = "mainTabCrossfade"
+                                            ) { tab ->
+                                                when (tab) {
+                                                    "artists" -> ArtistsScreen(
+                                                        manager = manager,
+                                                        listState = artistsListState,
+                                                        gridState = artistsGridState,
+                                                        onArtistClick = { artist: ArtistItem -> selectedArtist = artist },
+                                                        onArtistLongClick = { artist: ArtistItem -> rootSelectedArtistForActions = artist },
+                                                        onOpenCreateArtist = { showRootCreateArtistDialog = true },
+                                                        onOpenGridSizeDialog = { showRootGridSizeDialog = true }
+                                                    )
+                                                    "search" -> SearchScreen(
+                                                        manager = manager,
+                                                        listState = searchListState,
+                                                        focusSearchTrigger = focusSearchTrigger,
+                                                        onSongMenuClick = { song: Song -> activeSongForMenu = song },
+                                                        onSongClick = { song, songs -> handleSmartSongClick(song, songs, "Search Results") },
+                                                        selectedSongIds = selectedSongIds,
+                                                        onSongLongClick = startSongSelection,
+                                                        onToggleSongSelection = toggleSongSelection
+                                                    )
+                                                    "library" -> LibraryScreen(
+                                                        manager = manager,
+                                                        listState = libraryListState,
+                                                        gridState = libraryGridState,
+                                                        onFolderClick = { folder: String -> selectedFolder = folder },
+                                                        onFolderLongClick = { folder: String -> rootCustomizingFolder = folder },
+                                                        onOpenGridSizeDialog = { showRootGridSizeDialog = true }
+                                                    )
+                                                    else -> HomeScreen(
+                                                        manager = manager,
+                                                        listState = homeListState,
+                                                        isBottomNavExpanded = showBottomNav && !isNavMinimized,
+                                                        onPlaylistClick = { pl: Playlist -> selectedPlaylist = pl },
+                                                        onResumeClick = {
+                                                            isMiniPlayerDismissed = false
+                                                            manager.resumeLastPlayed()
+                                                        },
+                                                        onSongClick = { song, songs -> handleSmartSongClick(song, songs, "All Songs") },
+                                                        onSongMenuClick = { song: Song -> activeSongForMenu = song },
+                                                        onOpenCreatePlaylist = { showRootCreatePlaylistDialog = true },
+                                                        onOpenManagePlaylists = { showRootManagePlaylistsDialog = true },
+                                                        onOpenArrangePlaylists = { showRootArrangePlaylistsDialog = true },
+                                                        onPlaylistLongClick = { pl: Playlist -> rootCustomizingPlaylist = pl },
+                                                        onOpenGridSizeDialog = { showRootGridSizeDialog = true },
+                                                        selectedSongIds = selectedSongIds,
+                                                        onSongLongClick = startSongSelection,
+                                                        onToggleSongSelection = toggleSongSelection
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3677,7 +3742,7 @@ fun FolderSongsScreen(
 }
 
 // =========================================================================
-// 📌 MANAGE PLAYLISTS DIALOG (AnimatedSheetContainer + 120Hz Drag + Swipe Actions)
+// 📌 MANAGE PLAYLISTS DIALOG (Tap-Origin Sheet + 120Hz Drag + Swipe Actions)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -4280,7 +4345,7 @@ private fun ManagePlaylistsStatusPills(
 }
 
 // =========================================================================
-// 📌 CREATE PLAYLIST DIALOG (AnimatedSheetContainer + Grouped Folders + Multi-Select)
+// 📌 CREATE PLAYLIST DIALOG (Tap-Origin Sheet + Grouped Folders + Multi-Select)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -5863,7 +5928,7 @@ fun SearchScreen(
 }
 
 // =========================================================================
-// 📌 PLAYLIST ADD SEARCH DIALOG (AnimatedSheetContainer + LiquidGlassSegmentedBar)
+// 📌 PLAYLIST ADD SEARCH DIALOG (Tap-Origin Sheet + LiquidGlassSegmentedBar)
 // =========================================================================
 
 @UnstableApi
@@ -6316,7 +6381,7 @@ fun FilteredSongsScreen(
 }
 
 // =========================================================================
-// 📌 SONG ACTION MODAL & DIALOGS (Zero-Lag AnimatedSheetContainer)
+// 📌 SONG ACTION MODAL & DIALOGS (Tap-Origin AnimatedSheetContainer)
 // =========================================================================
 
 @UnstableApi

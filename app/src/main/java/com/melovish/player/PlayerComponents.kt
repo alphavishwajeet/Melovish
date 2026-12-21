@@ -131,6 +131,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -175,7 +176,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 // =========================================================================
-// 📌 UNIFIED MELOVISH 120Hz SPRING MOTION ENGINE & LIQUID GLASS TOOLKIT
+// 📌 UNIFIED MELOVISH 120Hz SPRING MOTION ENGINE & TAP-ORIGIN LIQUID GLASS
 // =========================================================================
 
 object MelovishMotion {
@@ -185,6 +186,27 @@ object MelovishMotion {
     fun <T> effectSpring(): SpringSpec<T> = spring(dampingRatio = 1.0f, stiffness = 950f)
     fun intSizeSpring(): SpringSpec<IntSize> = spring(dampingRatio = 0.92f, stiffness = 760f)
     fun intOffsetSpring(): SpringSpec<IntOffset> = spring(dampingRatio = 0.92f, stiffness = 780f)
+}
+
+// Zero-allocation tracker for exact tap coordinates so modals bloom from where you click
+object MelovishTouchOrigin {
+    @Volatile var lastNormX: Float = 0.5f
+    @Volatile var lastNormY: Float = 0.85f
+    @Volatile var lastRawX: Float = 540f
+    @Volatile var lastRawY: Float = 1200f
+    @Volatile var screenWidthPx: Float = 1080f
+    @Volatile var screenHeightPx: Float = 2400f
+
+    fun record(x: Float, y: Float, width: Float, height: Float) {
+        if (width > 0f && height > 0f) {
+            screenWidthPx = width
+            screenHeightPx = height
+            lastRawX = x
+            lastRawY = y
+            lastNormX = (x / width).coerceIn(0.08f, 0.92f)
+            lastNormY = (y / height).coerceIn(0.08f, 0.92f)
+        }
+    }
 }
 
 // Non-consuming tactile squish modifier (use on buttons, pills, nav & modals)
@@ -325,14 +347,14 @@ fun LiquidGlassSegmentedBar(
     }
 }
 
-// Zero-Recomposition 120Hz Spring Bottom Sheet Wrapper (Draw-Phase Scrim + Translation)
+// Tap-Origin Fluid Bottom Sheet (Blooms from the tapped side with zero per-frame recompositions)
 @UnstableApi
 @Composable
 fun AnimatedSheetContainer(
     manager: MusicManager,
     onDismiss: () -> Unit,
-    scrimAlphaDark: Float = 0.52f,
-    scrimAlphaLight: Float = 0.34f,
+    scrimAlphaDark: Float = 0.50f,
+    scrimAlphaLight: Float = 0.32f,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.(requestDismiss: () -> Unit) -> Unit
 ) {
@@ -342,15 +364,17 @@ fun AnimatedSheetContainer(
     val progress = remember { Animatable(0f) }
     var isDismissing by remember { mutableStateOf(false) }
 
+    val originX = remember { MelovishTouchOrigin.lastNormX }
+
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, MelovishMotion.spatialSpring())
+        progress.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 580f))
     }
 
     val requestDismiss: () -> Unit = {
         if (!isDismissing) {
             isDismissing = true
             scope.launch {
-                progress.animateTo(0f, tween(durationMillis = 140, easing = FastOutSlowInEasing))
+                progress.animateTo(0f, tween(durationMillis = 150, easing = FastOutSlowInEasing))
                 onDismiss()
             }
         }
@@ -378,7 +402,13 @@ fun AnimatedSheetContainer(
                 .fillMaxWidth()
                 .graphicsLayer {
                     val p = progress.value
-                    translationY = (1f - p) * size.height.coerceAtLeast(320f)
+                    val inv = 1f - p
+                    val scale = 0.90f + (0.10f * p)
+                    transformOrigin = TransformOrigin(originX.coerceIn(0.18f, 0.82f), 0.92f)
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = inv * (originX - 0.5f) * size.width * 0.26f
+                    translationY = inv * (size.height * 0.30f).coerceAtLeast(180f)
                     alpha = p.coerceIn(0f, 1f)
                 }
                 .clickable(enabled = false) {},
@@ -389,7 +419,7 @@ fun AnimatedSheetContainer(
     }
 }
 
-// Zero-Recomposition 120Hz Spring Center Dialog Wrapper (Draw-Phase Scrim + Scale 0.90f -> 1f)
+// Tap-Origin Fluid Center Dialog (Blooms directly from the tapped button/swatch & collapses back)
 @UnstableApi
 @Composable
 fun AnimatedCenterDialog(
@@ -399,20 +429,29 @@ fun AnimatedCenterDialog(
     content: @Composable BoxScope.(requestDismiss: () -> Unit) -> Unit
 ) {
     val isDark = manager.isDarkMode
-    val targetScrimAlpha = if (isDark) 0.56f else 0.36f
+    val targetScrimAlpha = if (isDark) 0.54f else 0.34f
     val scope = rememberCoroutineScope()
     val progress = remember { Animatable(0f) }
     var isDismissing by remember { mutableStateOf(false) }
 
+    val startOffsetX = remember {
+        val sw = MelovishTouchOrigin.screenWidthPx.coerceAtLeast(1f)
+        ((MelovishTouchOrigin.lastRawX - (sw / 2f)) * 0.65f).coerceIn(-sw * 0.38f, sw * 0.38f)
+    }
+    val startOffsetY = remember {
+        val sh = MelovishTouchOrigin.screenHeightPx.coerceAtLeast(1f)
+        ((MelovishTouchOrigin.lastRawY - (sh / 2f)) * 0.65f).coerceIn(-sh * 0.38f, sh * 0.38f)
+    }
+
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, MelovishMotion.snappySpring())
+        progress.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 620f))
     }
 
     val requestDismiss: () -> Unit = {
         if (!isDismissing) {
             isDismissing = true
             scope.launch {
-                progress.animateTo(0f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                progress.animateTo(0f, tween(durationMillis = 135, easing = FastOutSlowInEasing))
                 onDismiss()
             }
         }
@@ -439,9 +478,12 @@ fun AnimatedCenterDialog(
             modifier = Modifier
                 .graphicsLayer {
                     val p = progress.value
-                    val s = 0.90f + (0.10f * p)
-                    scaleX = s
-                    scaleY = s
+                    val inv = 1f - p
+                    val scale = 0.72f + (0.28f * p)
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = inv * startOffsetX
+                    translationY = inv * startOffsetY
                     alpha = p.coerceIn(0f, 1f)
                 }
                 .clickable(enabled = false) {},
@@ -1717,7 +1759,7 @@ private fun RetroCassetteReel(
     }
 }
 
-// Full Player Sheet with 7 Layouts (Classic, Edge, Vinyl, Minimal, Glass, Floating, Retro), Zero-Lag Modals & Morphing
+// Full Player Sheet with 7 Layouts, Static 26dp Depth Blur Behind Modals & Tap-Origin Sheets
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -1955,18 +1997,21 @@ fun FullPlayerSheet(
             )
         }
 
-        // Animated Mesh Background Aura Layer (Pauses smoothly while any dialog is open)
+        // Animated Mesh Background Aura Layer (Pauses & blurs cleanly while any dialog is open)
         if (manager.isAnimatedBackgroundEnabled) {
             AnimatedMeshBackdrop(
                 isPlaying = manager.isPlaying && !isAnyPlayerDialogOpen,
                 orb1Color = if (isGlassLayout) animOrb1.copy(alpha = 0.24f) else animOrb1,
                 orb2Color = if (isGlassLayout) animOrb2.copy(alpha = 0.20f) else animOrb2,
-                orb3Color = if (isGlassLayout) animOrb3.copy(alpha = 0.18f) else animOrb3
+                orb3Color = if (isGlassLayout) animOrb3.copy(alpha = 0.18f) else animOrb3,
+                modifier = if (isAnyPlayerDialogOpen) Modifier.blur(26.dp) else Modifier
             )
         }
 
         Column(
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (isAnyPlayerDialogOpen) Modifier.blur(26.dp) else Modifier)
         ) {
             Box(
                 modifier = Modifier
@@ -4876,7 +4921,7 @@ fun MelovishPillSlider(
 }
 
 // =========================================================================
-// 📌 PHASE 3: BASIC ↔ PRO STUDIO EQUALIZER SHEET (120Hz Zero-Lag Modal)
+// 📌 PHASE 3: BASIC ↔ PRO STUDIO EQUALIZER SHEET (120Hz Tap-Origin Modal)
 // =========================================================================
 
 @UnstableApi
@@ -5980,7 +6025,7 @@ private fun ActiveSleepTimerBanner(
     }
 }
 
-// Sleep Timer Dialog with Zero-Lag Spring Entrance & Shake-to-Extend Controls
+// Sleep Timer Dialog with Tap-Origin Entrance & Shake-to-Extend Controls
 @UnstableApi
 @Composable
 fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
@@ -6405,7 +6450,7 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
                                             .graphicsLayer {
                                                 scaleX = lineScale
                                                 scaleY = lineScale
-                                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+                                                transformOrigin = TransformOrigin(0f, 0.5f)
                                             }
                                             .clip(RoundedCornerShape(10.dp))
                                             .clickable {
@@ -6462,7 +6507,7 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
     }
 }
 
-// Add to Playlist Dialog with Zero-Lag Spring Entrance
+// Add to Playlist Dialog with Tap-Origin Spring Entrance
 @UnstableApi
 @Composable
 fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit) {
@@ -6767,7 +6812,7 @@ fun AddMultipleToPlaylistDialog(
     }
 }
 
-// Magnetic Speed Dialog with Zero-Lag Spring Entrance, Rolling Readout, MelovishPillSlider & Live Duration Preview
+// Magnetic Speed Dialog with Tap-Origin Spring Entrance, Rolling Readout, MelovishPillSlider & Live Duration Preview
 @UnstableApi
 @Composable
 fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
