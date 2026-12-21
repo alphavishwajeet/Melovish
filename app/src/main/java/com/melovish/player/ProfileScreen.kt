@@ -5,16 +5,26 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -328,397 +338,524 @@ fun ProfileScreen(
         manager.historySongs.toImmutableList()
     }
 
-    val isAnyProfileDialogOpen = showBigPicturePreview
-
     val animatedProfileBlur by animateDpAsState(
-        targetValue = if (isAnyProfileDialogOpen) 22.dp else 0.dp,
-        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        targetValue = if (showBigPicturePreview) 22.dp else 0.dp,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "profileBlurAnim"
     )
 
-    if (viewingAllType != null) {
-        val isMostPlayedView = viewingAllType == "most_played"
-        val isLessPlayedView = viewingAllType == "less_played"
-        val isRecentlyAddedView = viewingAllType == "recently_added"
-        val isCustomGroupView = viewingAllType == "custom_group"
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = viewingAllType,
+            transitionSpec = {
+                val isDrillingIn = targetState != null
+                if (isDrillingIn) {
+                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(animationSpec = tween(220, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(150)))
+                } else {
+                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { -it / 4 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(animationSpec = tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140)))
+                }
+            },
+            label = "profileSubPageTransition"
+        ) { activeSubType ->
+            if (activeSubType != null) {
+                val isMostPlayedView = activeSubType == "most_played"
+                val isLessPlayedView = activeSubType == "less_played"
+                val isRecentlyAddedView = activeSubType == "recently_added"
+                val isCustomGroupView = activeSubType == "custom_group"
 
-        val rawList = when {
-            isMostPlayedView -> mostPlayed
-            isLessPlayedView -> lessPlayed
-            isRecentlyAddedView -> recentlyAdded
-            isCustomGroupView -> viewingCustomSongs
-            else -> historyList
-        }
-        val fullList: ImmutableList<Song> = remember(rawList) {
-            if (rawList.size <= 999) rawList else rawList.take(999).toImmutableList()
-        }
-
-        val pageTitle = when {
-            isMostPlayedView -> "Most Played"
-            isLessPlayedView -> "Least Played"
-            isRecentlyAddedView -> "Recently Added"
-            isCustomGroupView -> viewingCustomTitle ?: "Tracks"
-            else -> "Recently Played"
-        }
-
-        val activeSubListState = when {
-            isMostPlayedView -> mostPlayedSubListState
-            isLessPlayedView -> lessPlayedSubListState
-            isRecentlyAddedView -> recentlyAddedSubListState
-            isCustomGroupView -> customGroupSubListState
-            else -> historySubListState
-        }
-
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    GlassBackButton(
-                        isDark = isDark,
-                        onClick = {
-                            manager.triggerHapticFeedback(false)
-                            viewingAllType = null
-                            viewingCustomTitle = null
-                        }
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column {
-                        Text(
-                            text = pageTitle,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = textColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text("${fullList.size} tracks available", fontSize = 12.sp, color = Color(0xFF64748B))
-                    }
+                val rawList = when {
+                    isMostPlayedView -> mostPlayed
+                    isLessPlayedView -> lessPlayed
+                    isRecentlyAddedView -> recentlyAdded
+                    isCustomGroupView -> viewingCustomSongs
+                    else -> historyList
+                }
+                val fullList: ImmutableList<Song> = remember(rawList) {
+                    if (rawList.size <= 999) rawList else rawList.take(999).toImmutableList()
                 }
 
-                if (viewingAllType == "history" && fullList.isNotEmpty()) {
-                    Button(
-                        onClick = {
-                            manager.triggerHapticFeedback(true)
-                            manager.clearHistory()
-                            viewingAllType = null
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0x1AEF4444)),
-                        shape = RoundedCornerShape(8.dp)
+                val pageTitle = when {
+                    isMostPlayedView -> "Most Played"
+                    isLessPlayedView -> "Least Played"
+                    isRecentlyAddedView -> "Recently Added"
+                    isCustomGroupView -> viewingCustomTitle ?: "Tracks"
+                    else -> "Recently Played"
+                }
+
+                val activeSubListState = when {
+                    isMostPlayedView -> mostPlayedSubListState
+                    isLessPlayedView -> lessPlayedSubListState
+                    isRecentlyAddedView -> recentlyAddedSubListState
+                    isCustomGroupView -> customGroupSubListState
+                    else -> historySubListState
+                }
+
+                Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Clear", color = Color(0xFFEF4444), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            GlassBackButton(
+                                isDark = isDark,
+                                onClick = {
+                                    manager.triggerHapticFeedback(false)
+                                    viewingAllType = null
+                                    viewingCustomTitle = null
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column {
+                                Text(
+                                    text = pageTitle,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = textColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text("${fullList.size} tracks available", fontSize = 12.sp, color = Color(0xFF64748B))
+                            }
+                        }
+
+                        if (activeSubType == "history" && fullList.isNotEmpty()) {
+                            Button(
+                                onClick = {
+                                    manager.triggerHapticFeedback(true)
+                                    manager.clearHistory()
+                                    viewingAllType = null
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0x1AEF4444)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.pressScale()
+                            ) {
+                                Text("Clear", color = Color(0xFFEF4444), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
-                }
-            }
 
-            Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
-            if (fullList.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No tracks found.", color = Color(0xFF64748B))
+                    if (fullList.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("No tracks found.", color = Color(0xFF64748B))
+                        }
+                    } else {
+                        LazyColumn(
+                            state = activeSubListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 120.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            itemsIndexed(
+                                items = fullList,
+                                key = { _, s -> s.id },
+                                contentType = { _, _ -> "profile_expanded_song_row" }
+                            ) { index, song ->
+                                ProfileSongRow(
+                                    song = song,
+                                    manager = manager,
+                                    isDark = isDark,
+                                    accent = accent,
+                                    showPlayCount = isMostPlayedView || isLessPlayedView,
+                                    rank = if (isMostPlayedView || isLessPlayedView) index + 1 else null,
+                                    customEmoji = if (isLessPlayedView) "🧊" else "🔥",
+                                    customCountColor = if (isLessPlayedView) Color(0xFF38BDF8) else Color(0xFFEF4444),
+                                    isSelected = song.id in selectedSongIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            onToggleSongSelection(song)
+                                        } else {
+                                            manager.playSong(song, fullList, pageTitle)
+                                        }
+                                    },
+                                    onLongClick = { onSongLongClick(song) },
+                                    onMenuClick = { onSongMenuClick(song) }
+                                )
+                            }
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
-                    state = activeSubListState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 120.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    itemsIndexed(
-                        items = fullList,
-                        key = { _, s -> s.id },
-                        contentType = { _, _ -> "profile_expanded_song_row" }
-                    ) { index, song ->
-                        ProfileSongRow(
-                            song = song,
-                            manager = manager,
-                            isDark = isDark,
-                            accent = accent,
-                            showPlayCount = isMostPlayedView || isLessPlayedView,
-                            rank = if (isMostPlayedView || isLessPlayedView) index + 1 else null,
-                            customEmoji = if (isLessPlayedView) "🧊" else "🔥",
-                            customCountColor = if (isLessPlayedView) Color(0xFF38BDF8) else Color(0xFFEF4444),
-                            isSelected = song.id in selectedSongIds,
-                            isSelectionMode = isSelectionMode,
-                            onClick = {
-                                if (isSelectionMode) {
-                                    onToggleSongSelection(song)
-                                } else {
-                                    manager.playSong(song, fullList, pageTitle)
-                                }
-                            },
-                            onLongClick = { onSongLongClick(song) },
-                            onMenuClick = { onSongMenuClick(song) }
-                        )
-                    }
-                }
-            }
-        }
-        return
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .blur(animatedProfileBlur)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item(key = "profile_top_bar", contentType = "header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    GlassBackButton(
-                        isDark = isDark,
-                        onClick = {
-                            manager.triggerHapticFeedback(false)
-                            onBackClick()
-                        }
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Text(text = "My Profile", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = textColor)
-                }
-            }
-
-            // 1. Profile Info Card
-            item(key = "profile_info_card", contentType = "user_info_card") {
-                Column(
+                    state = listState,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                        .padding(20.dp)
+                        .fillMaxSize()
+                        .blur(animatedProfileBlur)
+                        .padding(horizontal = 16.dp),
+                    contentPadding = PaddingValues(bottom = 120.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Profile Info", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = textColor)
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(false)
-                                if (isEditMode) {
-                                    manager.savePermanentProfile(editName, editEmail, pickedImageUri)
-                                    isEditMode = false
-                                } else {
-                                    editName = manager.profileName
-                                    editEmail = manager.profileEmail
-                                    isEditMode = true
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(12.dp)
+                    item(key = "profile_top_bar", contentType = "header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(if (isEditMode) "Save" else "Edit", color = Color.White, fontWeight = FontWeight.Bold)
+                            GlassBackButton(
+                                isDark = isDark,
+                                onClick = {
+                                    manager.triggerHapticFeedback(false)
+                                    onBackClick()
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(text = "My Profile", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = textColor)
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
+                    // 1. Profile Info Card (Smooth Edit Expansion)
+                    item(key = "profile_info_card", contentType = "user_info_card") {
+                        Column(
                             modifier = Modifier
-                                .size(76.dp)
-                                .shadow(6.dp, CircleShape, spotColor = accent)
-                                .clip(CircleShape)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
                                 .background(cardBg)
-                                .border(2.dp, accent, CircleShape)
-                                .clickable {
-                                    manager.triggerHapticFeedback(false)
-                                    if (isEditMode) photoPicker.launch("image/*") else showBigPicturePreview = true
-                                },
-                            contentAlignment = Alignment.Center
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .animateContentSize(animationSpec = MelovishMotion.intSizeSpring())
+                                .padding(20.dp)
                         ) {
-                            if (avatarModel != null) {
-                                AsyncImage(
-                                    model = avatarModel,
-                                    contentDescription = "Avatar",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                DefaultProfileAvatar(
-                                    modifier = Modifier.fillMaxSize(),
-                                    backgroundColor = Color.Transparent
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Profile Info", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = textColor)
+                                Button(
+                                    onClick = {
+                                        manager.triggerHapticFeedback(false)
+                                        if (isEditMode) {
+                                            manager.savePermanentProfile(editName, editEmail, pickedImageUri)
+                                            isEditMode = false
+                                        } else {
+                                            editName = manager.profileName
+                                            editEmail = manager.profileEmail
+                                            isEditMode = true
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.pressScale()
+                                ) {
+                                    Text(if (isEditMode) "Save" else "Edit", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
                             }
 
-                            if (isEditMode) {
+                            Spacer(modifier = Modifier.height(18.dp))
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
                                     modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .size(26.dp)
+                                        .size(76.dp)
+                                        .pressScale(scaleDown = 0.92f)
+                                        .shadow(6.dp, CircleShape, spotColor = accent)
                                         .clip(CircleShape)
-                                        .background(accent)
-                                        .border(1.5.dp, Color.White, CircleShape),
+                                        .background(cardBg)
+                                        .border(2.dp, accent, CircleShape)
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            if (isEditMode) photoPicker.launch("image/*") else showBigPicturePreview = true
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("📷", fontSize = 12.sp)
+                                    if (avatarModel != null) {
+                                        AsyncImage(
+                                            model = avatarModel,
+                                            contentDescription = "Avatar",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        DefaultProfileAvatar(
+                                            modifier = Modifier.fillMaxSize(),
+                                            backgroundColor = Color.Transparent
+                                        )
+                                    }
+
+                                    if (isEditMode) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(accent)
+                                                .border(1.5.dp, Color.White, CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text("📷", fontSize = 12.sp)
+                                        }
+                                    }
                                 }
-                            }
-                        }
 
-                        Spacer(modifier = Modifier.width(18.dp))
+                                Spacer(modifier = Modifier.width(18.dp))
 
-                        if (isEditMode) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                OutlinedTextField(
-                                    value = editName,
-                                    onValueChange = { editName = it },
-                                    label = { Text("Your Name") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true,
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = textColor,
-                                        unfocusedTextColor = textColor,
-                                        focusedContainerColor = cardBg,
-                                        unfocusedContainerColor = cardBg,
-                                        focusedBorderColor = accent,
-                                        unfocusedBorderColor = manager.getCurrentBorderColor(),
-                                        cursorColor = accent,
-                                        focusedLabelColor = accent,
-                                        unfocusedLabelColor = Color(0xFF64748B)
-                                    )
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                OutlinedTextField(
-                                    value = editEmail,
-                                    onValueChange = { editEmail = it },
-                                    label = { Text("Email (Optional)") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true,
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = textColor,
-                                        unfocusedTextColor = textColor,
-                                        focusedContainerColor = cardBg,
-                                        unfocusedContainerColor = cardBg,
-                                        focusedBorderColor = accent,
-                                        unfocusedBorderColor = manager.getCurrentBorderColor(),
-                                        cursorColor = accent,
-                                        focusedLabelColor = accent,
-                                        unfocusedLabelColor = Color(0xFF64748B)
-                                    )
-                                )
-                            }
-                        } else {
-                            Column {
-                                Text(manager.profileName, color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                                if (manager.profileEmail.isNotBlank()) {
-                                    Text(manager.profileEmail, color = Color(0xFF64748B), fontSize = 13.sp)
+                                if (isEditMode) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        OutlinedTextField(
+                                            value = editName,
+                                            onValueChange = { editName = it },
+                                            label = { Text("Your Name") },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            singleLine = true,
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedTextColor = textColor,
+                                                unfocusedTextColor = textColor,
+                                                focusedContainerColor = cardBg,
+                                                unfocusedContainerColor = cardBg,
+                                                focusedBorderColor = accent,
+                                                unfocusedBorderColor = manager.getCurrentBorderColor(),
+                                                cursorColor = accent,
+                                                focusedLabelColor = accent,
+                                                unfocusedLabelColor = Color(0xFF64748B)
+                                            )
+                                        )
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        OutlinedTextField(
+                                            value = editEmail,
+                                            onValueChange = { editEmail = it },
+                                            label = { Text("Email (Optional)") },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            singleLine = true,
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedTextColor = textColor,
+                                                unfocusedTextColor = textColor,
+                                                focusedContainerColor = cardBg,
+                                                unfocusedContainerColor = cardBg,
+                                                focusedBorderColor = accent,
+                                                unfocusedBorderColor = manager.getCurrentBorderColor(),
+                                                cursorColor = accent,
+                                                focusedLabelColor = accent,
+                                                unfocusedLabelColor = Color(0xFF64748B)
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    Column {
+                                        Text(manager.profileName, color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                        if (manager.profileEmail.isNotBlank()) {
+                                            Text(manager.profileEmail, color = Color(0xFF64748B), fontSize = 13.sp)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            }
 
-            // 2. Listening Stats & Streak Card
-            item(key = "profile_listening_stats", contentType = "stats_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("Listening Stats", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                            Text("Tracked offline on this device.", color = Color(0xFF64748B), fontSize = 12.sp)
-                        }
-                        Box(
+                    // 2. Listening Stats & Streak Card
+                    item(key = "profile_listening_stats", contentType = "stats_card") {
+                        Column(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0x22F59E0B))
-                                .border(1.dp, Color(0x66F59E0B), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(
-                                text = "🔥 ${ListeningStatsManager.currentStreakDays}d Streak",
-                                color = Color(0xFFF59E0B),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text("Listening Stats", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                    Text("Tracked offline on this device.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0x22F59E0B))
+                                        .border(1.dp, Color(0x66F59E0B), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = "🔥 ${ListeningStatsManager.currentStreakDays}d Streak",
+                                        color = Color(0xFFF59E0B),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ProfileStatTile(
+                                    label = "Today",
+                                    value = ListeningStatsManager.formatDuration(ListeningStatsManager.todayListeningSec),
+                                    accent = accent,
+                                    textColor = textColor,
+                                    cardBg = cardBg,
+                                    borderBrush = glassBorderBrush,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ProfileStatTile(
+                                    label = "This Week",
+                                    value = ListeningStatsManager.formatDuration(ListeningStatsManager.weekListeningSec),
+                                    accent = accent,
+                                    textColor = textColor,
+                                    cardBg = cardBg,
+                                    borderBrush = glassBorderBrush,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ProfileStatTile(
+                                    label = "All-Time",
+                                    value = ListeningStatsManager.formatDuration(ListeningStatsManager.allTimeListeningSec),
+                                    accent = accent,
+                                    textColor = textColor,
+                                    cardBg = cardBg,
+                                    borderBrush = glassBorderBrush,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            if (ListeningStatsManager.bestStreakDays > 0) {
+                                Text(
+                                    text = "Best listening streak: ${ListeningStatsManager.bestStreakDays} ${if (ListeningStatsManager.bestStreakDays == 1) "day" else "days"}",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ProfileStatTile(
-                            label = "Today",
-                            value = ListeningStatsManager.formatDuration(ListeningStatsManager.todayListeningSec),
-                            accent = accent,
-                            textColor = textColor,
-                            cardBg = cardBg,
-                            borderBrush = glassBorderBrush,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ProfileStatTile(
-                            label = "This Week",
-                            value = ListeningStatsManager.formatDuration(ListeningStatsManager.weekListeningSec),
-                            accent = accent,
-                            textColor = textColor,
-                            cardBg = cardBg,
-                            borderBrush = glassBorderBrush,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ProfileStatTile(
-                            label = "All-Time",
-                            value = ListeningStatsManager.formatDuration(ListeningStatsManager.allTimeListeningSec),
-                            accent = accent,
-                            textColor = textColor,
-                            cardBg = cardBg,
-                            borderBrush = glassBorderBrush,
-                            modifier = Modifier.weight(1f)
-                        )
+                    // 3. Top Artists & Top Folders (Strictly by Most Played)
+                    if (topArtists.isNotEmpty() || topFolders.isNotEmpty()) {
+                        item(key = "profile_top_artists_folders", contentType = "top_groups_card") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                if (topArtists.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Top Artists", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            items(topArtists, key = { it.name }) { artist ->
+                                                ProfileTopArtistPill(
+                                                    artist = artist,
+                                                    manager = manager,
+                                                    accent = accent,
+                                                    textColor = textColor,
+                                                    cardBg = cardBg,
+                                                    borderBrush = glassBorderBrush,
+                                                    onClick = {
+                                                        manager.triggerHapticFeedback(false)
+                                                        viewingCustomTitle = artist.name
+                                                        viewingCustomSongs = artist.songs
+                                                        viewingAllType = "custom_group"
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (topFolders.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Top Folders", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(topFolders, key = { it.name }) { folder ->
+                                                val folderColor = manager.getFolderColor(folder.name)
+                                                Row(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(16.dp))
+                                                        .background(cardBg)
+                                                        .border(1.1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                                        .pressScale()
+                                                        .clickable {
+                                                            manager.triggerHapticFeedback(false)
+                                                            viewingCustomTitle = folder.name
+                                                            viewingCustomSongs = folder.songs
+                                                            viewingAllType = "custom_group"
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    GlassmorphicFolderIcon(folderColor = folderColor, modifier = Modifier.size(30.dp))
+                                                    Spacer(modifier = Modifier.width(10.dp))
+                                                    Column {
+                                                        Text(
+                                                            text = folder.name,
+                                                            color = textColor,
+                                                            fontSize = 13.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "${folder.totalPlays} ${if (folder.totalPlays == 1) "play" else "plays"}",
+                                                            color = Color(0xFF64748B),
+                                                            fontSize = 10.5.sp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    if (ListeningStatsManager.bestStreakDays > 0) {
-                        Text(
-                            text = "Best listening streak: ${ListeningStatsManager.bestStreakDays} ${if (ListeningStatsManager.bestStreakDays == 1) "day" else "days"}",
-                            color = Color(0xFF64748B),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-            }
+                    // 4. Recently Added Strip
+                    if (recentlyAdded.isNotEmpty()) {
+                        item(key = "profile_recently_added", contentType = "analytics_card") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Recently Added", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                        Text("Newest tracks on your device", color = Color(0xFF64748B), fontSize = 12.sp)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        SectionPlayPauseButton(
+                                            sectionName = "Recently Added",
+                                            songs = recentlyAdded,
+                                            manager = manager,
+                                            accent = accent
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(cardBg)
+                                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                                .pressScale()
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    viewingAllType = "recently_added"
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
 
-            // 3. Top Artists & Top Folders (Strictly by Most Played)
-            if (topArtists.isNotEmpty() || topFolders.isNotEmpty()) {
-                item(key = "profile_top_artists_folders", contentType = "top_groups_card") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        if (topArtists.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Top Artists", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    items(topArtists, key = { it.name }) { artist ->
-                                        ProfileTopArtistPill(
-                                            artist = artist,
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(recentlyAdded.take(12), key = { it.id }) { song ->
+                                        ProfileCompactSongCard(
+                                            song = song,
                                             manager = manager,
                                             accent = accent,
                                             textColor = textColor,
@@ -726,436 +863,325 @@ fun ProfileScreen(
                                             borderBrush = glassBorderBrush,
                                             onClick = {
                                                 manager.triggerHapticFeedback(false)
-                                                viewingCustomTitle = artist.name
-                                                viewingCustomSongs = artist.songs
-                                                viewingAllType = "custom_group"
+                                                manager.playSong(song, recentlyAdded, "Recently Added")
                                             }
                                         )
                                     }
                                 }
                             }
                         }
+                    }
 
-                        if (topFolders.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Top Folders", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(topFolders, key = { it.name }) { folder ->
-                                        val folderColor = manager.getFolderColor(folder.name)
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(16.dp))
-                                                .background(cardBg)
-                                                .border(1.1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                                                .clickable {
-                                                    manager.triggerHapticFeedback(false)
-                                                    viewingCustomTitle = folder.name
-                                                    viewingCustomSongs = folder.songs
-                                                    viewingAllType = "custom_group"
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            GlassmorphicFolderIcon(folderColor = folderColor, modifier = Modifier.size(30.dp))
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Column {
-                                                Text(
-                                                    text = folder.name,
-                                                    color = textColor,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "${folder.totalPlays} ${if (folder.totalPlays == 1) "play" else "plays"}",
-                                                    color = Color(0xFF64748B),
-                                                    fontSize = 10.5.sp
-                                                )
+                    // 5. Recently Played Strip
+                    item(key = "profile_history", contentType = "analytics_card") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Recently Played", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                    Text("Jump back into your recent sessions.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    SectionPlayPauseButton(
+                                        sectionName = "Recently Played",
+                                        songs = historyList,
+                                        manager = manager,
+                                        accent = accent
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(cardBg)
+                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                            .pressScale()
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                viewingAllType = "history"
                                             }
-                                        }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            if (historyList.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxWidth().height(76.dp), contentAlignment = Alignment.Center) {
+                                    Text("No playback history yet.", color = Color(0xFF64748B), fontSize = 13.sp)
+                                }
+                            } else {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(historyList.take(12), key = { it.id }) { song ->
+                                        ProfileCompactSongCard(
+                                            song = song,
+                                            manager = manager,
+                                            accent = accent,
+                                            textColor = textColor,
+                                            cardBg = cardBg,
+                                            borderBrush = glassBorderBrush,
+                                            onClick = {
+                                                manager.triggerHapticFeedback(false)
+                                                manager.playSong(song, historyList, "Recently Played")
+                                            }
+                                        )
                                     }
                                 }
                             }
                         }
                     }
-                }
-            }
 
-            // 4. Recently Added Strip (Above Recently Played)
-            if (recentlyAdded.isNotEmpty()) {
-                item(key = "profile_recently_added", contentType = "analytics_card") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    // 6. Most Played Card
+                    item(key = "profile_most_played", contentType = "analytics_card") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .padding(20.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Recently Added", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                Text("Newest tracks on your device", color = Color(0xFF64748B), fontSize = 12.sp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Most Played", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                    Text("Your all-time favorite songs.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    SectionPlayPauseButton(
+                                        sectionName = "Most Played",
+                                        songs = mostPlayed,
+                                        manager = manager,
+                                        accent = accent
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(cardBg)
+                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                            .pressScale()
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                viewingAllType = "most_played"
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                SectionPlayPauseButton(
-                                    sectionName = "Recently Added",
-                                    songs = recentlyAdded,
-                                    manager = manager,
-                                    accent = accent
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            if (mostPlayed.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxWidth().height(90.dp), contentAlignment = Alignment.Center) {
+                                    Text("No songs played yet.", color = Color(0xFF64748B), fontSize = 13.sp)
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    mostPlayed.take(5).forEachIndexed { index, song ->
+                                        ProfileSongRow(
+                                            song = song,
+                                            manager = manager,
+                                            isDark = isDark,
+                                            accent = accent,
+                                            showPlayCount = true,
+                                            rank = index + 1,
+                                            customEmoji = "🔥",
+                                            customCountColor = Color(0xFFEF4444),
+                                            isSelected = song.id in selectedSongIds,
+                                            isSelectionMode = isSelectionMode,
+                                            onClick = {
+                                                if (isSelectionMode) {
+                                                    onToggleSongSelection(song)
+                                                } else {
+                                                    manager.playSong(song, mostPlayed, "Most Played")
+                                                }
+                                            },
+                                            onLongClick = { onSongLongClick(song) },
+                                            onMenuClick = { onSongMenuClick(song) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 7. Least Played Card
+                    item(key = "profile_less_played", contentType = "analytics_card") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .padding(20.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Least Played", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                    Text("Rarely or haven’t listened songs.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    SectionPlayPauseButton(
+                                        sectionName = "Least Played",
+                                        songs = lessPlayed,
+                                        manager = manager,
+                                        accent = accent
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(cardBg)
+                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                            .pressScale()
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                viewingAllType = "less_played"
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            if (lessPlayed.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxWidth().height(90.dp), contentAlignment = Alignment.Center) {
+                                    Text("No songs found in storage.", color = Color(0xFF64748B), fontSize = 13.sp)
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    lessPlayed.take(5).forEachIndexed { index, song ->
+                                        ProfileSongRow(
+                                            song = song,
+                                            manager = manager,
+                                            isDark = isDark,
+                                            accent = accent,
+                                            showPlayCount = true,
+                                            rank = index + 1,
+                                            customEmoji = "🧊",
+                                            customCountColor = Color(0xFF38BDF8),
+                                            isSelected = song.id in selectedSongIds,
+                                            isSelectionMode = isSelectionMode,
+                                            onClick = {
+                                                if (isSelectionMode) {
+                                                    onToggleSongSelection(song)
+                                                } else {
+                                                    manager.playSong(song, lessPlayed, "Least Played")
+                                                }
+                                            },
+                                            onLongClick = { onSongLongClick(song) },
+                                            onMenuClick = { onSongMenuClick(song) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 8. 1-Tap Local Backup & Restore (Full JSON)
+                    item(key = "profile_backup_card", contentType = "backup_card") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column {
+                                Text("Local Backup & Restore", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Saves playlists, play counts, stats & streak, artist rules, DSP & EQ curves, themes, folder colours & all preferences into one JSON file.",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 12.sp
                                 )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        manager.triggerHapticFeedback(true)
+                                        exportBackupLauncher.launch(MelovishBackupManager.defaultBackupFileName())
+                                    },
+                                    enabled = !isBackupBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp).pressScale()
+                                ) {
+                                    Text(
+                                        text = if (isBackupBusy) "Working..." else "Export JSON",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .weight(1f)
+                                        .height(46.dp)
+                                        .clip(RoundedCornerShape(14.dp))
                                         .background(cardBg)
-                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            manager.triggerHapticFeedback(false)
-                                            viewingAllType = "recently_added"
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                        .pressScale(enabled = !isBackupBusy)
+                                        .clickable(enabled = !isBackupBusy) {
+                                            manager.triggerHapticFeedback(true)
+                                            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = "Restore JSON",
+                                        color = textColor,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
-                        }
 
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(recentlyAdded.take(12), key = { it.id }) { song ->
-                                ProfileCompactSongCard(
-                                    song = song,
-                                    manager = manager,
-                                    accent = accent,
-                                    textColor = textColor,
-                                    cardBg = cardBg,
-                                    borderBrush = glassBorderBrush,
-                                    onClick = {
-                                        manager.triggerHapticFeedback(false)
-                                        manager.playSong(song, recentlyAdded, "Recently Added")
-                                    }
+                            if (!backupStatusMessage.isNullOrBlank()) {
+                                Text(
+                                    text = backupStatusMessage!!,
+                                    color = if (backupStatusMessage!!.startsWith("✓")) accent else Color(0xFFEF4444),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
-                    }
-                }
-            }
-
-            // 5. Recently Played Strip (Below Recently Added)
-            item(key = "profile_history", contentType = "analytics_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Recently Played", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                            Text("Jump back into your recent sessions.", color = Color(0xFF64748B), fontSize = 12.sp)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            SectionPlayPauseButton(
-                                sectionName = "Recently Played",
-                                songs = historyList,
-                                manager = manager,
-                                accent = accent
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        viewingAllType = "history"
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    if (historyList.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxWidth().height(76.dp), contentAlignment = Alignment.Center) {
-                            Text("No playback history yet.", color = Color(0xFF64748B), fontSize = 13.sp)
-                        }
-                    } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(historyList.take(12), key = { it.id }) { song ->
-                                ProfileCompactSongCard(
-                                    song = song,
-                                    manager = manager,
-                                    accent = accent,
-                                    textColor = textColor,
-                                    cardBg = cardBg,
-                                    borderBrush = glassBorderBrush,
-                                    onClick = {
-                                        manager.triggerHapticFeedback(false)
-                                        manager.playSong(song, historyList, "Recently Played")
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 6. Most Played Card
-            item(key = "profile_most_played", contentType = "analytics_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                        .padding(20.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Most Played", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text("Your all-time favorite songs.", color = Color(0xFF64748B), fontSize = 12.sp)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            SectionPlayPauseButton(
-                                sectionName = "Most Played",
-                                songs = mostPlayed,
-                                manager = manager,
-                                accent = accent
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        viewingAllType = "most_played"
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    if (mostPlayed.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxWidth().height(90.dp), contentAlignment = Alignment.Center) {
-                            Text("No songs played yet.", color = Color(0xFF64748B), fontSize = 13.sp)
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            mostPlayed.take(5).forEachIndexed { index, song ->
-                                ProfileSongRow(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    accent = accent,
-                                    showPlayCount = true,
-                                    rank = index + 1,
-                                    customEmoji = "🔥",
-                                    customCountColor = Color(0xFFEF4444),
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onClick = {
-                                        if (isSelectionMode) {
-                                            onToggleSongSelection(song)
-                                        } else {
-                                            manager.playSong(song, mostPlayed, "Most Played")
-                                        }
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 7. Least Played Card
-            item(key = "profile_less_played", contentType = "analytics_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                        .padding(20.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Least Played", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text("Rarely or haven’t listened songs.", color = Color(0xFF64748B), fontSize = 12.sp)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            SectionPlayPauseButton(
-                                sectionName = "Least Played",
-                                songs = lessPlayed,
-                                manager = manager,
-                                accent = accent
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        viewingAllType = "less_played"
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text("View all ›", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    if (lessPlayed.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxWidth().height(90.dp), contentAlignment = Alignment.Center) {
-                            Text("No songs found in storage.", color = Color(0xFF64748B), fontSize = 13.sp)
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            lessPlayed.take(5).forEachIndexed { index, song ->
-                                ProfileSongRow(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    accent = accent,
-                                    showPlayCount = true,
-                                    rank = index + 1,
-                                    customEmoji = "🧊",
-                                    customCountColor = Color(0xFF38BDF8),
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onClick = {
-                                        if (isSelectionMode) {
-                                            onToggleSongSelection(song)
-                                        } else {
-                                            manager.playSong(song, lessPlayed, "Least Played")
-                                        }
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 8. 1-Tap Local Backup & Restore (Full JSON)
-            item(key = "profile_backup_card", contentType = "backup_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column {
-                        Text("Local Backup & Restore", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "Saves playlists, play counts, stats & streak, artist rules, DSP & EQ curves, themes, folder colours & all preferences into one JSON file.",
-                            color = Color(0xFF64748B),
-                            fontSize = 12.sp
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(true)
-                                exportBackupLauncher.launch(MelovishBackupManager.defaultBackupFileName())
-                            },
-                            enabled = !isBackupBusy,
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f).height(46.dp)
-                        ) {
-                            Text(
-                                text = if (isBackupBusy) "Working..." else "Export JSON",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
-                                .clickable(enabled = !isBackupBusy) {
-                                    manager.triggerHapticFeedback(true)
-                                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Restore JSON",
-                                color = textColor,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    if (!backupStatusMessage.isNullOrBlank()) {
-                        Text(
-                            text = backupStatusMessage!!,
-                            color = if (backupStatusMessage!!.startsWith("✓")) accent else Color(0xFFEF4444),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
                 }
             }
         }
 
         if (showBigPicturePreview) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(if (isDark) Color(0x66000000) else Color(0x40000000))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { showBigPicturePreview = false },
-                contentAlignment = Alignment.Center
+            AnimatedCenterDialog(
+                manager = manager,
+                onDismiss = { showBigPicturePreview = false }
             ) {
                 Box(
                     modifier = Modifier
@@ -1203,7 +1229,7 @@ private fun SectionPlayPauseButton(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .background(accent)
-            .clickable {
+            .bounceClick {
                 manager.triggerHapticFeedback(false)
                 if (isThisSectionActive) {
                     manager.togglePlayPause()
@@ -1237,6 +1263,7 @@ private fun ProfileStatTile(
             .clip(RoundedCornerShape(16.dp))
             .background(cardBg)
             .border(1.dp, borderBrush, RoundedCornerShape(16.dp))
+            .pressScale(scaleDown = 0.96f)
             .padding(vertical = 12.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1291,6 +1318,7 @@ private fun ProfileTopArtistPill(
             .clip(RoundedCornerShape(16.dp))
             .background(cardBg)
             .border(1.dp, borderBrush, RoundedCornerShape(16.dp))
+            .pressScale()
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1360,13 +1388,19 @@ private fun ProfileCompactSongCard(
     }
     val safeBmp = artBmp?.takeIf { !it.isRecycled }
     val activeBorder = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val animatedCardBg by animateColorAsState(
+        targetValue = if (isPlayingThis) accent.copy(alpha = 0.14f) else cardBg,
+        animationSpec = MelovishMotion.effectSpring(),
+        label = "compactSongBg_${song.id}"
+    )
 
     Column(
         modifier = Modifier
             .width(126.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (isPlayingThis) accent.copy(alpha = 0.14f) else cardBg)
+            .background(animatedCardBg)
             .border(1.1.dp, if (isPlayingThis) activeBorder else borderBrush, RoundedCornerShape(16.dp))
+            .pressScale()
             .clickable(onClick = onClick)
             .padding(9.dp)
     ) {
@@ -1427,12 +1461,20 @@ fun ProfileSongRow(
     onMenuClick: (() -> Unit)? = null
 ) {
     val isPlayingThis = manager.currentSong?.id == song.id
-    val textColor = if (isSelected || isPlayingThis) accent else manager.getCurrentTextColor()
-    val cardBg = when {
-        isSelected -> accent.copy(alpha = 0.20f)
-        isPlayingThis -> accent.copy(alpha = 0.12f)
-        else -> manager.getCurrentSurfaceColor()
-    }
+    val textColor by animateColorAsState(
+        targetValue = if (isSelected || isPlayingThis) accent else manager.getCurrentTextColor(),
+        animationSpec = MelovishMotion.effectSpring(),
+        label = "profileRowText_${song.id}"
+    )
+    val cardBg by animateColorAsState(
+        targetValue = when {
+            isSelected -> accent.copy(alpha = 0.20f)
+            isPlayingThis -> accent.copy(alpha = 0.12f)
+            else -> manager.getCurrentSurfaceColor()
+        },
+        animationSpec = MelovishMotion.effectSpring(),
+        label = "profileRowBg_${song.id}"
+    )
     val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val glassBorderBrush = if (isSelected || isPlayingThis) accentBorderBrush else manager.getGlassBorderBrush()
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
@@ -1450,6 +1492,7 @@ fun ProfileSongRow(
             .clip(RoundedCornerShape(14.dp))
             .background(cardBg)
             .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+            .pressScale()
             .combinedClickable(
                 onClick = {
                     manager.triggerHapticFeedback(false)
@@ -1523,7 +1566,11 @@ fun ProfileSongRow(
                     .border(1.6.dp, if (isSelected) accent else Color(0xFF64748B), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                if (isSelected) {
+                AnimatedVisibility(
+                    visible = isSelected,
+                    enter = scaleIn(initialScale = 0.4f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(100)),
+                    exit = scaleOut(targetScale = 0.4f) + fadeOut(tween(80))
+                ) {
                     Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
                 }
             }
@@ -1556,7 +1603,7 @@ fun ProfileSongRow(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(CircleShape)
-                        .clickable {
+                        .bounceClick {
                             manager.triggerHapticFeedback(false)
                             onMenuClick()
                         },

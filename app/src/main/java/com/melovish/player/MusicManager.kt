@@ -476,6 +476,7 @@ class MusicManager(val context: Context) {
     var minDurationFilterSeconds by mutableIntStateOf(prefs.getInt("min_duration_filter_sec", 0))
     var rememberedMinDurationSec by mutableIntStateOf(prefs.getInt("saved_min_duration_sec", 15).coerceIn(1, 180))
     var isAnimatedBackgroundEnabled by mutableStateOf(prefs.getBoolean("animated_background_enabled", true))
+    var isCompactNavMorphEnabled by mutableStateOf(prefs.getBoolean("compact_nav_morph_enabled", false))
     var isPagerTransitionEnabled by mutableStateOf(prefs.getBoolean("pager_transition_enabled", true))
     var rememberedCustomTransition by mutableStateOf(
         try {
@@ -1317,6 +1318,13 @@ class MusicManager(val context: Context) {
         isAnimatedBackgroundEnabled = enabled
         managerScope.launch(Dispatchers.IO) {
             prefs.edit().putBoolean("animated_background_enabled", enabled).apply()
+        }
+    }
+
+    fun toggleCompactNavMorph(enabled: Boolean) {
+        isCompactNavMorphEnabled = enabled
+        managerScope.launch(Dispatchers.IO) {
+            prefs.edit().putBoolean("compact_nav_morph_enabled", enabled).apply()
         }
     }
 
@@ -4551,6 +4559,7 @@ class MusicManager(val context: Context) {
             put("frosted_opacity", frostedGlassOpacity.toDouble())
             put("colorful_player", isColorfulPlayer)
             put("animated_background_enabled", isAnimatedBackgroundEnabled)
+            put("compact_nav_morph_enabled", isCompactNavMorphEnabled)
             put("music_player_layouts_enabled", isMusicPlayerLayoutsEnabled)
             put("music_player_layout", rememberedCustomPlayerLayout.name)
             put("waveform_seekbar_enabled", isWaveformSeekbarEnabled)
@@ -4677,6 +4686,9 @@ class MusicManager(val context: Context) {
                 }
                 if (s.has("animated_background_enabled")) {
                     toggleAnimatedBackground(s.getBoolean("animated_background_enabled"))
+                }
+                if (s.has("compact_nav_morph_enabled")) {
+                    toggleCompactNavMorph(s.getBoolean("compact_nav_morph_enabled"))
                 }
                 s.optString("music_player_layout").takeIf { it.isNotBlank() }?.let {
                     setMusicPlayerLayout(parseMusicPlayerLayout(it))

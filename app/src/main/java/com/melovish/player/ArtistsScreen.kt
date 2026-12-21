@@ -7,13 +7,19 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -34,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -565,7 +572,6 @@ object ArtistParsingEngine {
                 var remainingText = rawArtist
                 var matched = false
 
-                // 1. Protect whitelisted duo/band names BEFORE splitting
                 for (prot in protectedSnapshot) {
                     if (prot.isNotBlank() && remainingText.contains(prot, ignoreCase = true)) {
                         intermediateMap.getOrPut(prot) { ArrayList() }.add(song)
@@ -574,7 +580,6 @@ object ArtistParsingEngine {
                     }
                 }
 
-                // 2. Split remaining text using dynamic delimiters
                 val remainingTrimmed = remainingText.trim()
                 if (remainingTrimmed.isNotEmpty()) {
                     val splitNames = if (dynamicSplitRegex != null) {
@@ -720,9 +725,10 @@ object ArtistParsingEngine {
 }
 
 // =========================================================================
-// 📌 PHASE 4: ARTIST RULES MANAGEMENT SCREEN (From Settings -> Content Manager)
+// 📌 PHASE 4: ARTIST RULES MANAGEMENT SCREEN (Spring Chips + Press Scale)
 // =========================================================================
 
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun ArtistRulesScreen(
@@ -780,7 +786,8 @@ fun ArtistRulesScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                 border = BorderStroke(1.dp, glassBorderBrush),
                 shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.pressScale()
             ) {
                 Text("Reset", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
             }
@@ -835,17 +842,23 @@ fun ArtistRulesScreen(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         thresholdOptions.forEach { count ->
                             val isSel = ArtistDataManager.minSongsForArtist == count
+                            val pillBg by animateColorAsState(
+                                targetValue = if (isSel) accent else cardBg,
+                                animationSpec = MelovishMotion.effectSpring(),
+                                label = "thresholdPillBg_$count"
+                            )
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(40.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSel) accent else cardBg)
+                                    .background(pillBg)
                                     .border(
                                         1.2.dp,
                                         if (isSel) accentBorderBrush else glassBorderBrush,
                                         RoundedCornerShape(10.dp)
                                     )
+                                    .pressScale()
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         ArtistDataManager.setMinSongsThreshold(count)
@@ -863,10 +876,13 @@ fun ArtistRulesScreen(
                         }
                     }
 
-                    if (ArtistDataManager.minSongsForArtist > 1) {
-                        Spacer(modifier = Modifier.height(14.dp))
+                    AnimatedVisibility(
+                        visible = ArtistDataManager.minSongsForArtist > 1,
+                        enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                        exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -905,6 +921,7 @@ fun ArtistRulesScreen(
                         items(ArtistDataManager.splitDelimiters, key = { "del_$it" }) { delim ->
                             Row(
                                 modifier = Modifier
+                                    .animateItemPlacement(spring(stiffness = 600f, dampingRatio = 0.85f))
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(accent.copy(alpha = 0.14f))
                                     .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
@@ -918,7 +935,7 @@ fun ArtistRulesScreen(
                                     color = Color(0xFFEF4444),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Black,
-                                    modifier = Modifier.clickable {
+                                    modifier = Modifier.bounceClick {
                                         manager.triggerHapticFeedback(false)
                                         ArtistDataManager.removeSplitDelimiter(delim)
                                         manager.refreshArtistsInBackground()
@@ -958,7 +975,7 @@ fun ArtistRulesScreen(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(52.dp)
+                            modifier = Modifier.height(52.dp).pressScale()
                         ) {
                             Text("+ Add", color = Color.White, fontWeight = FontWeight.Bold)
                         }
@@ -983,6 +1000,7 @@ fun ArtistRulesScreen(
                         items(ArtistDataManager.protectedArtists, key = { "prot_$it" }) { prot ->
                             Row(
                                 modifier = Modifier
+                                    .animateItemPlacement(spring(stiffness = 600f, dampingRatio = 0.85f))
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(cardBg)
                                     .border(1.dp, glassBorderBrush, RoundedCornerShape(10.dp))
@@ -996,7 +1014,7 @@ fun ArtistRulesScreen(
                                     color = Color(0xFFEF4444),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Black,
-                                    modifier = Modifier.clickable {
+                                    modifier = Modifier.bounceClick {
                                         manager.triggerHapticFeedback(false)
                                         ArtistDataManager.removeProtectedArtist(prot)
                                         manager.refreshArtistsInBackground()
@@ -1036,7 +1054,7 @@ fun ArtistRulesScreen(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(52.dp)
+                            modifier = Modifier.height(52.dp).pressScale()
                         ) {
                             Text("+ Add", color = Color.White, fontWeight = FontWeight.Bold)
                         }
@@ -1048,7 +1066,7 @@ fun ArtistRulesScreen(
 }
 
 // =========================================================================
-// 📌 ROOT ARTIST ACTION MODAL
+// 📌 ROOT ARTIST ACTION MODAL (AnimatedSheetContainer + Press Scale)
 // =========================================================================
 
 @UnstableApi
@@ -1065,10 +1083,6 @@ fun RootArtistActionModal(
     val accentColor = manager.accentColor
     var artistToMergeSource by remember { mutableStateOf<ArtistItem?>(null) }
     var artistForCustomImage by remember { mutableStateOf<ArtistItem?>(null) }
-
-    BackHandler(enabled = artistToMergeSource != null) {
-        artistToMergeSource = null
-    }
 
     val modalScrollInterceptor = remember {
         object : NestedScrollConnection {
@@ -1115,26 +1129,20 @@ fun RootArtistActionModal(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .zIndex(999f)
-                .background(Color(0x77000000))
-                .nestedScroll(modalScrollInterceptor)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    artistToMergeSource = null
-                },
-            contentAlignment = Alignment.BottomCenter
-        ) {
+        AnimatedSheetContainer(
+            manager = manager,
+            onDismiss = { artistToMergeSource = null }
+        ) { dismissMerge ->
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.85f)
                     .imePadding()
+                    .navigationBarsPadding()
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                     .background(dialogSurface)
                     .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                    .clickable(enabled = false) {}
+                    .nestedScroll(modalScrollInterceptor)
                     .padding(20.dp)
             ) {
                 Column {
@@ -1170,6 +1178,7 @@ fun RootArtistActionModal(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(cardBg)
                                     .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                    .pressScale()
                                     .clickable {
                                         ArtistDataManager.mergeArtists(src.name, targetArtist.name)
                                         manager.refreshArtistsInBackground()
@@ -1188,8 +1197,8 @@ fun RootArtistActionModal(
 
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
-                        onClick = { artistToMergeSource = null },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        onClick = dismissMerge,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                         colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                         border = BorderStroke(1.2.dp, glassBorderBrush),
                         shape = RoundedCornerShape(12.dp)
@@ -1202,27 +1211,27 @@ fun RootArtistActionModal(
         return
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(999f)
-            .background(Color(0x77000000))
-            .nestedScroll(modalScrollInterceptor)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                onDismiss()
-            },
-        contentAlignment = Alignment.BottomCenter
-    ) {
+    AnimatedSheetContainer(manager = manager, onDismiss = onDismiss) { dismissSheet ->
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(dialogSurface)
                 .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .clickable(enabled = false) {}
+                .nestedScroll(modalScrollInterceptor)
                 .padding(22.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(bottom = 6.dp)
+                        .width(42.dp)
+                        .height(4.5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xFF64748B).copy(alpha = 0.45f))
+                )
                 Text(artist.name, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor)
                 Spacer(modifier = Modifier.height(4.dp))
 
@@ -1230,6 +1239,7 @@ fun RootArtistActionModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
+                        .pressScale(scaleDown = 0.97f)
                         .clickable {
                             ArtistDataManager.togglePinArtist(artist.name)
                             manager.refreshArtistsInBackground()
@@ -1247,6 +1257,7 @@ fun RootArtistActionModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
+                        .pressScale(scaleDown = 0.97f)
                         .clickable {
                             artistForCustomImage = artist
                             imagePickerLauncher.launch("image/*")
@@ -1263,6 +1274,7 @@ fun RootArtistActionModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
+                        .pressScale(scaleDown = 0.97f)
                         .clickable {
                             addArtistToFavouritePlaylists(context, manager, artist)
                             onDismiss()
@@ -1279,6 +1291,7 @@ fun RootArtistActionModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
+                        .pressScale(scaleDown = 0.97f)
                         .clickable {
                             artistToMergeSource = artist
                         }
@@ -1294,6 +1307,7 @@ fun RootArtistActionModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
+                        .pressScale(scaleDown = 0.97f)
                         .clickable {
                             ArtistDataManager.hideArtist(artist.name)
                             manager.refreshArtistsInBackground()
@@ -1309,8 +1323,8 @@ fun RootArtistActionModal(
 
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    onClick = dismissSheet,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
@@ -1383,6 +1397,7 @@ fun ArtistSquareCard(
                 brush = if (artist.isPinned) accentBorderBrush else glassBorderBrush,
                 shape = RoundedCornerShape(18.dp)
             )
+            .pressScale(scaleDown = 0.96f)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -1500,7 +1515,7 @@ fun ArtistSquareCard(
 }
 
 // =========================================================================
-// 📌 ARTISTS SCREEN (Off-Thread Sort + Most/Least Played + Symmetrical Cards + Fast Scroller)
+// 📌 ARTISTS SCREEN (Animated View Mode Morph + Off-Thread Sort + Fast Scroller)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1619,17 +1634,18 @@ fun ArtistsScreen(
                     Box(
                         modifier = Modifier
                             .size(38.dp)
+                            .bounceClick {
+                                manager.triggerHapticFeedback(false)
+                                isSearchFieldVisible = !isSearchFieldVisible
+                                if (!isSearchFieldVisible) query = ""
+                            }
                             .clip(CircleShape)
                             .background(if (isSearchFieldVisible || query.isNotEmpty()) accentColor.copy(alpha = 0.22f) else cardBg)
                             .border(
                                 1.2.dp,
                                 if (isSearchFieldVisible || query.isNotEmpty()) accentColor else Color.White.copy(alpha = 0.25f),
                                 CircleShape
-                            )
-                            .clickable {
-                                isSearchFieldVisible = !isSearchFieldVisible
-                                if (!isSearchFieldVisible) query = ""
-                            },
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(text = "🔍", fontSize = 16.sp)
@@ -1640,12 +1656,19 @@ fun ArtistsScreen(
                     Box(
                         modifier = Modifier
                             .size(38.dp)
+                            .pressScale(scaleDown = 0.92f)
                             .clip(CircleShape)
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape)
                             .combinedClickable(
-                                onClick = { manager.cycleNextArtistsViewMode() },
-                                onLongClick = onOpenGridSizeDialog
+                                onClick = {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.cycleNextArtistsViewMode()
+                                },
+                                onLongClick = {
+                                    manager.triggerHapticFeedback(true)
+                                    onOpenGridSizeDialog()
+                                }
                             ),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1658,10 +1681,13 @@ fun ArtistsScreen(
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
+                                .bounceClick {
+                                    manager.triggerHapticFeedback(false)
+                                    showSortMenu = true
+                                }
                                 .clip(CircleShape)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, CircleShape)
-                                .clickable { showSortMenu = true },
+                                .border(1.2.dp, glassBorderBrush, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             SortListVector(tint = accentColor, modifier = Modifier.size(19.dp))
@@ -1696,9 +1722,13 @@ fun ArtistsScreen(
                     Spacer(modifier = Modifier.width(8.dp))
 
                     Button(
-                        onClick = onOpenCreateArtist,
+                        onClick = {
+                            manager.triggerHapticFeedback(false)
+                            onOpenCreateArtist()
+                        },
                         colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.pressScale()
                     ) {
                         Text("+ New", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
@@ -1707,8 +1737,8 @@ fun ArtistsScreen(
 
             AnimatedVisibility(
                 visible = isSearchFieldVisible,
-                enter = expandVertically(animationSpec = spring(stiffness = 550f)) + fadeIn(tween(180)),
-                exit = shrinkVertically(animationSpec = spring(stiffness = 550f)) + fadeOut(tween(140))
+                enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(180)),
+                exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(140))
             ) {
                 Column {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -1752,216 +1782,227 @@ fun ArtistsScreen(
                     Text("No artists found.", color = Color(0xFF64748B))
                 }
             } else {
-                when (manager.artistsViewMode) {
-                    GridViewMode.LIST -> {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(
-                                items = sortedArtists,
-                                key = { it.name },
-                                contentType = { "artist_list_row" }
-                            ) { artist ->
-                                val customImg = ArtistDataManager.customArtistImages[artist.name]
-                                val existingCustomFile = rememberExistingImageFile(customImg)
-                                val firstSong = artist.songs.firstOrNull()
-                                var albumArtBitmap by remember(firstSong?.id, customImg) {
-                                    mutableStateOf(if (customImg == null && firstSong != null) manager.getCachedAlbumArt(firstSong.id) else null)
-                                }
-
-                                LaunchedEffect(firstSong?.id, customImg) {
-                                    if (customImg == null && firstSong != null && (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)) {
-                                        albumArtBitmap = manager.loadAlbumArtAsync(firstSong)
+                AnimatedContent(
+                    targetState = manager.artistsViewMode,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.97f, animationSpec = MelovishMotion.spatialSpring())) togetherWith
+                            (fadeOut(tween(140)) + scaleOut(targetScale = 0.97f))
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "artistsViewModeMorph"
+                ) { viewMode ->
+                    when (viewMode) {
+                        GridViewMode.LIST -> {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(
+                                    items = sortedArtists,
+                                    key = { it.name },
+                                    contentType = { "artist_list_row" }
+                                ) { artist ->
+                                    val customImg = ArtistDataManager.customArtistImages[artist.name]
+                                    val existingCustomFile = rememberExistingImageFile(customImg)
+                                    val firstSong = artist.songs.firstOrNull()
+                                    var albumArtBitmap by remember(firstSong?.id, customImg) {
+                                        mutableStateOf(if (customImg == null && firstSong != null) manager.getCachedAlbumArt(firstSong.id) else null)
                                     }
-                                }
-                                val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
 
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(cardBg)
-                                        .border(
-                                            width = if (artist.isPinned) 1.6.dp else 1.2.dp,
-                                            brush = if (artist.isPinned) accentBorderBrush else glassBorderBrush,
-                                            shape = RoundedCornerShape(18.dp)
-                                        )
-                                        .combinedClickable(
-                                            onClick = { onArtistClick(artist) },
-                                            onLongClick = { onArtistLongClick(artist) }
-                                        )
-                                        .padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(46.dp)
-                                            .clip(CircleShape)
-                                            .background(accentColor.copy(alpha = 0.15f))
-                                            .border(1.5.dp, accentColor.copy(alpha = 0.5f), CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (existingCustomFile != null) {
-                                            AsyncImage(
-                                                model = existingCustomFile,
-                                                contentDescription = artist.name,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else if (safeBmp != null) {
-                                            Image(
-                                                bitmap = safeBmp.asImageBitmap(),
-                                                contentDescription = artist.name,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Text(if (artist.name == "Others") "👥" else "🎙️", fontSize = 20.sp)
+                                    LaunchedEffect(firstSong?.id, customImg) {
+                                        if (customImg == null && firstSong != null && (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)) {
+                                            albumArtBitmap = manager.loadAlbumArtAsync(firstSong)
                                         }
                                     }
-                                    Spacer(modifier = Modifier.width(14.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(artist.name, color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            if (artist.isPinned) {
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("📌", fontSize = 11.sp)
+                                    val safeBmp = albumArtBitmap?.takeIf { !it.isRecycled }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(cardBg)
+                                            .border(
+                                                width = if (artist.isPinned) 1.6.dp else 1.2.dp,
+                                                brush = if (artist.isPinned) accentBorderBrush else glassBorderBrush,
+                                                shape = RoundedCornerShape(18.dp)
+                                            )
+                                            .pressScale()
+                                            .combinedClickable(
+                                                onClick = { onArtistClick(artist) },
+                                                onLongClick = { onArtistLongClick(artist) }
+                                            )
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(46.dp)
+                                                .clip(CircleShape)
+                                                .background(accentColor.copy(alpha = 0.15f))
+                                                .border(1.5.dp, accentColor.copy(alpha = 0.5f), CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (existingCustomFile != null) {
+                                                AsyncImage(
+                                                    model = existingCustomFile,
+                                                    contentDescription = artist.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else if (safeBmp != null) {
+                                                Image(
+                                                    bitmap = safeBmp.asImageBitmap(),
+                                                    contentDescription = artist.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Text(if (artist.name == "Others") "👥" else "🎙️", fontSize = 20.sp)
                                             }
                                         }
-                                        val isPlaySort = currentSort == ArtistSortOrder.MOST_PLAYED || currentSort == ArtistSortOrder.LEAST_PLAYED
-                                        val totalPlays = remember(artist.songs) { artist.songs.sumOf { it.playCount } }
-                                        val subtitle = if (isPlaySort) {
-                                            "$totalPlays ${if (totalPlays == 1) "play" else "plays"} • ${artist.songs.size} ${if (artist.songs.size == 1) "track" else "tracks"}"
-                                        } else {
-                                            "${artist.songs.size} ${if (artist.songs.size == 1) "track" else "tracks"}"
+                                        Spacer(modifier = Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(artist.name, color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                if (artist.isPinned) {
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("📌", fontSize = 11.sp)
+                                                }
+                                            }
+                                            val isPlaySort = currentSort == ArtistSortOrder.MOST_PLAYED || currentSort == ArtistSortOrder.LEAST_PLAYED
+                                            val totalPlays = remember(artist.songs) { artist.songs.sumOf { it.playCount } }
+                                            val subtitle = if (isPlaySort) {
+                                                "$totalPlays ${if (totalPlays == 1) "play" else "plays"} • ${artist.songs.size} ${if (artist.songs.size == 1) "track" else "tracks"}"
+                                            } else {
+                                                "${artist.songs.size} ${if (artist.songs.size == 1) "track" else "tracks"}"
+                                            }
+                                            Text(subtitle, color = Color(0xFF64748B), fontSize = 12.sp)
                                         }
-                                        Text(subtitle, color = Color(0xFF64748B), fontSize = 12.sp)
+                                        Text("⋮", fontSize = 20.sp, color = textColor, modifier = Modifier.bounceClick { onArtistLongClick(artist) }.padding(4.dp))
                                     }
-                                    Text("⋮", fontSize = 20.sp, color = textColor, modifier = Modifier.clickable { onArtistLongClick(artist) }.padding(4.dp))
                                 }
                             }
                         }
-                    }
-                    GridViewMode.GRID_2 -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(
-                                items = sortedArtists,
-                                key = { it.name },
-                                contentType = { "artist_grid_card_2" }
-                            ) { artist ->
-                                ArtistSquareCard(
-                                    artist = artist,
-                                    manager = manager,
-                                    isDark = manager.isDarkMode,
-                                    cardBg = cardBg,
-                                    glassBorderBrush = glassBorderBrush,
-                                    accentColor = accentColor,
-                                    textColor = textColor,
-                                    isHero = false,
-                                    gridColumns = 2,
-                                    onClick = { onArtistClick(artist) },
-                                    onLongClick = { onArtistLongClick(artist) }
-                                )
+                        GridViewMode.GRID_2 -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(2),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(
+                                    items = sortedArtists,
+                                    key = { it.name },
+                                    contentType = { "artist_grid_card_2" }
+                                ) { artist ->
+                                    ArtistSquareCard(
+                                        artist = artist,
+                                        manager = manager,
+                                        isDark = manager.isDarkMode,
+                                        cardBg = cardBg,
+                                        glassBorderBrush = glassBorderBrush,
+                                        accentColor = accentColor,
+                                        textColor = textColor,
+                                        isHero = false,
+                                        gridColumns = 2,
+                                        onClick = { onArtistClick(artist) },
+                                        onLongClick = { onArtistLongClick(artist) }
+                                    )
+                                }
                             }
                         }
-                    }
-                    GridViewMode.GRID_3 -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(3),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(
-                                items = sortedArtists,
-                                key = { it.name },
-                                contentType = { "artist_grid_card_3" }
-                            ) { artist ->
-                                ArtistSquareCard(
-                                    artist = artist,
-                                    manager = manager,
-                                    isDark = manager.isDarkMode,
-                                    cardBg = cardBg,
-                                    glassBorderBrush = glassBorderBrush,
-                                    accentColor = accentColor,
-                                    textColor = textColor,
-                                    isHero = false,
-                                    gridColumns = 3,
-                                    onClick = { onArtistClick(artist) },
-                                    onLongClick = { onArtistLongClick(artist) }
-                                )
+                        GridViewMode.GRID_3 -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(3),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(
+                                    items = sortedArtists,
+                                    key = { it.name },
+                                    contentType = { "artist_grid_card_3" }
+                                ) { artist ->
+                                    ArtistSquareCard(
+                                        artist = artist,
+                                        manager = manager,
+                                        isDark = manager.isDarkMode,
+                                        cardBg = cardBg,
+                                        glassBorderBrush = glassBorderBrush,
+                                        accentColor = accentColor,
+                                        textColor = textColor,
+                                        isHero = false,
+                                        gridColumns = 3,
+                                        onClick = { onArtistClick(artist) },
+                                        onLongClick = { onArtistLongClick(artist) }
+                                    )
+                                }
                             }
                         }
-                    }
-                    GridViewMode.GRID_4 -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(4),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(
-                                items = sortedArtists,
-                                key = { it.name },
-                                contentType = { "artist_grid_card_4" }
-                            ) { artist ->
-                                ArtistSquareCard(
-                                    artist = artist,
-                                    manager = manager,
-                                    isDark = manager.isDarkMode,
-                                    cardBg = cardBg,
-                                    glassBorderBrush = glassBorderBrush,
-                                    accentColor = accentColor,
-                                    textColor = textColor,
-                                    isHero = false,
-                                    gridColumns = 4,
-                                    onClick = { onArtistClick(artist) },
-                                    onLongClick = { onArtistLongClick(artist) }
-                                )
+                        GridViewMode.GRID_4 -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(4),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(
+                                    items = sortedArtists,
+                                    key = { it.name },
+                                    contentType = { "artist_grid_card_4" }
+                                ) { artist ->
+                                    ArtistSquareCard(
+                                        artist = artist,
+                                        manager = manager,
+                                        isDark = manager.isDarkMode,
+                                        cardBg = cardBg,
+                                        glassBorderBrush = glassBorderBrush,
+                                        accentColor = accentColor,
+                                        textColor = textColor,
+                                        isHero = false,
+                                        gridColumns = 4,
+                                        onClick = { onArtistClick(artist) },
+                                        onLongClick = { onArtistLongClick(artist) }
+                                    )
+                                }
                             }
                         }
-                    }
-                    GridViewMode.HERO_GRID -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(
-                                items = sortedArtists,
-                                key = { it.name },
-                                contentType = { "artist_grid_hero" }
-                            ) { artist ->
-                                ArtistSquareCard(
-                                    artist = artist,
-                                    manager = manager,
-                                    isDark = manager.isDarkMode,
-                                    cardBg = cardBg,
-                                    glassBorderBrush = glassBorderBrush,
-                                    accentColor = accentColor,
-                                    textColor = textColor,
-                                    isHero = true,
-                                    gridColumns = 2,
-                                    onClick = { onArtistClick(artist) },
-                                    onLongClick = { onArtistLongClick(artist) }
-                                )
+                        GridViewMode.HERO_GRID -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(2),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(
+                                    items = sortedArtists,
+                                    key = { it.name },
+                                    contentType = { "artist_grid_hero" }
+                                ) { artist ->
+                                    ArtistSquareCard(
+                                        artist = artist,
+                                        manager = manager,
+                                        isDark = manager.isDarkMode,
+                                        cardBg = cardBg,
+                                        glassBorderBrush = glassBorderBrush,
+                                        accentColor = accentColor,
+                                        textColor = textColor,
+                                        isHero = true,
+                                        gridColumns = 2,
+                                        onClick = { onArtistClick(artist) },
+                                        onLongClick = { onArtistLongClick(artist) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1996,7 +2037,7 @@ fun ArtistsScreen(
 }
 
 // =========================================================================
-// 📌 ARTIST DETAIL SCREEN (Synchronous First-Frame Sort — Zero Scroll Jump / Flicker)
+// 📌 ARTIST DETAIL SCREEN (Synchronous First-Frame Sort + Animated View Morph)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2087,10 +2128,10 @@ fun ArtistDetailScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
+                            .bounceClick { onOpenAddSongsDialog() }
                             .clip(CircleShape)
                             .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, CircleShape)
-                            .clickable { onOpenAddSongsDialog() },
+                            .border(1.2.dp, glassBorderBrush, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         AddTrackActionVector(tint = accent, modifier = Modifier.size(18.dp))
@@ -2101,6 +2142,7 @@ fun ArtistDetailScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
+                            .pressScale(scaleDown = 0.92f)
                             .clip(CircleShape)
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape)
@@ -2119,10 +2161,10 @@ fun ArtistDetailScreen(
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
+                                .bounceClick { showSortMenu = true }
                                 .clip(CircleShape)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, CircleShape)
-                                .clickable { showSortMenu = true },
+                                .border(1.2.dp, glassBorderBrush, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             SortListVector(tint = accent, modifier = Modifier.size(18.dp))
@@ -2159,14 +2201,14 @@ fun ArtistDetailScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .clip(CircleShape)
-                            .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, CircleShape)
-                            .clickable {
+                            .bounceClick {
                                 if (sortedSongs.isNotEmpty()) {
                                     manager.playShuffled(sortedSongs, artistItem.name)
                                 }
-                            },
+                            }
+                            .clip(CircleShape)
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         ShuffleActionVector(tint = accent, modifier = Modifier.size(20.dp))
@@ -2181,151 +2223,161 @@ fun ArtistDetailScreen(
                     Text("No tracks available for this artist.", color = Color(0xFF64748B))
                 }
             } else {
-                when (manager.artistInnerViewMode) {
-                    GridViewMode.LIST -> {
-                        LazyColumn(
-                            state = listState,
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(
-                                items = sortedSongs,
-                                key = { it.id },
-                                contentType = { "universal_song_row" }
-                            ) { song ->
-                                UniversalSongRow(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onPlay = {
-                                        if (isSelectionMode) onToggleSongSelection(song)
-                                        else onSongClick(song, sortedSongs)
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
+                AnimatedContent(
+                    targetState = manager.artistInnerViewMode,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.97f, animationSpec = MelovishMotion.spatialSpring())) togetherWith
+                            (fadeOut(tween(140)) + scaleOut(targetScale = 0.97f))
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "artistDetailViewModeMorph"
+                ) { viewMode ->
+                    when (viewMode) {
+                        GridViewMode.LIST -> {
+                            LazyColumn(
+                                state = listState,
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(
+                                    items = sortedSongs,
+                                    key = { it.id },
+                                    contentType = { "universal_song_row" }
+                                ) { song ->
+                                    UniversalSongRow(
+                                        song = song,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        isSelected = song.id in selectedSongIds,
+                                        isSelectionMode = isSelectionMode,
+                                        onPlay = {
+                                            if (isSelectionMode) onToggleSongSelection(song)
+                                            else onSongClick(song, sortedSongs)
+                                        },
+                                        onLongClick = { onSongLongClick(song) },
+                                        onMenuClick = { onSongMenuClick(song) }
+                                    )
+                                }
                             }
                         }
-                    }
-                    GridViewMode.GRID_2 -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(
-                                items = sortedSongs,
-                                key = { it.id },
-                                contentType = { "artist_inner_card_2" }
-                            ) { song ->
-                                SquareAlbumOverlayCard(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onPlay = {
-                                        if (isSelectionMode) onToggleSongSelection(song)
-                                        else onSongClick(song, sortedSongs)
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
+                        GridViewMode.GRID_2 -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(2),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(
+                                    items = sortedSongs,
+                                    key = { it.id },
+                                    contentType = { "artist_inner_card_2" }
+                                ) { song ->
+                                    SquareAlbumOverlayCard(
+                                        song = song,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        isSelected = song.id in selectedSongIds,
+                                        isSelectionMode = isSelectionMode,
+                                        onPlay = {
+                                            if (isSelectionMode) onToggleSongSelection(song)
+                                            else onSongClick(song, sortedSongs)
+                                        },
+                                        onLongClick = { onSongLongClick(song) },
+                                        onMenuClick = { onSongMenuClick(song) }
+                                    )
+                                }
                             }
                         }
-                    }
-                    GridViewMode.GRID_3 -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(3),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(
-                                items = sortedSongs,
-                                key = { it.id },
-                                contentType = { "artist_inner_card_3" }
-                            ) { song ->
-                                SquareAlbumOverlayCard(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onPlay = {
-                                        if (isSelectionMode) onToggleSongSelection(song)
-                                        else onSongClick(song, sortedSongs)
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
+                        GridViewMode.GRID_3 -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(3),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(
+                                    items = sortedSongs,
+                                    key = { it.id },
+                                    contentType = { "artist_inner_card_3" }
+                                ) { song ->
+                                    SquareAlbumOverlayCard(
+                                        song = song,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        isSelected = song.id in selectedSongIds,
+                                        isSelectionMode = isSelectionMode,
+                                        onPlay = {
+                                            if (isSelectionMode) onToggleSongSelection(song)
+                                            else onSongClick(song, sortedSongs)
+                                        },
+                                        onLongClick = { onSongLongClick(song) },
+                                        onMenuClick = { onSongMenuClick(song) }
+                                    )
+                                }
                             }
                         }
-                    }
-                    GridViewMode.GRID_4 -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(4),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(
-                                items = sortedSongs,
-                                key = { it.id },
-                                contentType = { "artist_inner_card_4" }
-                            ) { song ->
-                                SquareAlbumOverlayCard(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onPlay = {
-                                        if (isSelectionMode) onToggleSongSelection(song)
-                                        else onSongClick(song, sortedSongs)
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
+                        GridViewMode.GRID_4 -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(4),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(
+                                    items = sortedSongs,
+                                    key = { it.id },
+                                    contentType = { "artist_inner_card_4" }
+                                ) { song ->
+                                    SquareAlbumOverlayCard(
+                                        song = song,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        isSelected = song.id in selectedSongIds,
+                                        isSelectionMode = isSelectionMode,
+                                        onPlay = {
+                                            if (isSelectionMode) onToggleSongSelection(song)
+                                            else onSongClick(song, sortedSongs)
+                                        },
+                                        onLongClick = { onSongLongClick(song) },
+                                        onMenuClick = { onSongMenuClick(song) }
+                                    )
+                                }
                             }
                         }
-                    }
-                    GridViewMode.HERO_GRID -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(
-                                items = sortedSongs,
-                                key = { it.id },
-                                contentType = { "artist_inner_card_hero" }
-                            ) { song ->
-                                HeroAlbumCard(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onPlay = {
-                                        if (isSelectionMode) onToggleSongSelection(song)
-                                        else onSongClick(song, sortedSongs)
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
+                        GridViewMode.HERO_GRID -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(2),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(
+                                    items = sortedSongs,
+                                    key = { it.id },
+                                    contentType = { "artist_inner_card_hero" }
+                                ) { song ->
+                                    HeroAlbumCard(
+                                        song = song,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        isSelected = song.id in selectedSongIds,
+                                        isSelectionMode = isSelectionMode,
+                                        onPlay = {
+                                            if (isSelectionMode) onToggleSongSelection(song)
+                                            else onSongClick(song, sortedSongs)
+                                        },
+                                        onLongClick = { onSongLongClick(song) },
+                                        onMenuClick = { onSongMenuClick(song) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -2360,7 +2412,7 @@ fun ArtistDetailScreen(
 }
 
 // =========================================================================
-// 📌 ARTIST ADD SONGS DIALOG (Off-Thread Search + Instant Add Feedback)
+// 📌 ARTIST ADD SONGS DIALOG (AnimatedSheetContainer + Off-Thread Search)
 // =========================================================================
 
 @UnstableApi
@@ -2407,25 +2459,16 @@ fun ArtistAddSongsDialog(
     val dialogSurface = manager.getCurrentDialogColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(999f)
-            .background(Color(0x77000000))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                onDismiss()
-            },
-        contentAlignment = Alignment.BottomCenter
-    ) {
+    AnimatedSheetContainer(manager = manager, onDismiss = onDismiss) { dismissSheet ->
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.85f)
                 .imePadding()
+                .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(dialogSurface)
                 .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .clickable(enabled = false) {}
                 .padding(20.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -2436,9 +2479,10 @@ fun ArtistAddSongsDialog(
                 ) {
                     Text("Add Songs to $artistName", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = textColor)
                     Button(
-                        onClick = onDismiss,
+                        onClick = dismissSheet,
                         shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = accent)
+                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        modifier = Modifier.pressScale()
                     ) {
                         Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
                     }
@@ -2475,6 +2519,7 @@ fun ArtistAddSongsDialog(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                .pressScale()
                                 .clickable {
                                     justAddedIds[song.id] = true
                                     ArtistDataManager.addSongToArtist(artistName, song.id)
@@ -2498,7 +2543,7 @@ fun ArtistAddSongsDialog(
 }
 
 // =========================================================================
-// 📌 CREATE ARTIST DIALOG (O(1) Selection + Off-Thread Search)
+// 📌 CREATE ARTIST DIALOG (AnimatedSheetContainer + O(1) Selection)
 // =========================================================================
 
 @UnstableApi
@@ -2536,25 +2581,16 @@ fun CreateArtistDialog(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(999f)
-            .background(Color(0x77000000))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                onDismiss()
-            },
-        contentAlignment = Alignment.BottomCenter
-    ) {
+    AnimatedSheetContainer(manager = manager, onDismiss = onDismiss) { dismissSheet ->
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.85f)
                 .imePadding()
+                .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(dialogSurface)
                 .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -2610,16 +2646,22 @@ fun CreateArtistDialog(
                         contentType = { "dialog_song_row" }
                     ) { song ->
                         val isPicked = song.id in selectedSongMap
+                        val rowBg by animateColorAsState(
+                            targetValue = if (isPicked) accentColor.copy(alpha = 0.15f) else cardBg,
+                            animationSpec = MelovishMotion.effectSpring(),
+                            label = "createArtistRowBg_${song.id}"
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (isPicked) accentColor.copy(alpha = 0.15f) else cardBg)
+                                .background(rowBg)
                                 .border(
                                     width = 1.2.dp,
                                     brush = if (isPicked) accentBorderBrush else glassBorderBrush,
                                     shape = RoundedCornerShape(12.dp)
                                 )
+                                .pressScale()
                                 .clickable {
                                     if (isPicked) selectedSongMap.remove(song.id)
                                     else selectedSongMap[song.id] = song
@@ -2644,12 +2686,12 @@ fun CreateArtistDialog(
                             ArtistDataManager.createNewArtist(name, selectedSongMap.values.toList())
                             manager.refreshArtistsInBackground()
                             Toast.makeText(context, "Artist created!", Toast.LENGTH_SHORT).show()
-                            onDismiss()
+                            dismissSheet()
                         } else {
                             Toast.makeText(context, "Please enter an artist name", Toast.LENGTH_SHORT).show()
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor)
                 ) {

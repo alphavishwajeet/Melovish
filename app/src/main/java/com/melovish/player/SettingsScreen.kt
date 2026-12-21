@@ -4,12 +4,21 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -28,9 +37,12 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -74,15 +86,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
@@ -200,12 +216,14 @@ private fun SettingsCardSlot(
     }
 
     Column(
-        modifier = cardModifier.padding(
-            start = 18.dp,
-            end = 18.dp,
-            top = innerTopPadding,
-            bottom = innerBottomPadding
-        ),
+        modifier = cardModifier
+            .animateContentSize(animationSpec = MelovishMotion.intSizeSpring())
+            .padding(
+                start = 18.dp,
+                end = 18.dp,
+                top = innerTopPadding,
+                bottom = innerBottomPadding
+            ),
         content = content
     )
 }
@@ -281,37 +299,6 @@ fun SettingsScreen(
         activeSubScreen = null
     }
 
-    when (activeSubScreen) {
-        "hide_folders" -> {
-            ManageHiddenFoldersFullScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
-            return
-        }
-        "hide_audio" -> {
-            ManageHiddenAudioFullScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
-            return
-        }
-        "shuffle_blacklist" -> {
-            ManageShuffleBlacklistFullScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
-            return
-        }
-        "artist_rules" -> {
-            ArtistRulesScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
-            return
-        }
-        "bulk_renamer" -> {
-            BulkRenamerStudioScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
-            return
-        }
-        "audio_studio" -> {
-            AudioStudioScreen(manager = manager, onBack = { activeSubScreen = null })
-            return
-        }
-        "friend_mode" -> {
-            DualListenScreen(manager = manager, onBack = { activeSubScreen = null })
-            return
-        }
-    }
-
     val avatarPath = manager.profileImagePath
     val existingAvatarFile by produceState<File?>(initialValue = null, key1 = avatarPath) {
         value = if (avatarPath.isNullOrBlank()) {
@@ -354,1046 +341,1149 @@ fun SettingsScreen(
     }
     val playerLayouts = remember { MusicPlayerLayout.values().toList() }
     val transitionEffects = remember { PagerTransitionEffect.values().toList() }
-    val actionButtonModifier = remember { Modifier.width(92.dp).height(40.dp) }
+    val actionButtonModifier = remember { Modifier.width(92.dp).height(40.dp).pressScale() }
     val actionButtonPadding = remember { PaddingValues(horizontal = 0.dp, vertical = 0.dp) }
     val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 120.dp),
-            verticalArrangement = Arrangement.Top
-        ) {
-            item(key = "settings_header", contentType = "header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    GlassBackButton(
-                        isDark = isDark,
-                        onClick = {
-                            manager.triggerHapticFeedback(false)
-                            onBackClick()
-                        }
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Text(text = "Settings", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = textColor)
+        AnimatedContent(
+            targetState = activeSubScreen,
+            transitionSpec = {
+                val isForward = targetState != null
+                if (isForward) {
+                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(animationSpec = tween(220, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(150)))
+                } else {
+                    (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { -it / 4 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(animationSpec = tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140)))
                 }
-            }
-
-            // 1. Profile Section
-            item(key = "profile_section", contentType = "profile_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 14.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
-                        .clickable {
-                            manager.triggerHapticFeedback(false)
-                            onOpenProfile()
-                        }
-                        .padding(18.dp)
-                ) {
-                    Text("Profile", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Manage your profile information and preferences.", color = Color(0xFF64748B), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Row(
+            },
+            label = "settingsSubScreenTransition"
+        ) { subScreen ->
+            when (subScreen) {
+                "hide_folders" -> {
+                    ManageHiddenFoldersFullScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+                }
+                "hide_audio" -> {
+                    ManageHiddenAudioFullScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+                }
+                "shuffle_blacklist" -> {
+                    ManageShuffleBlacklistFullScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+                }
+                "artist_rules" -> {
+                    ArtistRulesScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+                }
+                "bulk_renamer" -> {
+                    BulkRenamerStudioScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+                }
+                "audio_studio" -> {
+                    AudioStudioScreen(manager = manager, onBack = { activeSubScreen = null })
+                }
+                "friend_mode" -> {
+                    DualListenScreen(manager = manager, onBack = { activeSubScreen = null })
+                }
+                else -> {
+                    LazyColumn(
+                        state = listState,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        contentPadding = PaddingValues(bottom = 120.dp),
+                        verticalArrangement = Arrangement.Top
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(54.dp)
-                                .shadow(4.dp, CircleShape, spotColor = accent)
-                                .clip(CircleShape)
-                                .background(cardBg)
-                                .border(2.dp, accent, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (existingAvatarFile != null) {
-                                AsyncImage(
-                                    model = existingAvatarFile,
-                                    contentDescription = "Avatar",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                DefaultProfileAvatar(
-                                    modifier = Modifier.fillMaxSize(),
-                                    backgroundColor = Color.Transparent
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(manager.profileName, color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            Text(if (manager.profileEmail.isNotBlank()) manager.profileEmail else "Personal Account", color = Color(0xFF64748B), fontSize = 12.sp)
-                        }
-                        Text("›", fontSize = 22.sp, color = accent, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            // 2. Appearance Section
-            item(key = "appearance_section", contentType = "appearance_card") {
-                SettingsCardSlot(
-                    position = SettingsCardPosition.SINGLE,
-                    cardBg = cardBg,
-                    glassBorderBrush = glassBorderBrush
-                ) {
-                    Text("Appearance", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Customize theme, style variants, and accent colors.", color = Color(0xFF64748B), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Theme", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Hold Light / Dark for variants", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        themeModes.forEach { mode ->
-                            val isSel = manager.themeMode == mode
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(46.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
-                                    .border(
-                                        width = if (isSel) 1.5.dp else 1.2.dp,
-                                        brush = if (isSel) accentBorderBrush else glassBorderBrush,
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .combinedClickable(
-                                        onClick = {
-                                            manager.triggerHapticFeedback(false)
-                                            manager.setTheme(mode)
-                                        },
-                                        onLongClick = {
-                                            manager.triggerHapticFeedback(true)
-                                            when (mode) {
-                                                "Dark" -> onDarkSubStyleClick()
-                                                "Light" -> onLightSubStyleClick()
-                                            }
-                                        }
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(mode, color = if (isSel) accent else textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                    if (mode == "Dark" && isSel) {
-                                        Text(
-                                            when (manager.darkThemeSubStyle) {
-                                                DarkThemeSubStyle.AMOLED_BLACK -> "BLACK"
-                                                DarkThemeSubStyle.BLUISH -> "Slate"
-                                                DarkThemeSubStyle.EMERALD_GREEN -> "Emerald"
-                                                DarkThemeSubStyle.OLIVE_EMBER -> "Olive"
-                                                DarkThemeSubStyle.MIDNIGHT_WINE -> "Wine"
-                                                DarkThemeSubStyle.CUSTOM -> "Custom"
-                                            },
-                                            color = accent.copy(alpha = 0.85f),
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    } else if (mode == "Light" && isSel) {
-                                        Text(
-                                            when (manager.lightThemeSubStyle) {
-                                                LightThemeSubStyle.WHITE -> "White"
-                                                LightThemeSubStyle.CREAM -> "Cream"
-                                                LightThemeSubStyle.MINT_FROST -> "Mint"
-                                                LightThemeSubStyle.BUTTER_CREAM -> "Butter"
-                                                LightThemeSubStyle.LILAC_FROST -> "Lilac"
-                                                LightThemeSubStyle.CUSTOM -> "Custom"
-                                            },
-                                            color = accent.copy(alpha = 0.8f),
-                                            fontSize = 9.sp
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text("Color Palette", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        paletteColors.forEach { col ->
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(col)
-                                    .border(2.dp, if (manager.accentColor == col) Color.White else Color.Transparent, CircleShape)
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        manager.updateAccent(col)
-                                    }
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(rainbowBrush)
-                                .border(2.dp, Color.White, CircleShape)
-                                .clickable {
-                                    manager.triggerHapticFeedback(false)
-                                    onOpenAccentPicker()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(Color.White))
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text("Default Startup Tab", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        startupTabs.forEach { (tabKey, label) ->
-                            val isSel = manager.defaultStartupTab == tabKey
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
-                                    .border(
-                                        width = if (isSel) 1.5.dp else 1.2.dp,
-                                        brush = if (isSel) accentBorderBrush else glassBorderBrush,
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        manager.setStartupTab(tabKey)
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = if (isSel) accent else textColor,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 3. Frosted Glass Styling Section (Below Appearance, Above Player Settings)
-            item(key = "frosted_glass_section", contentType = "frosted_glass_card") {
-                SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "✨",
-                        title = "Frosted Glass Effect",
-                        subtitle = "Enable glassmorphism with depth blur",
-                        checked = manager.isFrostedGlassEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(true)
-                        manager.toggleFrostedGlass(it)
-                    }
-
-                    AnimatedVisibility(
-                        visible = manager.isFrostedGlassEnabled,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+                        item(key = "settings_header", contentType = "header") {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Glass Visibility", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                val label = when {
-                                    manager.frostedGlassOpacity <= 0.25f -> "Clear"
-                                    manager.frostedGlassOpacity <= 0.70f -> "Frosted"
-                                    else -> "Opaque"
-                                }
-                                Text(
-                                    "$label (${(manager.frostedGlassOpacity * 100).toInt()}%)",
-                                    color = accent,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
+                                GlassBackButton(
+                                    isDark = isDark,
+                                    onClick = {
+                                        manager.triggerHapticFeedback(false)
+                                        onBackClick()
+                                    }
                                 )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Text(text = "Settings", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = textColor)
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
+                        }
 
-                            Box(
+                        // 1. Profile Section
+                        item(key = "profile_section", contentType = "profile_card") {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(34.dp)
-                                    .pointerInput(Unit) {
-                                        val touchSlop = viewConfiguration.touchSlop
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            val trackPadding = 8.dp.toPx()
-                                            val usableW = (size.width - (trackPadding * 2)).coerceAtLeast(1f)
-
-                                            fun processPosition(rawX: Float) {
-                                                val rawFraction = ((rawX - trackPadding) / usableW).coerceIn(0f, 1f)
-                                                val snappedStep = (rawFraction * 20f).roundToInt() / 20f
-                                                val diff = abs(rawFraction - snappedStep)
-                                                val finalFrac = if (diff < 0.022f) snappedStep else rawFraction
-
-                                                val oldPercent = (manager.frostedGlassOpacity * 100).toInt()
-                                                val newPercent = (finalFrac * 100).toInt()
-                                                if (newPercent != oldPercent && newPercent % 5 == 0) {
-                                                    manager.triggerHapticFeedback(newPercent % 25 == 0)
-                                                }
-                                                manager.updateFrostedGlassOpacity(finalFrac)
-                                            }
-
-                                            var totalDx = 0f
-                                            var totalDy = 0f
-                                            var isDraggingHorizontal = false
-                                            var cancelledByVerticalScroll = false
-
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-
-                                                if (!change.pressed) {
-                                                    if (!isDraggingHorizontal && !cancelledByVerticalScroll && !change.isConsumed) {
-                                                        processPosition(change.position.x)
-                                                    }
-                                                    break
-                                                }
-
-                                                if (!isDraggingHorizontal) {
-                                                    val delta = change.position - change.previousPosition
-                                                    totalDx += delta.x
-                                                    totalDy += delta.y
-
-                                                    if (change.isConsumed || (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx))) {
-                                                        cancelledByVerticalScroll = true
-                                                        break
-                                                    }
-                                                    if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
-                                                        isDraggingHorizontal = true
-                                                        change.consume()
-                                                        processPosition(change.position.x)
-                                                    }
-                                                } else {
-                                                    change.consume()
-                                                    processPosition(change.position.x)
-                                                }
-                                            }
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
+                                    .padding(top = 14.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                                    .pressScale()
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        onOpenProfile()
+                                    }
+                                    .padding(18.dp)
                             ) {
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val centerY = size.height / 2f
-                                    val trackPadding = 8.dp.toPx()
-                                    val trackWidth = size.width - (trackPadding * 2)
-                                    val trackHeight = 10.dp.toPx()
-                                    val trackRadius = trackHeight / 2f
+                                Text("Profile", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text("Manage your profile information and preferences.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                Spacer(modifier = Modifier.height(14.dp))
 
-                                    val currentFraction = manager.frostedGlassOpacity.coerceIn(0f, 1f)
-                                    val thumbCenterX = trackPadding + (currentFraction * trackWidth)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(cardBg)
+                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .shadow(4.dp, CircleShape, spotColor = accent)
+                                            .clip(CircleShape)
+                                            .background(cardBg)
+                                            .border(2.dp, accent, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (existingAvatarFile != null) {
+                                            AsyncImage(
+                                                model = existingAvatarFile,
+                                                contentDescription = "Avatar",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            DefaultProfileAvatar(
+                                                modifier = Modifier.fillMaxSize(),
+                                                backgroundColor = Color.Transparent
+                                            )
+                                        }
+                                    }
 
-                                    val thumbIndicatorWidth = 3.5.dp.toPx()
-                                    val thumbHeight = 15.dp.toPx()
-                                    val clearanceGap = 4.dp.toPx()
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(manager.profileName, color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                        Text(if (manager.profileEmail.isNotBlank()) manager.profileEmail else "Personal Account", color = Color(0xFF64748B), fontSize = 12.sp)
+                                    }
+                                    Text("›", fontSize = 22.sp, color = accent, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
 
-                                    // 1. ACTIVE SEGMENT
-                                    val activeEndX = (thumbCenterX - (thumbIndicatorWidth / 2f) - clearanceGap).coerceAtLeast(trackPadding)
-                                    val activeFillWidth = activeEndX - trackPadding
-                                    if (activeFillWidth > 0f) {
-                                        drawRoundRect(
-                                            color = accent,
-                                            topLeft = Offset(trackPadding, centerY - (trackHeight / 2f)),
-                                            size = Size(activeFillWidth, trackHeight),
-                                            cornerRadius = CornerRadius(trackRadius, trackRadius)
+                        // 2. Appearance Section (Apple Liquid Glass Sliding Pills + Compact Morph Nav Toggle)
+                        item(key = "appearance_section", contentType = "appearance_card") {
+                            SettingsCardSlot(
+                                position = SettingsCardPosition.SINGLE,
+                                cardBg = cardBg,
+                                glassBorderBrush = glassBorderBrush
+                            ) {
+                                Text("Appearance", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text("Customize theme, style variants, and accent colors.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Theme", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Hold Light / Dark for variants", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                // Apple Liquid Glass Sliding Pill for Theme Mode (Supports Tap + Long-Press for Variants)
+                                val selectedThemeIdx = themeModes.indexOf(manager.themeMode).coerceAtLeast(0)
+                                var themeBarWidthPx by remember { mutableIntStateOf(0) }
+                                val density = LocalDensity.current
+                                val insetDp = 4.dp
+                                val insetPx = with(density) { insetDp.toPx() }
+                                val themeTabWidthPx = ((themeBarWidthPx - (insetPx * 2f)).coerceAtLeast(1f)) / themeModes.size.toFloat()
+                                val animatedThemePillX by animateFloatAsState(
+                                    targetValue = selectedThemeIdx * themeTabWidthPx,
+                                    animationSpec = MelovishMotion.pillSpring(),
+                                    label = "themeGlassPillX"
+                                )
+                                val themePillShape = RoundedCornerShape(12.dp)
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(cardBg)
+                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                        .onSizeChanged { themeBarWidthPx = it.width }
+                                        .padding(insetDp)
+                                ) {
+                                    if (themeBarWidthPx > 0) {
+                                        val pillWidthDp = with(density) { themeTabWidthPx.toDp() }
+                                        Box(
+                                            modifier = Modifier
+                                                .offset { IntOffset(animatedThemePillX.roundToInt(), 0) }
+                                                .width(pillWidthDp)
+                                                .fillMaxHeight()
+                                                .shadow(6.dp, themePillShape, spotColor = accent.copy(alpha = 0.40f))
+                                                .clip(themePillShape)
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(
+                                                            accent.copy(alpha = if (isDark) 0.36f else 0.24f),
+                                                            accent.copy(alpha = if (isDark) 0.20f else 0.12f)
+                                                        )
+                                                    )
+                                                )
+                                                .border(
+                                                    1.1.dp,
+                                                    Brush.verticalGradient(
+                                                        listOf(
+                                                            Color.White.copy(alpha = if (isDark) 0.50f else 0.92f),
+                                                            accent.copy(alpha = 0.50f)
+                                                        )
+                                                    ),
+                                                    themePillShape
+                                                )
                                         )
                                     }
 
-                                    // 2. INACTIVE SEGMENT
-                                    val inactiveStartX = (thumbCenterX + (thumbIndicatorWidth / 2f) + clearanceGap).coerceAtMost(trackPadding + trackWidth)
-                                    val inactiveWidth = (trackPadding + trackWidth) - inactiveStartX
-                                    if (inactiveWidth > 0f) {
-                                        val inactiveColor = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
-                                        drawRoundRect(
-                                            color = inactiveColor,
-                                            topLeft = Offset(inactiveStartX, centerY - (trackHeight / 2f)),
-                                            size = Size(inactiveWidth, trackHeight),
-                                            cornerRadius = CornerRadius(trackRadius, trackRadius)
+                                    Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                                        themeModes.forEach { mode ->
+                                            val isSel = manager.themeMode == mode
+                                            val labelColor by animateColorAsState(
+                                                targetValue = if (isSel) accent else textColor,
+                                                animationSpec = MelovishMotion.effectSpring(),
+                                                label = "themeModeLabel_$mode"
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxHeight()
+                                                    .clip(themePillShape)
+                                                    .pressScale(scaleDown = 0.94f)
+                                                    .combinedClickable(
+                                                        onClick = {
+                                                            manager.triggerHapticFeedback(false)
+                                                            manager.setTheme(mode)
+                                                        },
+                                                        onLongClick = {
+                                                            manager.triggerHapticFeedback(true)
+                                                            when (mode) {
+                                                                "Dark" -> onDarkSubStyleClick()
+                                                                "Light" -> onLightSubStyleClick()
+                                                            }
+                                                        }
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    Text(mode, color = labelColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                    if (mode == "Dark" && isSel) {
+                                                        Text(
+                                                            when (manager.darkThemeSubStyle) {
+                                                                DarkThemeSubStyle.AMOLED_BLACK -> "BLACK"
+                                                                DarkThemeSubStyle.BLUISH -> "Slate"
+                                                                DarkThemeSubStyle.EMERALD_GREEN -> "Emerald"
+                                                                DarkThemeSubStyle.OLIVE_EMBER -> "Olive"
+                                                                DarkThemeSubStyle.MIDNIGHT_WINE -> "Wine"
+                                                                DarkThemeSubStyle.CUSTOM -> "Custom"
+                                                            },
+                                                            color = accent.copy(alpha = 0.85f),
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    } else if (mode == "Light" && isSel) {
+                                                        Text(
+                                                            when (manager.lightThemeSubStyle) {
+                                                                LightThemeSubStyle.WHITE -> "White"
+                                                                LightThemeSubStyle.CREAM -> "Cream"
+                                                                LightThemeSubStyle.MINT_FROST -> "Mint"
+                                                                LightThemeSubStyle.BUTTER_CREAM -> "Butter"
+                                                                LightThemeSubStyle.LILAC_FROST -> "Lilac"
+                                                                LightThemeSubStyle.CUSTOM -> "Custom"
+                                                            },
+                                                            color = accent.copy(alpha = 0.8f),
+                                                            fontSize = 9.sp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Text("Color Palette", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    paletteColors.forEach { col ->
+                                        val isSel = manager.accentColor == col
+                                        val swatchScale by animateFloatAsState(
+                                            targetValue = if (isSel) 1.16f else 1.0f,
+                                            animationSpec = MelovishMotion.snappySpring(),
+                                            label = "paletteSwatchScale_${col.hashCode()}"
                                         )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .graphicsLayer {
+                                                    scaleX = swatchScale
+                                                    scaleY = swatchScale
+                                                }
+                                                .clip(CircleShape)
+                                                .background(col)
+                                                .border(2.dp, if (isSel) Color.White else Color.Transparent, CircleShape)
+                                                .pressScale(scaleDown = 0.90f)
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    manager.updateAccent(col)
+                                                }
+                                        )
+                                    }
 
-                                        // 3. MAGNETIC ACCENT DOTS
-                                        for (i in 0..20) {
-                                            val dotFraction = i / 20f
-                                            val dotX = trackPadding + (dotFraction * trackWidth)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(rainbowBrush)
+                                            .border(2.dp, Color.White, CircleShape)
+                                            .pressScale(scaleDown = 0.90f)
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                onOpenAccentPicker()
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(Color.White))
+                                    }
+                                }
 
-                                            if (dotX >= inactiveStartX + 2.dp.toPx()) {
-                                                val isProminent = (i % 5 == 0)
-                                                val dotRadius = if (isProminent) 2.4.dp.toPx() else 1.4.dp.toPx()
-                                                val dotColor = if (isProminent) accent else accent.copy(alpha = 0.55f)
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Text("Default Startup Tab", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(modifier = Modifier.height(8.dp))
 
-                                                drawCircle(
-                                                    color = dotColor,
-                                                    radius = dotRadius,
-                                                    center = Offset(dotX, centerY)
+                                LiquidGlassSegmentedBar(
+                                    items = startupTabs.map { it.second },
+                                    selectedIndex = startupTabs.indexOfFirst { it.first == manager.defaultStartupTab }.coerceAtLeast(0),
+                                    onItemSelected = { idx -> manager.setStartupTab(startupTabs[idx].first) },
+                                    manager = manager,
+                                    height = 42.dp,
+                                    cornerRadius = 14.dp,
+                                    fontSize = 12.5.sp
+                                )
+
+                                Spacer(modifier = Modifier.height(16.dp))
+                                SettingSwitchRow(
+                                    icon = "🧭",
+                                    title = "Compact Morph Nav on Scroll",
+                                    subtitle = if (manager.isCompactNavMorphEnabled) {
+                                        "ON (Option B): Nav shrinks into a left glass orb beside MiniPlayer."
+                                    } else {
+                                        "OFF (Option A): Nav slides down while MiniPlayer drops down."
+                                    },
+                                    checked = manager.isCompactNavMorphEnabled,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleCompactNavMorph(it)
+                                }
+                            }
+                        }
+
+                        // 3. Frosted Glass Styling Section (Below Appearance, Above Player Settings)
+                        item(key = "frosted_glass_section", contentType = "frosted_glass_card") {
+                            SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "✨",
+                                    title = "Frosted Glass Effect",
+                                    subtitle = "Enable glassmorphism with depth blur",
+                                    checked = manager.isFrostedGlassEnabled,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(true)
+                                    manager.toggleFrostedGlass(it)
+                                }
+
+                                AnimatedVisibility(
+                                    visible = manager.isFrostedGlassEnabled,
+                                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Glass Visibility", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            val label = when {
+                                                manager.frostedGlassOpacity <= 0.25f -> "Clear"
+                                                manager.frostedGlassOpacity <= 0.70f -> "Frosted"
+                                                else -> "Opaque"
+                                            }
+                                            Text(
+                                                "$label (${(manager.frostedGlassOpacity * 100).toInt()}%)",
+                                                color = accent,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(34.dp)
+                                                .pointerInput(Unit) {
+                                                    val touchSlop = viewConfiguration.touchSlop
+                                                    awaitEachGesture {
+                                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                                        val trackPadding = 8.dp.toPx()
+                                                        val usableW = (size.width - (trackPadding * 2)).coerceAtLeast(1f)
+
+                                                        fun processPosition(rawX: Float) {
+                                                            val rawFraction = ((rawX - trackPadding) / usableW).coerceIn(0f, 1f)
+                                                            val snappedStep = (rawFraction * 20f).roundToInt() / 20f
+                                                            val diff = abs(rawFraction - snappedStep)
+                                                            val finalFrac = if (diff < 0.022f) snappedStep else rawFraction
+
+                                                            val oldPercent = (manager.frostedGlassOpacity * 100).toInt()
+                                                            val newPercent = (finalFrac * 100).toInt()
+                                                            if (newPercent != oldPercent && newPercent % 5 == 0) {
+                                                                manager.triggerHapticFeedback(newPercent % 25 == 0)
+                                                            }
+                                                            manager.updateFrostedGlassOpacity(finalFrac)
+                                                        }
+
+                                                        var totalDx = 0f
+                                                        var totalDy = 0f
+                                                        var isDraggingHorizontal = false
+                                                        var cancelledByVerticalScroll = false
+
+                                                        while (true) {
+                                                            val event = awaitPointerEvent()
+                                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                                                            if (!change.pressed) {
+                                                                if (!isDraggingHorizontal && !cancelledByVerticalScroll && !change.isConsumed) {
+                                                                    processPosition(change.position.x)
+                                                                }
+                                                                break
+                                                            }
+
+                                                            if (!isDraggingHorizontal) {
+                                                                val delta = change.position - change.previousPosition
+                                                                totalDx += delta.x
+                                                                totalDy += delta.y
+
+                                                                if (change.isConsumed || (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx))) {
+                                                                    cancelledByVerticalScroll = true
+                                                                    break
+                                                                }
+                                                                if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
+                                                                    isDraggingHorizontal = true
+                                                                    change.consume()
+                                                                    processPosition(change.position.x)
+                                                                }
+                                                            } else {
+                                                                change.consume()
+                                                                processPosition(change.position.x)
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                                val centerY = size.height / 2f
+                                                val trackPadding = 8.dp.toPx()
+                                                val trackWidth = size.width - (trackPadding * 2)
+                                                val trackHeight = 10.dp.toPx()
+                                                val trackRadius = trackHeight / 2f
+
+                                                val currentFraction = manager.frostedGlassOpacity.coerceIn(0f, 1f)
+                                                val thumbCenterX = trackPadding + (currentFraction * trackWidth)
+
+                                                val thumbIndicatorWidth = 3.5.dp.toPx()
+                                                val thumbHeight = 15.dp.toPx()
+                                                val clearanceGap = 4.dp.toPx()
+
+                                                val activeEndX = (thumbCenterX - (thumbIndicatorWidth / 2f) - clearanceGap).coerceAtLeast(trackPadding)
+                                                val activeFillWidth = activeEndX - trackPadding
+                                                if (activeFillWidth > 0f) {
+                                                    drawRoundRect(
+                                                        color = accent,
+                                                        topLeft = Offset(trackPadding, centerY - (trackHeight / 2f)),
+                                                        size = Size(activeFillWidth, trackHeight),
+                                                        cornerRadius = CornerRadius(trackRadius, trackRadius)
+                                                    )
+                                                }
+
+                                                val inactiveStartX = (thumbCenterX + (thumbIndicatorWidth / 2f) + clearanceGap).coerceAtMost(trackPadding + trackWidth)
+                                                val inactiveWidth = (trackPadding + trackWidth) - inactiveStartX
+                                                if (inactiveWidth > 0f) {
+                                                    val inactiveColor = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+                                                    drawRoundRect(
+                                                        color = inactiveColor,
+                                                        topLeft = Offset(inactiveStartX, centerY - (trackHeight / 2f)),
+                                                        size = Size(inactiveWidth, trackHeight),
+                                                        cornerRadius = CornerRadius(trackRadius, trackRadius)
+                                                    )
+
+                                                    for (i in 0..20) {
+                                                        val dotFraction = i / 20f
+                                                        val dotX = trackPadding + (dotFraction * trackWidth)
+
+                                                        if (dotX >= inactiveStartX + 2.dp.toPx()) {
+                                                            val isProminent = (i % 5 == 0)
+                                                            val dotRadius = if (isProminent) 2.4.dp.toPx() else 1.4.dp.toPx()
+                                                            val dotColor = if (isProminent) accent else accent.copy(alpha = 0.55f)
+
+                                                            drawCircle(
+                                                                color = dotColor,
+                                                                radius = dotRadius,
+                                                                center = Offset(dotX, centerY)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                drawRoundRect(
+                                                    color = accent,
+                                                    topLeft = Offset(thumbCenterX - (thumbIndicatorWidth / 2f), centerY - (thumbHeight / 2f)),
+                                                    size = Size(thumbIndicatorWidth, thumbHeight),
+                                                    cornerRadius = CornerRadius(thumbIndicatorWidth / 2f, thumbIndicatorWidth / 2f)
                                                 )
                                             }
                                         }
-                                    }
 
-                                    // 4. COMPACT VERTICAL INDICATOR THUMB LINE
-                                    drawRoundRect(
-                                        color = accent,
-                                        topLeft = Offset(thumbCenterX - (thumbIndicatorWidth / 2f), centerY - (thumbHeight / 2f)),
-                                        size = Size(thumbIndicatorWidth, thumbHeight),
-                                        cornerRadius = CornerRadius(thumbIndicatorWidth / 2f, thumbIndicatorWidth / 2f)
-                                    )
-                                }
-                            }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Clear",
+                                                color = Color(0xFF64748B),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.align(Alignment.CenterStart)
+                                            )
 
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp)
-                            ) {
-                                Text(
-                                    text = "Clear",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.align(Alignment.CenterStart)
-                                )
+                                            Text(
+                                                text = "Frosted",
+                                                color = Color(0xFF64748B),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.align(Alignment.Center)
+                                            )
 
-                                Text(
-                                    text = "Frosted",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.align(Alignment.Center)
-                                )
-
-                                Text(
-                                    text = "Opaque",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.align(Alignment.CenterEnd)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. Player Settings Section (Individually recycled rows for locked 120Hz scrolling)
-            item(key = "player_hdr_always_play", contentType = "section_top_switch") {
-                SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
-                    Text("Player Settings", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Configure playback behavior.", color = Color(0xFF64748B), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(16.dp))
-                    SettingSwitchRow(
-                        icon = "🔄",
-                        title = "Always play",
-                        subtitle = "Always play audio in background",
-                        checked = manager.isAlwaysPlay,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.toggleAlwaysPlay(it)
-                    }
-                }
-            }
-
-            item(key = "player_colorful", contentType = "section_mid_switch") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "🎨",
-                        title = "Colourful Player",
-                        subtitle = "Player background adapts to album art.",
-                        checked = manager.isColorfulPlayer,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.isColorfulPlayer = it
-                        manager.managerScope.launch(Dispatchers.IO) {
-                            manager.prefs.edit().putBoolean("colorful_player", it).apply()
-                        }
-                    }
-                }
-            }
-
-            item(key = "player_anim_bg", contentType = "section_mid_switch") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "🌌",
-                        title = "Animated Background",
-                        subtitle = "Fluid album-art aura motion behind the player.",
-                        checked = manager.isAnimatedBackgroundEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.toggleAnimatedBackground(it)
-                    }
-                }
-            }
-
-            item(key = "player_reactive_glow", contentType = "section_mid_switch") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "💫",
-                        title = "Reactive Album Glow",
-                        subtitle = "Beat-synced ambient halo behind album art.",
-                        checked = manager.isReactiveGlowEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.toggleReactiveGlow(it)
-                    }
-                }
-            }
-
-            item(key = "player_waveform", contentType = "section_mid_switch") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "〰️",
-                        title = "Waveform Seekbar",
-                        subtitle = "Real audio waveform with 3D liquid glass playhead.",
-                        checked = manager.isWaveformSeekbarEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.toggleWaveformSeekbar(it)
-                    }
-                }
-            }
-
-            item(key = "player_resume_first", contentType = "section_mid_switch") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "⏭️",
-                        title = "Resume the First File",
-                        subtitle = "Playback will only resume for the first track.",
-                        checked = manager.isResumeFirstOnly,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.isResumeFirstOnly = it
-                        manager.managerScope.launch(Dispatchers.IO) {
-                            manager.prefs.edit().putBoolean("resume_first", it).apply()
-                        }
-                    }
-                }
-            }
-
-            item(key = "player_headset_resume", contentType = "section_mid_switch") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "🎧",
-                        title = "Headset Auto-Resume",
-                        subtitle = "Auto-resume playback when buds or headphones connect.",
-                        checked = manager.isHeadsetAutoResumeEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.toggleHeadsetAutoResume(it)
-                    }
-                }
-            }
-
-            item(key = "player_persist_speed", contentType = "section_mid_switch") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "⏱️",
-                        title = "Remember Playback Speed",
-                        subtitle = "Keep custom playback speed across tracks.",
-                        checked = manager.isPersistPlaybackSpeed,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.togglePersistPlaybackSpeed(it)
-                    }
-                }
-            }
-
-            item(key = "player_silence_trim", contentType = "section_mid_switch") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "♾️",
-                        title = "Silence Trimming",
-                        subtitle = "Automatically skips silent gaps in audio tracks.",
-                        checked = manager.isSilenceTrimmingEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.toggleSilenceTrimming(it)
-                    }
-                }
-            }
-
-            item(key = "player_fade_start", contentType = "section_mid_switch") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "🔊",
-                        title = "Fade on start",
-                        subtitle = "Gently fades in audio when playback begins.",
-                        checked = manager.isFadeOnStart,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.isFadeOnStart = it
-                        manager.managerScope.launch(Dispatchers.IO) {
-                            manager.prefs.edit().putBoolean("fade_start", it).apply()
-                        }
-                    }
-                }
-            }
-
-            item(key = "player_crossfade", contentType = "section_mid_expandable_slider") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "↔️",
-                        title = "Crossfade",
-                        subtitle = "Adjust the fade duration between tracks.",
-                        checked = manager.isCrossfadeEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.isCrossfadeEnabled = it
-                        manager.managerScope.launch(Dispatchers.IO) {
-                            manager.prefs.edit().putBoolean("crossfade_enabled", it).apply()
-                        }
-                    }
-
-                    if (manager.isCrossfadeEnabled) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Duration", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                Text("${manager.crossfadeDuration.toInt()}s", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            MelovishPillSlider(
-                                value = manager.crossfadeDuration,
-                                valueRange = 1f..12f,
-                                onValueChange = { newValue ->
-                                    val targetInt = newValue.roundToInt().coerceIn(1, 12)
-                                    val targetFloat = targetInt.toFloat()
-                                    if (targetFloat != manager.crossfadeDuration) {
-                                        manager.triggerHapticFeedback(false)
-                                        manager.crossfadeDuration = targetFloat
-                                        manager.managerScope.launch(Dispatchers.IO) {
-                                            manager.prefs.edit().putFloat("crossfade_duration", targetFloat).apply()
+                                            Text(
+                                                text = "Opaque",
+                                                color = Color(0xFF64748B),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.align(Alignment.CenterEnd)
+                                            )
                                         }
                                     }
-                                },
-                                accent = accent,
-                                isDark = isDark,
-                                dotCount = 11
-                            )
-                        }
-                    }
-                }
-            }
-
-            item(key = "player_layouts", contentType = "section_mid_chips") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Text("🖼️", fontSize = 20.sp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text("Music Player Layouts", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Choose your full-screen player design", color = Color(0xFF64748B), fontSize = 12.sp)
+                                }
                             }
                         }
-                        Switch(
-                            checked = manager.isMusicPlayerLayoutsEnabled,
-                            onCheckedChange = { enabled ->
-                                manager.triggerHapticFeedback(false)
-                                manager.toggleMusicPlayerLayouts(enabled)
-                            },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = accent
-                            )
-                        )
-                    }
 
-                    AnimatedVisibility(
-                        visible = manager.isMusicPlayerLayoutsEnabled,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(playerLayouts, key = { it.name }) { layout ->
-                                    val isSel = manager.musicPlayerLayout == layout
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (isSel) accent else cardBg)
-                                            .border(
-                                                width = 1.2.dp,
-                                                brush = if (isSel) accentBorderBrush else glassBorderBrush,
-                                                shape = RoundedCornerShape(12.dp)
-                                            )
-                                            .clickable {
-                                                manager.triggerHapticFeedback(false)
-                                                manager.setMusicPlayerLayout(layout)
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = layout.label,
-                                            color = if (isSel) Color.White else textColor,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
+                        // 4. Player Settings Section
+                        item(key = "player_hdr_always_play", contentType = "section_top_switch") {
+                            SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
+                                Text("Player Settings", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text("Configure playback behavior.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                Spacer(modifier = Modifier.height(16.dp))
+                                SettingSwitchRow(
+                                    icon = "🔄",
+                                    title = "Always play",
+                                    subtitle = "Always play audio in background",
+                                    checked = manager.isAlwaysPlay,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleAlwaysPlay(it)
+                                }
+                            }
+                        }
+
+                        item(key = "player_colorful", contentType = "section_mid_switch") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "🎨",
+                                    title = "Colourful Player",
+                                    subtitle = "Player background adapts to album art.",
+                                    checked = manager.isColorfulPlayer,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.isColorfulPlayer = it
+                                    manager.managerScope.launch(Dispatchers.IO) {
+                                        manager.prefs.edit().putBoolean("colorful_player", it).apply()
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "player_anim_bg", contentType = "section_mid_switch") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "🌌",
+                                    title = "Animated Background",
+                                    subtitle = "Fluid album-art aura motion behind the player.",
+                                    checked = manager.isAnimatedBackgroundEnabled,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleAnimatedBackground(it)
+                                }
+                            }
+                        }
+
+                        item(key = "player_reactive_glow", contentType = "section_mid_switch") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "💫",
+                                    title = "Reactive Album Glow",
+                                    subtitle = "Beat-synced ambient halo behind album art.",
+                                    checked = manager.isReactiveGlowEnabled,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleReactiveGlow(it)
+                                }
+                            }
+                        }
+
+                        item(key = "player_waveform", contentType = "section_mid_switch") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "〰️",
+                                    title = "Waveform Seekbar",
+                                    subtitle = "Real audio waveform with 3D liquid glass playhead.",
+                                    checked = manager.isWaveformSeekbarEnabled,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleWaveformSeekbar(it)
+                                }
+                            }
+                        }
+
+                        item(key = "player_resume_first", contentType = "section_mid_switch") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "⏭️",
+                                    title = "Resume the First File",
+                                    subtitle = "Playback will only resume for the first track.",
+                                    checked = manager.isResumeFirstOnly,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.isResumeFirstOnly = it
+                                    manager.managerScope.launch(Dispatchers.IO) {
+                                        manager.prefs.edit().putBoolean("resume_first", it).apply()
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "player_headset_resume", contentType = "section_mid_switch") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "🎧",
+                                    title = "Headset Auto-Resume",
+                                    subtitle = "Auto-resume playback when buds or headphones connect.",
+                                    checked = manager.isHeadsetAutoResumeEnabled,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleHeadsetAutoResume(it)
+                                }
+                            }
+                        }
+
+                        item(key = "player_persist_speed", contentType = "section_mid_switch") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "⏱️",
+                                    title = "Remember Playback Speed",
+                                    subtitle = "Keep custom playback speed across tracks.",
+                                    checked = manager.isPersistPlaybackSpeed,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.togglePersistPlaybackSpeed(it)
+                                }
+                            }
+                        }
+
+                        item(key = "player_silence_trim", contentType = "section_mid_switch") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "♾️",
+                                    title = "Silence Trimming",
+                                    subtitle = "Automatically skips silent gaps in audio tracks.",
+                                    checked = manager.isSilenceTrimmingEnabled,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleSilenceTrimming(it)
+                                }
+                            }
+                        }
+
+                        item(key = "player_fade_start", contentType = "section_mid_switch") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "🔊",
+                                    title = "Fade on start",
+                                    subtitle = "Gently fades in audio when playback begins.",
+                                    checked = manager.isFadeOnStart,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.isFadeOnStart = it
+                                    manager.managerScope.launch(Dispatchers.IO) {
+                                        manager.prefs.edit().putBoolean("fade_start", it).apply()
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "player_crossfade", contentType = "section_mid_expandable_slider") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "↔️",
+                                    title = "Crossfade",
+                                    subtitle = "Adjust the fade duration between tracks.",
+                                    checked = manager.isCrossfadeEnabled,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.isCrossfadeEnabled = it
+                                    manager.managerScope.launch(Dispatchers.IO) {
+                                        manager.prefs.edit().putBoolean("crossfade_enabled", it).apply()
+                                    }
+                                }
+
+                                AnimatedVisibility(
+                                    visible = manager.isCrossfadeEnabled,
+                                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp, start = 4.dp, end = 4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Duration", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                            Text("${manager.crossfadeDuration.toInt()}s", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        MelovishPillSlider(
+                                            value = manager.crossfadeDuration,
+                                            valueRange = 1f..12f,
+                                            onValueChange = { newValue ->
+                                                val targetInt = newValue.roundToInt().coerceIn(1, 12)
+                                                val targetFloat = targetInt.toFloat()
+                                                if (targetFloat != manager.crossfadeDuration) {
+                                                    manager.triggerHapticFeedback(false)
+                                                    manager.crossfadeDuration = targetFloat
+                                                    manager.managerScope.launch(Dispatchers.IO) {
+                                                        manager.prefs.edit().putFloat("crossfade_duration", targetFloat).apply()
+                                                    }
+                                                }
+                                            },
+                                            accent = accent,
+                                            isDark = isDark,
+                                            dotCount = 11
                                         )
                                     }
                                 }
                             }
                         }
-                    }
-                }
-            }
 
-            item(key = "player_transitions", contentType = "section_bot_chips") {
-                SettingsCardSlot(SettingsCardPosition.BOTTOM, cardBg, glassBorderBrush) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Text("📲", fontSize = 20.sp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text("Swipe Transition Effect", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Select track change animation", color = Color(0xFF64748B), fontSize = 12.sp)
+                        item(key = "player_layouts", contentType = "section_mid_chips") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("🖼️", fontSize = 20.sp)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text("Music Player Layouts", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("Choose your full-screen player design", color = Color(0xFF64748B), fontSize = 12.sp)
+                                        }
+                                    }
+                                    Switch(
+                                        checked = manager.isMusicPlayerLayoutsEnabled,
+                                        onCheckedChange = { enabled ->
+                                            manager.triggerHapticFeedback(false)
+                                            manager.toggleMusicPlayerLayouts(enabled)
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = accent
+                                        )
+                                    )
+                                }
+
+                                AnimatedVisibility(
+                                    visible = manager.isMusicPlayerLayoutsEnabled,
+                                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                                ) {
+                                    Column {
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(playerLayouts, key = { it.name }) { layout ->
+                                                val isSel = manager.musicPlayerLayout == layout
+                                                val chipBg by animateColorAsState(
+                                                    targetValue = if (isSel) accent else cardBg,
+                                                    animationSpec = MelovishMotion.effectSpring(),
+                                                    label = "layoutChipBg_${layout.name}"
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(chipBg)
+                                                        .border(
+                                                            width = 1.2.dp,
+                                                            brush = if (isSel) accentBorderBrush else glassBorderBrush,
+                                                            shape = RoundedCornerShape(12.dp)
+                                                        )
+                                                        .pressScale()
+                                                        .clickable {
+                                                            manager.triggerHapticFeedback(false)
+                                                            manager.setMusicPlayerLayout(layout)
+                                                        }
+                                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = layout.label,
+                                                        color = if (isSel) Color.White else textColor,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
-                        Switch(
-                            checked = manager.isPagerTransitionEnabled,
-                            onCheckedChange = { isEnabled ->
-                                manager.triggerHapticFeedback(false)
-                                manager.togglePagerTransitionEnabled(isEnabled)
-                            },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = accent
-                            )
-                        )
-                    }
 
-                    AnimatedVisibility(
-                        visible = manager.isPagerTransitionEnabled,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(transitionEffects, key = { it.name }) { effect ->
-                                    val isSel = manager.pagerTransitionEffect == effect
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (isSel) accent else cardBg)
-                                            .border(
-                                                width = 1.2.dp,
-                                                brush = if (isSel) accentBorderBrush else glassBorderBrush,
-                                                shape = RoundedCornerShape(12.dp)
-                                            )
-                                            .clickable {
-                                                manager.triggerHapticFeedback(false)
-                                                manager.selectCustomPagerTransition(effect)
+                        item(key = "player_transitions", contentType = "section_bot_chips") {
+                            SettingsCardSlot(SettingsCardPosition.BOTTOM, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("📲", fontSize = 20.sp)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text("Swipe Transition Effect", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("Select track change animation", color = Color(0xFF64748B), fontSize = 12.sp)
+                                        }
+                                    }
+                                    Switch(
+                                        checked = manager.isPagerTransitionEnabled,
+                                        onCheckedChange = { isEnabled ->
+                                            manager.triggerHapticFeedback(false)
+                                            manager.togglePagerTransitionEnabled(isEnabled)
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = accent
+                                        )
+                                    )
+                                }
+
+                                AnimatedVisibility(
+                                    visible = manager.isPagerTransitionEnabled,
+                                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                                ) {
+                                    Column {
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(transitionEffects, key = { it.name }) { effect ->
+                                                val isSel = manager.pagerTransitionEffect == effect
+                                                val chipBg by animateColorAsState(
+                                                    targetValue = if (isSel) accent else cardBg,
+                                                    animationSpec = MelovishMotion.effectSpring(),
+                                                    label = "pagerEffectChipBg_${effect.name}"
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(chipBg)
+                                                        .border(
+                                                            width = 1.2.dp,
+                                                            brush = if (isSel) accentBorderBrush else glassBorderBrush,
+                                                            shape = RoundedCornerShape(12.dp)
+                                                        )
+                                                        .pressScale()
+                                                        .clickable {
+                                                            manager.triggerHapticFeedback(false)
+                                                            manager.selectCustomPagerTransition(effect)
+                                                        }
+                                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = effect.label,
+                                                        color = if (isSel) Color.White else textColor,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
                                             }
-                                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = effect.label,
-                                            color = if (isSel) Color.White else textColor,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 5. Audio Section
+                        item(key = "audio_hdr_lossless", contentType = "section_top_switch") {
+                            SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
+                                Text("Audio", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text("Adjust audio playback settings.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                Spacer(modifier = Modifier.height(16.dp))
+                                SettingSwitchRow(
+                                    icon = "📶",
+                                    title = "Lossless Audio",
+                                    subtitle = "Use Dolby Atmos and Hi-Res Audio.",
+                                    checked = manager.isLosslessEnabled,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleLosslessAudio(it)
+                                }
+                            }
+                        }
+
+                        item(key = "audio_vol_norm", contentType = "section_mid_switch") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "🔉",
+                                    title = "Volume Normalization",
+                                    subtitle = "Balance track loudness using ReplayGain tags.",
+                                    checked = manager.isVolumeNormalized,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleVolumeNormalization(it)
+                                }
+                            }
+                        }
+
+                        item(key = "audio_mono", contentType = "section_mid_expandable_slider") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                SettingSwitchRow(
+                                    icon = "🎚",
+                                    title = "Mono Audio",
+                                    subtitle = "Combine left and right channels.",
+                                    checked = manager.isMonoAudio,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.toggleMonoAudio(it)
+                                }
+
+                                AnimatedVisibility(
+                                    visible = manager.isMonoAudio,
+                                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp, start = 4.dp, end = 4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Channel Output", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                            val balLabel = when {
+                                                manager.monoChannelBalance <= -0.95f -> "Left Only"
+                                                manager.monoChannelBalance >= 0.95f -> "Right Only"
+                                                abs(manager.monoChannelBalance) <= 0.05f -> "Both (Center)"
+                                                manager.monoChannelBalance < 0f -> "Left (${((-manager.monoChannelBalance) * 100).roundToInt()}%)"
+                                                else -> "Right (${((manager.monoChannelBalance) * 100).roundToInt()}%)"
+                                            }
+                                            Text(balLabel, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        MelovishPillSlider(
+                                            value = manager.monoChannelBalance,
+                                            valueRange = -1f..1f,
+                                            onValueChange = { raw ->
+                                                val snapped = when {
+                                                    abs(raw) < 0.08f -> 0f
+                                                    raw < -0.92f -> -1f
+                                                    raw > 0.92f -> 1f
+                                                    else -> (raw * 20f).roundToInt() / 20f
+                                                }
+                                                if (snapped != manager.monoChannelBalance) {
+                                                    if (snapped == 0f || snapped == -1f || snapped == 1f) {
+                                                        manager.triggerHapticFeedback(snapped == 0f)
+                                                    }
+                                                    manager.setMonoChannelBalance(snapped)
+                                                }
+                                            },
+                                            accent = accent,
+                                            isDark = isDark,
+                                            dotCount = 10
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 6.dp)
+                                        ) {
+                                            Text("Left (L)", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterStart))
+                                            Text("Both", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center))
+                                            Text("Right (R)", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterEnd))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "audio_vol_boost", contentType = "section_mid_expandable_slider") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("📢", fontSize = 20.sp)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text("Volume Boost", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                text = if (manager.isVolumeBoostEnabled) {
+                                                    "Increase the maximum volume (${manager.volumeBoostLevel.toInt()}%)."
+                                                } else {
+                                                    "Increase the maximum volume beyond 100%."
+                                                },
+                                                color = Color(0xFF64748B),
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = manager.isVolumeBoostEnabled,
+                                        onCheckedChange = { isEnabled ->
+                                            manager.triggerHapticFeedback(false)
+                                            manager.toggleVolumeBoostEnabled(isEnabled)
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = accent
+                                        )
+                                    )
+                                }
+
+                                AnimatedVisibility(
+                                    visible = manager.isVolumeBoostEnabled,
+                                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                                ) {
+                                    Column {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        MelovishPillSlider(
+                                            value = manager.volumeBoostLevel,
+                                            valueRange = 100f..200f,
+                                            onValueChange = { liveLevel ->
+                                                val rounded = liveLevel.roundToInt().coerceIn(100, 200)
+                                                if (rounded != manager.volumeBoostLevel.toInt()) {
+                                                    if (rounded % 10 == 0) manager.triggerHapticFeedback(false)
+                                                    manager.updateVolumeBoostSlider(rounded.toFloat())
+                                                }
+                                            },
+                                            accent = accent,
+                                            isDark = isDark,
+                                            dotCount = 10
                                         )
                                     }
                                 }
                             }
                         }
-                    }
-                }
-            }
 
-            // 5. Audio Section (Individually recycled rows — eliminates Friend Mode center-screen jitter)
-            item(key = "audio_hdr_lossless", contentType = "section_top_switch") {
-                SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
-                    Text("Audio", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Adjust audio playback settings.", color = Color(0xFF64748B), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(16.dp))
-                    SettingSwitchRow(
-                        icon = "📶",
-                        title = "Lossless Audio",
-                        subtitle = "Use Dolby Atmos and Hi-Res Audio.",
-                        checked = manager.isLosslessEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.toggleLosslessAudio(it)
-                    }
-                }
-            }
-
-            item(key = "audio_vol_norm", contentType = "section_mid_switch") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "🔉",
-                        title = "Volume Normalization",
-                        subtitle = "Balance track loudness using ReplayGain tags.",
-                        checked = manager.isVolumeNormalized,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.toggleVolumeNormalization(it)
-                    }
-                }
-            }
-
-            item(key = "audio_mono", contentType = "section_mid_expandable_slider") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    SettingSwitchRow(
-                        icon = "🎚",
-                        title = "Mono Audio",
-                        subtitle = "Combine left and right channels.",
-                        checked = manager.isMonoAudio,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.triggerHapticFeedback(false)
-                        manager.toggleMonoAudio(it)
-                    }
-
-                    AnimatedVisibility(
-                        visible = manager.isMonoAudio,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp, start = 4.dp, end = 4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Channel Output", color = Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                val balLabel = when {
-                                    manager.monoChannelBalance <= -0.95f -> "Left Only"
-                                    manager.monoChannelBalance >= 0.95f -> "Right Only"
-                                    abs(manager.monoChannelBalance) <= 0.05f -> "Both (Center)"
-                                    manager.monoChannelBalance < 0f -> "Left (${((-manager.monoChannelBalance) * 100).roundToInt()}%)"
-                                    else -> "Right (${((manager.monoChannelBalance) * 100).roundToInt()}%)"
-                                }
-                                Text(balLabel, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            MelovishPillSlider(
-                                value = manager.monoChannelBalance,
-                                valueRange = -1f..1f,
-                                onValueChange = { raw ->
-                                    val snapped = when {
-                                        abs(raw) < 0.08f -> 0f
-                                        raw < -0.92f -> -1f
-                                        raw > 0.92f -> 1f
-                                        else -> (raw * 20f).roundToInt() / 20f
-                                    }
-                                    if (snapped != manager.monoChannelBalance) {
-                                        if (snapped == 0f || snapped == -1f || snapped == 1f) {
-                                            manager.triggerHapticFeedback(snapped == 0f)
+                        item(key = "audio_friend_mode", contentType = "section_mid_action") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("🎧", fontSize = 20.sp)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text("Friend Mode", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("Play different songs in L & R earbuds.", color = Color(0xFF64748B), fontSize = 12.sp)
                                         }
-                                        manager.setMonoChannelBalance(snapped)
                                     }
-                                },
-                                accent = accent,
-                                isDark = isDark,
-                                dotCount = 10
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 6.dp)
-                            ) {
-                                Text("Left (L)", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterStart))
-                                Text("Both", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center))
-                                Text("Right (R)", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterEnd))
-                            }
-                        }
-                    }
-                }
-            }
-
-            item(key = "audio_vol_boost", contentType = "section_mid_expandable_slider") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Text("📢", fontSize = 20.sp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text("Volume Boost", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = if (manager.isVolumeBoostEnabled) {
-                                        "Increase the maximum volume (${manager.volumeBoostLevel.toInt()}%)."
-                                    } else {
-                                        "Increase the maximum volume beyond 100%."
-                                    },
-                                    color = Color(0xFF64748B),
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                        Switch(
-                            checked = manager.isVolumeBoostEnabled,
-                            onCheckedChange = { isEnabled ->
-                                manager.triggerHapticFeedback(false)
-                                manager.toggleVolumeBoostEnabled(isEnabled)
-                            },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = accent
-                            )
-                        )
-                    }
-
-                    AnimatedVisibility(
-                        visible = manager.isVolumeBoostEnabled,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            MelovishPillSlider(
-                                value = manager.volumeBoostLevel,
-                                valueRange = 100f..200f,
-                                onValueChange = { liveLevel ->
-                                    val rounded = liveLevel.roundToInt().coerceIn(100, 200)
-                                    if (rounded != manager.volumeBoostLevel.toInt()) {
-                                        if (rounded % 10 == 0) manager.triggerHapticFeedback(false)
-                                        manager.updateVolumeBoostSlider(rounded.toFloat())
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "friend_mode"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
-                                },
-                                accent = accent,
-                                isDark = isDark,
-                                dotCount = 10
-                            )
-                        }
-                    }
-                }
-            }
-
-            item(key = "audio_friend_mode", contentType = "section_mid_action") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f).padding(end = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("🎧", fontSize = 20.sp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text("Friend Mode", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Play different songs in L & R earbuds.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                }
                             }
                         }
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(false)
-                                activeSubScreen = "friend_mode"
-                            },
-                            modifier = actionButtonModifier,
-                            contentPadding = actionButtonPadding,
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
 
-            item(key = "audio_output_routing", contentType = "section_mid_output") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    Text("Audio Output", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        audioOutputOptions.forEach { (outputKey, label, _) ->
-                            val isHighlighted = manager.effectiveAudioOutput == outputKey
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(46.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isHighlighted) accent.copy(alpha = 0.16f) else cardBg)
-                                    .border(
-                                        width = if (isHighlighted) 1.5.dp else 1.2.dp,
-                                        brush = if (isHighlighted) accentBorderBrush else glassBorderBrush,
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable {
+                        item(key = "audio_output_routing", contentType = "section_mid_output") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                Text("Audio Output", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                LiquidGlassSegmentedBar(
+                                    items = audioOutputOptions.map { it.second },
+                                    selectedIndex = audioOutputOptions.indexOfFirst { it.first == manager.effectiveAudioOutput }.coerceAtLeast(0),
+                                    onItemSelected = { idx ->
+                                        val outputKey = audioOutputOptions[idx].first
                                         manager.triggerHapticFeedback(true)
                                         if (manager.userSelectedAudioOutput == outputKey) {
                                             manager.setAudioOutputRouting("Auto")
@@ -1401,341 +1491,340 @@ fun SettingsScreen(
                                             manager.setAudioOutputRouting(outputKey)
                                         }
                                     },
-                                contentAlignment = Alignment.Center
-                            ) {
+                                    manager = manager,
+                                    height = 46.dp,
+                                    cornerRadius = 15.dp,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                        }
+
+                        item(key = "audio_equalizer_row", contentType = "section_bot_eq") {
+                            SettingsCardSlot(SettingsCardPosition.BOTTOM, cardBg, glassBorderBrush) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Equalizer", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                        val eqSub = when {
+                                            !manager.isEqEnabled -> "Off"
+                                            AudioEffectsManager.isProEqModeActive -> "Pro Studio DSP"
+                                            else -> manager.selectedEqPreset
+                                        }
+                                        Text(eqSub, color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Button(
+                                            onClick = {
+                                                manager.triggerHapticFeedback(false)
+                                                onOpenEqualizer()
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                            border = BorderStroke(1.2.dp, glassBorderBrush),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.pressScale()
+                                        ) {
+                                            Text("Adjust", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+
+                                        Switch(
+                                            checked = manager.isEqEnabled,
+                                            onCheckedChange = {
+                                                manager.triggerHapticFeedback(false)
+                                                manager.toggleEqualizer(it)
+                                            },
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = Color.White,
+                                                checkedTrackColor = accent
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 6. Custom Audio Effects Section
+                        item(key = "custom_audio_effects_section", contentType = "custom_dsp_card") {
+                            Box(modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                                AudioEffectsSettingsSection(
+                                    manager = manager,
+                                    isDark = isDark
+                                )
+                            }
+                        }
+
+                        // 7. Content Manager Section
+                        item(key = "content_hdr_hide_folders", contentType = "section_top_action") {
+                            SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
+                                Text("Content Manager", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text("Manage what music appears in your library and how it is organized.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                        Text("Hide Folders", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Exclude specific folders from library.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "hide_folders"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                        border = BorderStroke(1.2.dp, glassBorderBrush),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "content_hide_audio", contentType = "section_mid_action") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                        Text("Hide Audio", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Hide specific audio files from library.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "hide_audio"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                        border = BorderStroke(1.2.dp, glassBorderBrush),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "content_shuffle_blacklist", contentType = "section_mid_action") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                val blFoldersCount = manager.shuffleBlacklistedFolders.size
+                                val blSongsCount = manager.shuffleBlacklistedSongIds.size
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                        Text("Shuffle Blacklist", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = if (blFoldersCount == 0 && blSongsCount == 0) {
+                                                "Skip specific folders or songs during Shuffle."
+                                            } else {
+                                                "$blFoldersCount folder(s), $blSongsCount song(s) skipped in Shuffle."
+                                            },
+                                            color = Color(0xFF64748B),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "shuffle_blacklist"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                        border = BorderStroke(1.2.dp, glassBorderBrush),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "content_artist_rules", contentType = "section_mid_action") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                        Text("Artist Grouping Rules", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = "Min ${ArtistDataManager.minSongsForArtist} track(s) • ${ArtistDataManager.splitDelimiters.size} delimiters",
+                                            color = Color(0xFF64748B),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "artist_rules"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                        border = BorderStroke(1.2.dp, glassBorderBrush),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "content_bulk_renamer", contentType = "section_mid_action") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                        Text("Bulk Song Renamer", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Auto clean, format titles and batch rename", color = Color(0xFF64748B), fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "bulk_renamer"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "content_audio_studio", contentType = "section_bot_action") {
+                            SettingsCardSlot(SettingsCardPosition.BOTTOM, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                        Text("Audio Studio", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Trim, merge, mix & apply offline studio FX", color = Color(0xFF64748B), fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "audio_studio"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        // 8. Haptics & Feedback Section
+                        item(key = "haptics_section", contentType = "haptics_card") {
+                            SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
+                                Text("Haptics & Feedback", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text("Configure tactile vibration responses for sliders and controls.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                Spacer(modifier = Modifier.height(16.dp))
+
+                                SettingSwitchRow(
+                                    icon = "📳",
+                                    title = "Haptic Feedback",
+                                    subtitle = "Vibrate when adjusting sliders, switches, and scrubbers",
+                                    checked = manager.isHapticsEnabled,
+                                    textColor = textColor,
+                                    accentColor = accent
+                                ) {
+                                    manager.toggleHaptics(it)
+                                }
+                            }
+                        }
+
+                        // 9. Backup & Restore Section
+                        item(key = "backup_restore_section", contentType = "backup_card") {
+                            SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
+                                Text("Backup & Restore", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = label,
-                                    color = if (isHighlighted) accent else textColor,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.Medium
+                                    text = "Saves playlists, play counts, stats & streak, artist rules, DSP & EQ curves, themes, folder colours & all preferences into one JSON file.",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 12.sp
                                 )
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(true)
+                                            exportBackupLauncher.launch(MelovishBackupManager.defaultBackupFileName())
+                                        },
+                                        enabled = !isBackupBusy,
+                                        modifier = Modifier.weight(1f).height(46.dp).pressScale(enabled = !isBackupBusy),
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isBackupBusy) "Working..." else "Export JSON",
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(true)
+                                            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        },
+                                        enabled = !isBackupBusy,
+                                        modifier = Modifier.weight(1f).height(46.dp).pressScale(enabled = !isBackupBusy),
+                                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                        border = BorderStroke(1.2.dp, glassBorderBrush),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text("Restore JSON", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                if (!backupStatusMessage.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = backupStatusMessage!!,
+                                        color = if (backupStatusMessage!!.startsWith("✓")) accent else Color(0xFFEF4444),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
-                    }
-                }
-            }
-
-            item(key = "audio_equalizer_row", contentType = "section_bot_eq") {
-                SettingsCardSlot(SettingsCardPosition.BOTTOM, cardBg, glassBorderBrush) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Equalizer", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            val eqSub = when {
-                                !manager.isEqEnabled -> "Off"
-                                AudioEffectsManager.isProEqModeActive -> "Pro Studio DSP"
-                                else -> manager.selectedEqPreset
-                            }
-                            Text(eqSub, color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = {
-                                    manager.triggerHapticFeedback(false)
-                                    onOpenEqualizer()
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                                border = BorderStroke(1.2.dp, glassBorderBrush),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Adjust", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-
-                            Switch(
-                                checked = manager.isEqEnabled,
-                                onCheckedChange = {
-                                    manager.triggerHapticFeedback(false)
-                                    manager.toggleEqualizer(it)
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = accent
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 6. Custom Audio Effects Section
-            item(key = "custom_audio_effects_section", contentType = "custom_dsp_card") {
-                Box(modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
-                    AudioEffectsSettingsSection(
-                        manager = manager,
-                        isDark = isDark
-                    )
-                }
-            }
-
-            // 7. Content Manager Section (Individually recycled rows)
-            item(key = "content_hdr_hide_folders", contentType = "section_top_action") {
-                SettingsCardSlot(SettingsCardPosition.TOP, cardBg, glassBorderBrush) {
-                    Text("Content Manager", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Manage what music appears in your library and how it is organized.", color = Color(0xFF64748B), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text("Hide Folders", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Exclude specific folders from library.", color = Color(0xFF64748B), fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(false)
-                                activeSubScreen = "hide_folders"
-                            },
-                            modifier = actionButtonModifier,
-                            contentPadding = actionButtonPadding,
-                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                            border = BorderStroke(1.2.dp, glassBorderBrush),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            item(key = "content_hide_audio", contentType = "section_mid_action") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text("Hide Audio", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Hide specific audio files from library.", color = Color(0xFF64748B), fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(false)
-                                activeSubScreen = "hide_audio"
-                            },
-                            modifier = actionButtonModifier,
-                            contentPadding = actionButtonPadding,
-                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                            border = BorderStroke(1.2.dp, glassBorderBrush),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            item(key = "content_shuffle_blacklist", contentType = "section_mid_action") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    val blFoldersCount = manager.shuffleBlacklistedFolders.size
-                    val blSongsCount = manager.shuffleBlacklistedSongIds.size
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text("Shuffle Blacklist", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = if (blFoldersCount == 0 && blSongsCount == 0) {
-                                    "Skip specific folders or songs during Shuffle."
-                                } else {
-                                    "$blFoldersCount folder(s), $blSongsCount song(s) skipped in Shuffle."
-                                },
-                                color = Color(0xFF64748B),
-                                fontSize = 12.sp
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(false)
-                                activeSubScreen = "shuffle_blacklist"
-                            },
-                            modifier = actionButtonModifier,
-                            contentPadding = actionButtonPadding,
-                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                            border = BorderStroke(1.2.dp, glassBorderBrush),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            item(key = "content_artist_rules", contentType = "section_mid_action") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text("Artist Grouping Rules", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = "Min ${ArtistDataManager.minSongsForArtist} track(s) • ${ArtistDataManager.splitDelimiters.size} delimiters",
-                                color = Color(0xFF64748B),
-                                fontSize = 12.sp
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(false)
-                                activeSubScreen = "artist_rules"
-                            },
-                            modifier = actionButtonModifier,
-                            contentPadding = actionButtonPadding,
-                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                            border = BorderStroke(1.2.dp, glassBorderBrush),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            item(key = "content_bulk_renamer", contentType = "section_mid_action") {
-                SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text("Bulk Song Renamer", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Auto clean, format titles and batch rename", color = Color(0xFF64748B), fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(false)
-                                activeSubScreen = "bulk_renamer"
-                            },
-                            modifier = actionButtonModifier,
-                            contentPadding = actionButtonPadding,
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            item(key = "content_audio_studio", contentType = "section_bot_action") {
-                SettingsCardSlot(SettingsCardPosition.BOTTOM, cardBg, glassBorderBrush) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text("Audio Studio", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Trim, merge, mix & apply offline studio FX", color = Color(0xFF64748B), fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(false)
-                                activeSubScreen = "audio_studio"
-                            },
-                            modifier = actionButtonModifier,
-                            contentPadding = actionButtonPadding,
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            // 8. Haptics & Feedback Section (Below Content Manager)
-            item(key = "haptics_section", contentType = "haptics_card") {
-                SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
-                    Text("Haptics & Feedback", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Configure tactile vibration responses for sliders and controls.", color = Color(0xFF64748B), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    SettingSwitchRow(
-                        icon = "📳",
-                        title = "Haptic Feedback",
-                        subtitle = "Vibrate when adjusting sliders, switches, and scrubbers",
-                        checked = manager.isHapticsEnabled,
-                        textColor = textColor,
-                        accentColor = accent
-                    ) {
-                        manager.toggleHaptics(it)
-                    }
-                }
-            }
-
-            // 9. Backup & Restore Section (Unified with Profile — Full MelovishBackupManager Engine)
-            item(key = "backup_restore_section", contentType = "backup_card") {
-                SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
-                    Text("Backup & Restore", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = "Saves playlists, play counts, stats & streak, artist rules, DSP & EQ curves, themes, folder colours & all preferences into one JSON file.",
-                        color = Color(0xFF64748B),
-                        fontSize = 12.sp
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(true)
-                                exportBackupLauncher.launch(MelovishBackupManager.defaultBackupFileName())
-                            },
-                            enabled = !isBackupBusy,
-                            modifier = Modifier.weight(1f).height(46.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text(
-                                text = if (isBackupBusy) "Working..." else "Export JSON",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(true)
-                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                            },
-                            enabled = !isBackupBusy,
-                            modifier = Modifier.weight(1f).height(46.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                            border = BorderStroke(1.2.dp, glassBorderBrush),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("Restore JSON", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    if (!backupStatusMessage.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = backupStatusMessage!!,
-                            color = if (backupStatusMessage!!.startsWith("✓")) accent else Color(0xFFEF4444),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
                 }
             }
         }
     }
 }
-// --- END OF PART 1 (Append Part 2 directly below this line) ---
+
+@UnstableApi
 @Composable
 fun DarkThemeVariantDialog(
     manager: MusicManager,
@@ -1763,41 +1852,51 @@ fun DarkThemeVariantDialog(
         )
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
-        contentAlignment = Alignment.BottomCenter
-    ) {
+    AnimatedSheetContainer(manager = manager, onDismiss = onDismiss) { dismissSheet ->
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(bottom = 6.dp)
+                        .width(42.dp)
+                        .height(4.5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xFF64748B).copy(alpha = 0.45f))
+                )
                 Text("Select Dark Mode Variant", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor)
                 Text("Choose your preferred dark background aesthetic.", color = Color(0xFF64748B), fontSize = 12.sp)
                 Spacer(modifier = Modifier.height(6.dp))
 
                 darkOptions.forEach { (style, textPair, swatchColor) ->
                     val isSel = currentStyle == style
+                    val rowBg by animateColorAsState(
+                        targetValue = if (isSel) accent.copy(alpha = 0.15f) else cardBg,
+                        animationSpec = MelovishMotion.effectSpring(),
+                        label = "darkOptBg_${style.name}"
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
+                            .background(rowBg)
                             .border(
                                 width = 1.2.dp,
                                 brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                 shape = RoundedCornerShape(14.dp)
                             )
+                            .pressScale()
                             .clickable { onSelect(style) }
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1821,16 +1920,22 @@ fun DarkThemeVariantDialog(
                     }
                 }
 
+                val customBg by animateColorAsState(
+                    targetValue = if (currentStyle == DarkThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg,
+                    animationSpec = MelovishMotion.effectSpring(),
+                    label = "darkCustomOptBg"
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(if (currentStyle == DarkThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg)
+                        .background(customBg)
                         .border(
                             width = 1.2.dp,
                             brush = if (currentStyle == DarkThemeSubStyle.CUSTOM) accentBorderBrush else glassBorderBrush,
                             shape = RoundedCornerShape(14.dp)
                         )
+                        .pressScale()
                         .clickable { onOpenColorWheel() }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1854,8 +1959,8 @@ fun DarkThemeVariantDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    onClick = dismissSheet,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
@@ -1867,6 +1972,7 @@ fun DarkThemeVariantDialog(
     }
 }
 
+@UnstableApi
 @Composable
 fun LightThemeVariantDialog(
     manager: MusicManager,
@@ -1894,41 +2000,51 @@ fun LightThemeVariantDialog(
         )
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
-        contentAlignment = Alignment.BottomCenter
-    ) {
+    AnimatedSheetContainer(manager = manager, onDismiss = onDismiss) { dismissSheet ->
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .clickable(enabled = false) {}
                 .padding(22.dp)
         ) {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(bottom = 6.dp)
+                        .width(42.dp)
+                        .height(4.5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xFF64748B).copy(alpha = 0.45f))
+                )
                 Text("Select Light Mode Variant", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor)
                 Text("Choose your preferred light background shade or tint.", color = Color(0xFF64748B), fontSize = 12.sp)
                 Spacer(modifier = Modifier.height(6.dp))
 
                 lightOptions.forEach { (style, textPair, swatchColor) ->
                     val isSel = currentStyle == style
+                    val rowBg by animateColorAsState(
+                        targetValue = if (isSel) accent.copy(alpha = 0.15f) else cardBg,
+                        animationSpec = MelovishMotion.effectSpring(),
+                        label = "lightOptBg_${style.name}"
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
+                            .background(rowBg)
                             .border(
                                 width = 1.2.dp,
                                 brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                 shape = RoundedCornerShape(14.dp)
                             )
+                            .pressScale()
                             .clickable { onSelect(style) }
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1952,16 +2068,22 @@ fun LightThemeVariantDialog(
                     }
                 }
 
+                val customBg by animateColorAsState(
+                    targetValue = if (currentStyle == LightThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg,
+                    animationSpec = MelovishMotion.effectSpring(),
+                    label = "lightCustomOptBg"
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(if (currentStyle == LightThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg)
+                        .background(customBg)
                         .border(
                             width = 1.2.dp,
                             brush = if (currentStyle == LightThemeSubStyle.CUSTOM) accentBorderBrush else glassBorderBrush,
                             shape = RoundedCornerShape(14.dp)
                         )
+                        .pressScale()
                         .clickable { onOpenColorWheel() }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1985,8 +2107,8 @@ fun LightThemeVariantDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    onClick = dismissSheet,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
                     shape = RoundedCornerShape(12.dp)
@@ -2032,6 +2154,11 @@ fun SettingSwitchRow(
     }
 }
 
+// =========================================================================
+// 📌 MANAGE HIDDEN FOLDERS FULL SCREEN (With Smooth Hide-Audio Glide Animation)
+// =========================================================================
+
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun ManageHiddenFoldersFullScreen(
@@ -2094,12 +2221,19 @@ fun ManageHiddenFoldersFullScreen(
 
                 items(items = hiddenList, key = { "hidden_$it" }, contentType = { "hidden_folder_row" }) { folder ->
                     val fColor = manager.getFolderColor(folder)
+                    val rowBg by animateColorAsState(
+                        targetValue = if (isDark) Color(0x1AE53935) else Color.White,
+                        animationSpec = MelovishMotion.effectSpring(),
+                        label = "hiddenFolderBg_$folder"
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
                             .clip(RoundedCornerShape(18.dp))
-                            .background(if (isDark) Color(0x1AE53935) else Color.White)
+                            .background(rowBg)
                             .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(18.dp))
+                            .pressScale()
                             .clickable {
                                 manager.triggerHapticFeedback(false)
                                 manager.toggleHideFolder(folder)
@@ -2136,9 +2270,11 @@ fun ManageHiddenFoldersFullScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
                         .clip(RoundedCornerShape(18.dp))
                         .background(cardBg)
                         .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                        .pressScale()
                         .clickable {
                             manager.triggerHapticFeedback(false)
                             manager.toggleHideFolder(folder)
@@ -2162,6 +2298,10 @@ fun ManageHiddenFoldersFullScreen(
     }
 }
 
+// =========================================================================
+// 📌 MANAGE INDIVIDUAL AUDIO FULL SCREEN
+// =========================================================================
+
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -2183,7 +2323,6 @@ fun ManageHiddenAudioFullScreen(
         }
     }
 
-    // Minimum Track Duration filter controls (zero main-thread SharedPreferences reads)
     val durationPresets = remember { listOf(5, 15, 30, 60) }
     val isMinDurationEnabled = manager.minDurationFilterSeconds > 0
     var isCustomDurationSelected by remember {
@@ -2276,7 +2415,6 @@ fun ManageHiddenAudioFullScreen(
             contentPadding = PaddingValues(top = 8.dp, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Top Card: Minimum Track Duration Filter
             item(key = "hide_audio_min_duration_card", contentType = "min_duration_card") {
                 Column(
                     modifier = Modifier
@@ -2284,6 +2422,7 @@ fun ManageHiddenAudioFullScreen(
                         .clip(RoundedCornerShape(18.dp))
                         .background(cardBg)
                         .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                        .animateContentSize(animationSpec = MelovishMotion.intSizeSpring())
                         .padding(14.dp)
                 ) {
                     Row(
@@ -2328,8 +2467,8 @@ fun ManageHiddenAudioFullScreen(
 
                     AnimatedVisibility(
                         visible = isMinDurationEnabled,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
+                        enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                        exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Spacer(modifier = Modifier.height(10.dp))
@@ -2347,6 +2486,7 @@ fun ManageHiddenAudioFullScreen(
                                                 brush = if (isSel) accentBorderBrush else glassBorderBrush,
                                                 shape = RoundedCornerShape(10.dp)
                                             )
+                                            .pressScale()
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
                                                 isCustomDurationSelected = false
@@ -2377,6 +2517,7 @@ fun ManageHiddenAudioFullScreen(
                                             brush = if (isCustomDurationSelected) accentBorderBrush else glassBorderBrush,
                                             shape = RoundedCornerShape(10.dp)
                                         )
+                                        .pressScale()
                                         .clickable {
                                             manager.triggerHapticFeedback(false)
                                             isCustomDurationSelected = true
@@ -2396,8 +2537,8 @@ fun ManageHiddenAudioFullScreen(
 
                             AnimatedVisibility(
                                 visible = isCustomDurationSelected,
-                                enter = expandVertically() + fadeIn(),
-                                exit = shrinkVertically() + fadeOut()
+                                enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                                exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
                             ) {
                                 Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp, start = 4.dp, end = 4.dp)) {
                                     Row(
@@ -2449,6 +2590,7 @@ fun ManageHiddenAudioFullScreen(
                             .clip(RoundedCornerShape(18.dp))
                             .background(if (isDark) Color(0x1AE53935) else Color.White)
                             .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(18.dp))
+                            .pressScale()
                             .clickable {
                                 manager.triggerHapticFeedback(false)
                                 manager.toggleHideAudio(song.id)
@@ -2488,6 +2630,7 @@ fun ManageHiddenAudioFullScreen(
                         .clip(RoundedCornerShape(18.dp))
                         .background(cardBg)
                         .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                        .pressScale()
                         .clickable {
                             manager.triggerHapticFeedback(false)
                             manager.toggleHideAudio(song.id)
@@ -2512,9 +2655,10 @@ fun ManageHiddenAudioFullScreen(
 }
 
 // =========================================================================
-// 📌 SHUFFLE BLACKLIST MANAGER SCREEN (Folders + Individual Songs)
+// 📌 SHUFFLE BLACKLIST MANAGER SCREEN (Liquid Glass Tabs + Hide-Audio Glide)
 // =========================================================================
 
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun ManageShuffleBlacklistFullScreen(
@@ -2529,7 +2673,8 @@ fun ManageShuffleBlacklistFullScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
-    val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val foldersListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val songsListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
     val allFolders by produceState(initialValue = emptyList<String>(), manager.libraryVersion, manager.allSongs.size) {
         val snapshot = manager.allSongs.toList()
@@ -2588,73 +2733,113 @@ fun ManageShuffleBlacklistFullScreen(
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(cardBg)
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        LiquidGlassSegmentedBar(
+            items = listOf(
+                "Folders (${blFolders.size})",
+                "Songs (${manager.shuffleBlacklistedSongIds.size})"
+            ),
+            selectedIndex = selectedTab,
+            onItemSelected = { selectedTab = it },
+            manager = manager,
+            height = 42.dp,
+            cornerRadius = 15.dp
+        )
+
+        AnimatedVisibility(
+            visible = selectedTab == 1,
+            enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(150)),
+            exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(120))
         ) {
-            listOf(0 to "Folders (${blFolders.size})", 1 to "Songs (${manager.shuffleBlacklistedSongIds.size})").forEach { (idx, label) ->
-                val isSel = selectedTab == idx
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSel) accent else Color.Transparent)
-                        .clickable {
-                            manager.triggerHapticFeedback(false)
-                            selectedTab = idx
-                        }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(label, color = if (isSel) Color.White else textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
+            Column {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search songs...", color = Color(0xFF94A3B8)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = textColor,
+                        unfocusedTextColor = textColor,
+                        focusedContainerColor = cardBg,
+                        unfocusedContainerColor = cardBg,
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = manager.getCurrentBorderColor(),
+                        cursorColor = accent
+                    ),
+                    singleLine = true
+                )
             }
         }
 
-        if (selectedTab == 1) {
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search songs...", color = Color(0xFF94A3B8)) },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = textColor,
-                    unfocusedTextColor = textColor,
-                    focusedContainerColor = cardBg,
-                    unfocusedContainerColor = cardBg,
-                    focusedBorderColor = accent,
-                    unfocusedBorderColor = manager.getCurrentBorderColor(),
-                    cursorColor = accent
-                ),
-                singleLine = true
-            )
-        }
-
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 10.dp, bottom = 100.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (selectedTab == 0) {
-                if (blFolders.isNotEmpty()) {
-                    item(key = "bl_folders_hdr", contentType = "section_header") {
-                        Text("Skipped in Shuffle (${blFolders.size}) — Tap to Include", color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        AnimatedContent(
+            targetState = selectedTab,
+            transitionSpec = {
+                val dir = if (targetState > initialState) 1 else -1
+                (slideInHorizontally(animationSpec = MelovishMotion.intOffsetSpring()) { it / 3 * dir } + fadeIn(tween(180))) togetherWith
+                    (slideOutHorizontally(animationSpec = tween(150)) { -it / 3 * dir } + fadeOut(tween(130)))
+            },
+            modifier = Modifier.weight(1f),
+            label = "shuffleBlacklistTabSlide"
+        ) { tab ->
+            if (tab == 0) {
+                LazyColumn(
+                    state = foldersListState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 10.dp, bottom = 100.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (blFolders.isNotEmpty()) {
+                        item(key = "bl_folders_hdr", contentType = "section_header") {
+                            Text("Skipped in Shuffle (${blFolders.size}) — Tap to Include", color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                        items(blFolders, key = { "bl_f_$it" }, contentType = { "bl_folder_row" }) { folder ->
+                            val rowBg by animateColorAsState(
+                                targetValue = if (isDark) Color(0x1AE53935) else Color.White,
+                                animationSpec = MelovishMotion.effectSpring(),
+                                label = "blFolderBg_$folder"
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(rowBg)
+                                    .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(16.dp))
+                                    .pressScale()
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        manager.toggleShuffleBlacklistFolder(folder)
+                                    }
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    GlassmorphicFolderIcon(folderColor = manager.getFolderColor(folder), modifier = Modifier.size(38.dp))
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
+                                        Text(folder, color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                        Text("Excluded from Shuffle", color = Color(0xFFE57373), fontSize = 11.5.sp)
+                                    }
+                                }
+                                Text("🚫", fontSize = 18.sp)
+                            }
+                        }
                     }
-                    items(blFolders, key = { "bl_f_$it" }, contentType = { "bl_folder_row" }) { folder ->
+
+                    item(key = "ok_folders_hdr", contentType = "section_header") {
+                        Text("Included in Shuffle (${activeFolders.size}) — Tap to Skip", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    items(activeFolders, key = { "ok_f_$it" }, contentType = { "ok_folder_row" }) { folder ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(if (isDark) Color(0x1AE53935) else Color.White)
-                                .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(16.dp))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                .pressScale()
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     manager.toggleShuffleBlacklistFolder(folder)
@@ -2666,54 +2851,66 @@ fun ManageShuffleBlacklistFullScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                 GlassmorphicFolderIcon(folderColor = manager.getFolderColor(folder), modifier = Modifier.size(38.dp))
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Column {
-                                    Text(folder, color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                    Text("Excluded from Shuffle", color = Color(0xFFE57373), fontSize = 11.5.sp)
-                                }
+                                Text(folder, color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
-                            Text("🚫", fontSize = 18.sp)
+                            Text("✓", color = accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         }
-                    }
-                }
-
-                item(key = "ok_folders_hdr", contentType = "section_header") {
-                    Text("Included in Shuffle (${activeFolders.size}) — Tap to Skip", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
-                }
-                items(activeFolders, key = { "ok_f_$it" }, contentType = { "ok_folder_row" }) { folder ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                            .clickable {
-                                manager.triggerHapticFeedback(false)
-                                manager.toggleShuffleBlacklistFolder(folder)
-                            }
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            GlassmorphicFolderIcon(folderColor = manager.getFolderColor(folder), modifier = Modifier.size(38.dp))
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(folder, color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Text("✓", color = accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             } else {
-                if (blSongs.isNotEmpty()) {
-                    item(key = "bl_songs_hdr", contentType = "section_header") {
-                        Text("Skipped in Shuffle (${blSongs.size}) — Tap to Include", color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                LazyColumn(
+                    state = songsListState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 10.dp, bottom = 100.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (blSongs.isNotEmpty()) {
+                        item(key = "bl_songs_hdr", contentType = "section_header") {
+                            Text("Skipped in Shuffle (${blSongs.size}) — Tap to Include", color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                        items(blSongs, key = { "bl_s_${it.id}" }, contentType = { "bl_song_row" }) { song ->
+                            val rowBg by animateColorAsState(
+                                targetValue = if (isDark) Color(0x1AE53935) else Color.White,
+                                animationSpec = MelovishMotion.effectSpring(),
+                                label = "blSongBg_${song.id}"
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(rowBg)
+                                    .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(16.dp))
+                                    .pressScale()
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        manager.toggleShuffleBlacklistSong(song.id)
+                                    }
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(song.title, color = textColor, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${song.folderName} • Excluded from Shuffle", color = Color(0xFFE57373), fontSize = 11.5.sp, maxLines = 1)
+                                }
+                                Text("🚫", fontSize = 18.sp)
+                            }
+                        }
                     }
-                    items(blSongs, key = { "bl_s_${it.id}" }, contentType = { "bl_song_row" }) { song ->
+
+                    item(key = "ok_songs_hdr", contentType = "section_header") {
+                        Text("Included in Shuffle (${activeSongs.size}) — Tap to Skip", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    items(activeSongs, key = { "ok_s_${it.id}" }, contentType = { "ok_song_row" }) { song ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateItemPlacement(spring(stiffness = 620f, dampingRatio = 0.88f))
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(if (isDark) Color(0x1AE53935) else Color.White)
-                                .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(16.dp))
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                .pressScale()
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     manager.toggleShuffleBlacklistSong(song.id)
@@ -2724,36 +2921,10 @@ fun ManageShuffleBlacklistFullScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(song.title, color = textColor, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${song.folderName} • Excluded from Shuffle", color = Color(0xFFE57373), fontSize = 11.5.sp, maxLines = 1)
+                                Text("${formatFileSize(song.size)} • ${if (song.artist.isNotBlank()) song.artist else "Unknown"}", color = Color(0xFF64748B), fontSize = 11.5.sp, maxLines = 1)
                             }
-                            Text("🚫", fontSize = 18.sp)
+                            Text("✓", color = accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         }
-                    }
-                }
-
-                item(key = "ok_songs_hdr", contentType = "section_header") {
-                    Text("Included in Shuffle (${activeSongs.size}) — Tap to Skip", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
-                }
-                items(activeSongs, key = { "ok_s_${it.id}" }, contentType = { "ok_song_row" }) { song ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                            .clickable {
-                                manager.triggerHapticFeedback(false)
-                                manager.toggleShuffleBlacklistSong(song.id)
-                            }
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(song.title, color = textColor, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${formatFileSize(song.size)} • ${if (song.artist.isNotBlank()) song.artist else "Unknown"}", color = Color(0xFF64748B), fontSize = 11.5.sp, maxLines = 1)
-                        }
-                        Text("✓", color = accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -2761,6 +2932,7 @@ fun ManageShuffleBlacklistFullScreen(
     }
 }
 
+@UnstableApi
 @Composable
 fun CircularColorPickerDialog(
     manager: MusicManager,
@@ -2782,32 +2954,21 @@ fun CircularColorPickerDialog(
         (0..360 step 30).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f))) }
     }
 
-    val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(if (isDark) Color(0x66000000) else Color(0x40000000))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onDismiss() },
-        contentAlignment = Alignment.Center
-    ) {
+    AnimatedCenterDialog(manager = manager, onDismiss = onDismiss) { dismissDialog ->
         Box(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .clip(RoundedCornerShape(28.dp))
                 .background(manager.getCurrentDialogColor())
                 .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(28.dp))
-                .clickable(enabled = false) {}
                 .padding(20.dp)
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(title, color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text("✕", fontSize = 18.sp, color = Color(0xFF64748B), modifier = Modifier.clickable { onDismiss() })
+                    Text("✕", fontSize = 18.sp, color = Color(0xFF64748B), modifier = Modifier.bounceClick { dismissDialog() })
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 Box(modifier = Modifier.size(230.dp), contentAlignment = Alignment.Center) {
@@ -2862,7 +3023,7 @@ fun CircularColorPickerDialog(
                     onClick = {
                         onColorSelected(selectedColor)
                     },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = selectedColor)
                 ) {
