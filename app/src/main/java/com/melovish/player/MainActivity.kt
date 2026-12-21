@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -118,8 +117,6 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -144,7 +141,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -435,6 +431,7 @@ private sealed class RootScreenRoute(val isDetail: Boolean) {
     data class Album(val albumName: String) : RootScreenRoute(true)
     data class PlaylistDetail(val playlist: Playlist) : RootScreenRoute(true)
     data class Folder(val folderName: String) : RootScreenRoute(true)
+    data class SmartCollection(val type: SmartCollectionType) : RootScreenRoute(true)
     data object MainTabs : RootScreenRoute(false)
 }
 
@@ -536,6 +533,7 @@ fun MelovishRootApp(manager: MusicManager) {
     var selectedPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var selectedArtist by remember { mutableStateOf<ArtistItem?>(null) }
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
+    var selectedSmartCollection by remember { mutableStateOf<SmartCollectionType?>(null) }
 
     var isPlayerExpanded by remember { mutableStateOf(false) }
     var isSettingsEqOpen by remember { mutableStateOf(false) }
@@ -587,6 +585,7 @@ fun MelovishRootApp(manager: MusicManager) {
         selectedPlaylist,
         selectedArtist,
         selectedAlbum,
+        selectedSmartCollection,
         manager.libraryVersion,
         manager.parsedArtistsList.size
     ) {
@@ -601,6 +600,7 @@ fun MelovishRootApp(manager: MusicManager) {
                 manager.allSongs.filter { it.id in idSet }
             }
             selectedFolder != null -> manager.allSongs.filter { it.folderName == selectedFolder }
+            selectedSmartCollection != null -> computeSmartCollectionSongs(selectedSmartCollection!!, manager.allSongs)
             else -> manager.allSongs.toList()
         }
     }
@@ -670,6 +670,8 @@ fun MelovishRootApp(manager: MusicManager) {
     val artistGridStates = remember { mutableMapOf<String, LazyGridState>() }
     val albumListStates = remember { mutableMapOf<String, LazyListState>() }
     val albumGridStates = remember { mutableMapOf<String, LazyGridState>() }
+    val smartCollectionListStates = remember { mutableMapOf<SmartCollectionType, LazyListState>() }
+    val smartCollectionGridStates = remember { mutableMapOf<SmartCollectionType, LazyGridState>() }
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -677,7 +679,8 @@ fun MelovishRootApp(manager: MusicManager) {
     var isNavMinimized by remember { mutableStateOf(false) }
 
     val isMainTabScreen = activeScreen in listOf("home", "library", "artists", "search") &&
-        selectedFolder == null && selectedPlaylist == null && selectedArtist == null && selectedAlbum == null
+        selectedFolder == null && selectedPlaylist == null && selectedArtist == null &&
+        selectedAlbum == null && selectedSmartCollection == null
 
     LaunchedEffect(activeScreen, isMainTabScreen) {
         isNavMinimized = false
@@ -718,7 +721,8 @@ fun MelovishRootApp(manager: MusicManager) {
 
     val canGoBack = isAnyRootModalOpen || showBulkMoreMenu || isPlayerExpanded || selectedSongIds.isNotEmpty() ||
         activeScreen == "settings" || activeScreen == "profile" || selectedArtist != null ||
-        selectedAlbum != null || selectedPlaylist != null || selectedFolder != null || activeScreen != "home"
+        selectedAlbum != null || selectedPlaylist != null || selectedFolder != null ||
+        selectedSmartCollection != null || activeScreen != "home"
 
     BackHandler(enabled = canGoBack) {
         when {
@@ -755,6 +759,7 @@ fun MelovishRootApp(manager: MusicManager) {
             selectedAlbum != null -> selectedAlbum = null
             selectedPlaylist != null -> selectedPlaylist = null
             selectedFolder != null -> selectedFolder = null
+            selectedSmartCollection != null -> selectedSmartCollection = null
             else -> activeScreen = "home"
         }
     }
@@ -773,6 +778,7 @@ fun MelovishRootApp(manager: MusicManager) {
         selectedAlbum != null -> RootScreenRoute.Album(selectedAlbum!!)
         selectedPlaylist != null -> RootScreenRoute.PlaylistDetail(selectedPlaylist!!)
         selectedFolder != null -> RootScreenRoute.Folder(selectedFolder!!)
+        selectedSmartCollection != null -> RootScreenRoute.SmartCollection(selectedSmartCollection!!)
         else -> RootScreenRoute.MainTabs
     }
 
@@ -826,6 +832,8 @@ fun MelovishRootApp(manager: MusicManager) {
                     }
                 }
                 "search" -> {
+                    smartCollectionListStates.clear()
+                    smartCollectionGridStates.clear()
                     coroutineScope.launch {
                         searchListState.scrollToItem(0)
                     }
@@ -835,6 +843,7 @@ fun MelovishRootApp(manager: MusicManager) {
             selectedPlaylist = null
             selectedArtist = null
             selectedAlbum = null
+            selectedSmartCollection = null
 
             isTopBarVisible = true
             activeScreen = tab
@@ -892,6 +901,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                 is RootScreenRoute.Album -> "route_album_${route.albumName}"
                                 is RootScreenRoute.PlaylistDetail -> "route_playlist_${route.playlist.id}"
                                 is RootScreenRoute.Folder -> "route_folder_${route.folderName}"
+                                is RootScreenRoute.SmartCollection -> "route_smart_${route.type.name}"
                                 RootScreenRoute.MainTabs -> "route_main_tabs"
                             }
                         },
@@ -1079,6 +1089,38 @@ fun MelovishRootApp(manager: MusicManager) {
                                         onToggleSongSelection = toggleSongSelection
                                     )
                                 }
+                                is RootScreenRoute.SmartCollection -> {
+                                    val curType = route.type
+                                    val collectionSongs = remember(curType, manager.libraryVersion) {
+                                        computeSmartCollectionSongs(curType, manager.allSongs)
+                                    }
+                                    val curListState = smartCollectionListStates.getOrPut(curType) { LazyListState() }
+                                    val curGridState = smartCollectionGridStates.getOrPut(curType) { LazyGridState() }
+                                    val fastScrollOrder = when (curType) {
+                                        SmartCollectionType.MOST_PLAYED -> SongSortOrder.MOST_PLAYED
+                                        SmartCollectionType.RECENTLY_ADDED -> SongSortOrder.NEWEST
+                                        else -> SongSortOrder.A_TO_Z
+                                    }
+
+                                    FilteredSongsScreen(
+                                        title = "${curType.emoji} ${curType.title}",
+                                        songs = collectionSongs,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        listState = curListState,
+                                        gridState = curGridState,
+                                        fastScrollSortOrder = fastScrollOrder,
+                                        onBack = {
+                                            clearSongSelection()
+                                            selectedSmartCollection = null
+                                        },
+                                        onSongMenuClick = { song: Song -> activeSongForMenu = song },
+                                        onSongClick = { song -> handleSmartSongClick(song, collectionSongs, curType.title) },
+                                        selectedSongIds = selectedSongIds,
+                                        onSongLongClick = startSongSelection,
+                                        onToggleSongSelection = toggleSongSelection
+                                    )
+                                }
                                 RootScreenRoute.MainTabs -> {
                                     Column(modifier = Modifier.fillMaxSize()) {
                                         AnimatedVisibility(
@@ -1129,6 +1171,11 @@ fun MelovishRootApp(manager: MusicManager) {
                                                         focusSearchTrigger = focusSearchTrigger,
                                                         onSongMenuClick = { song: Song -> activeSongForMenu = song },
                                                         onSongClick = { song, songs -> handleSmartSongClick(song, songs, "Search Results") },
+                                                        onArtistClick = { artist: ArtistItem -> selectedArtist = artist },
+                                                        onFolderClick = { folder: String -> selectedFolder = folder },
+                                                        onAlbumClick = { album: String -> selectedAlbum = album },
+                                                        onPlaylistClick = { pl: Playlist -> selectedPlaylist = pl },
+                                                        onSmartCollectionClick = { type: SmartCollectionType -> selectedSmartCollection = type },
                                                         selectedSongIds = selectedSongIds,
                                                         onSongLongClick = startSongSelection,
                                                         onToggleSongSelection = toggleSongSelection
@@ -1518,6 +1565,7 @@ fun MelovishRootApp(manager: MusicManager) {
                         selectedFolder = null
                         selectedPlaylist = null
                         selectedAlbum = null
+                        selectedSmartCollection = null
                         selectedArtist = matchingArtist
                     }
                 )
@@ -5645,295 +5693,6 @@ fun LibraryFolderSquareCard(
 }
 
 // =========================================================================
-// 📌 SEARCH SCREEN (Animated History ↔ Live Results + Slide-Only Fast Scroller)
-// =========================================================================
-
-@OptIn(ExperimentalFoundationApi::class)
-@UnstableApi
-@Composable
-fun SearchScreen(
-    manager: MusicManager,
-    listState: LazyListState,
-    focusSearchTrigger: Long = 0L,
-    onSongMenuClick: (Song) -> Unit,
-    onSongClick: (Song, List<Song>) -> Unit = { song, list -> manager.playSong(song, list, "Search Results") },
-    selectedSongIds: Set<Long> = emptySet(),
-    onSongLongClick: (Song) -> Unit = {},
-    onToggleSongSelection: (Song) -> Unit = {}
-) {
-    val context = LocalContext.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val prefs = remember { context.getSharedPreferences("melovish_search_prefs_v1", Context.MODE_PRIVATE) }
-    val isSelectionMode = selectedSongIds.isNotEmpty()
-
-    val searchHistory = remember {
-        mutableStateListOf<String>().apply {
-            val savedStr = prefs.getString("recent_search_history", "") ?: ""
-            if (savedStr.isNotBlank()) {
-                addAll(savedStr.split(";;;").filter { it.isNotBlank() }.take(10))
-            }
-        }
-    }
-
-    fun saveHistory(list: List<String>) {
-        val serialized = list.take(10).joinToString(";;;")
-        manager.managerScope.launch(Dispatchers.IO) {
-            prefs.edit().putString("recent_search_history", serialized).apply()
-        }
-    }
-
-    fun addQueryToHistory(q: String) {
-        val clean = q.trim()
-        if (clean.length >= 2) {
-            searchHistory.remove(clean)
-            searchHistory.add(0, clean)
-            while (searchHistory.size > 10) {
-                searchHistory.removeAt(searchHistory.size - 1)
-            }
-            saveHistory(searchHistory)
-        }
-    }
-
-    fun removeSingleHistory(q: String) {
-        searchHistory.remove(q)
-        saveHistory(searchHistory)
-    }
-
-    fun clearAllHistory() {
-        searchHistory.clear()
-        saveHistory(emptyList())
-    }
-
-    var query by remember { mutableStateOf("") }
-    val focusRequester = remember { FocusRequester() }
-    val cardBg = manager.getCurrentSurfaceColor()
-    val accent = manager.accentColor
-    val textColor = manager.getCurrentTextColor()
-    val glassBorderBrush = manager.getGlassBorderBrush()
-
-    LaunchedEffect(focusSearchTrigger) {
-        if (focusSearchTrigger > 0L) {
-            delay(120)
-            try {
-                focusRequester.requestFocus()
-                keyboardController?.show()
-            } catch (_: Exception) {}
-        }
-    }
-
-    val filtered: ImmutableList<Song> by produceState<ImmutableList<Song>>(
-        initialValue = persistentListOf(),
-        query,
-        manager.libraryVersion
-    ) {
-        val q = query.trim()
-        if (q.isEmpty()) {
-            value = persistentListOf()
-            return@produceState
-        }
-        delay(80L)
-        val snapshot = manager.allSongs.toList()
-        value = withContext(Dispatchers.Default) {
-            snapshot.filter {
-                it.title.contains(q, ignoreCase = true) ||
-                    it.artist.contains(q, ignoreCase = true) ||
-                    it.folderName.contains(q, ignoreCase = true)
-            }.toImmutableList()
-        }
-    }
-
-    val isDark = manager.isDarkMode
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search songs, artists, or folders...", color = Color(0xFF64748B)) },
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = textColor,
-                    unfocusedTextColor = textColor,
-                    focusedContainerColor = cardBg,
-                    unfocusedContainerColor = cardBg,
-                    focusedBorderColor = accent,
-                    unfocusedBorderColor = manager.getCurrentBorderColor(),
-                    cursorColor = accent
-                ),
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        Text(
-                            text = "✕",
-                            color = Color(0xFF64748B),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .bounceClick { query = "" }
-                                .padding(8.dp)
-                        )
-                    }
-                },
-                singleLine = true
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-
-            AnimatedContent(
-                targetState = query.isBlank(),
-                transitionSpec = {
-                    fadeIn(tween(140)) togetherWith fadeOut(tween(110))
-                },
-                modifier = Modifier.weight(1f),
-                label = "searchModeTransition"
-            ) { showingHistory ->
-                if (showingHistory) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 150.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        if (searchHistory.isNotEmpty()) {
-                            item(key = "search_history_section") {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(cardBg)
-                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(20.dp))
-                                        .padding(16.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text("🕒", fontSize = 16.sp)
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = "Recent Searches",
-                                                color = textColor,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(Color(0x1AEF4444))
-                                                .clickable {
-                                                    manager.triggerHapticFeedback(true)
-                                                    clearAllHistory()
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = "Clear All",
-                                                color = Color(0xFFEF4444),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(12.dp))
-
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        items(searchHistory, key = { it }) { historyQuery ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(cardBg)
-                                                    .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                                    .clickable {
-                                                        manager.triggerHapticFeedback(false)
-                                                        query = historyQuery
-                                                        addQueryToHistory(historyQuery)
-                                                    }
-                                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = historyQuery,
-                                                    color = textColor,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "✕",
-                                                    color = Color(0xFF64748B),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier
-                                                        .bounceClick {
-                                                            manager.triggerHapticFeedback(false)
-                                                            removeSingleHistory(historyQuery)
-                                                        }
-                                                        .padding(2.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(bottom = 150.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(
-                            items = filtered,
-                            key = { it.id },
-                            contentType = { "search_result_row" }
-                        ) { song ->
-                            UniversalSongRow(
-                                song = song,
-                                manager = manager,
-                                isDark = isDark,
-                                isSelected = song.id in selectedSongIds,
-                                isSelectionMode = isSelectionMode,
-                                onPlay = {
-                                    if (isSelectionMode) {
-                                        onToggleSongSelection(song)
-                                    } else {
-                                        addQueryToHistory(query)
-                                        onSongClick(song, filtered)
-                                    }
-                                },
-                                onLongClick = { onSongLongClick(song) },
-                                onMenuClick = { onSongMenuClick(song) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (query.isNotBlank() && filtered.isNotEmpty()) {
-            MelovishFastScroller(
-                listState = listState,
-                itemCount = filtered.size,
-                manager = manager,
-                minItemsToShow = 12,
-                topPadding = 78.dp,
-                bottomPadding = 148.dp,
-                labelForIndex = { idx ->
-                    songFastScrollLabel(filtered[idx], SongSortOrder.A_TO_Z)
-                }
-            )
-        }
-    }
-}
-
-// =========================================================================
 // 📌 PLAYLIST ADD SEARCH DIALOG (Tap-Origin Sheet + LiquidGlassSegmentedBar)
 // =========================================================================
 
@@ -6191,7 +5950,7 @@ fun PlaylistAddSearchDialog(
 }
 
 // =========================================================================
-// 📌 FILTERED SONGS SCREEN
+// 📌 FILTERED SONGS SCREEN (Smart Collections & Albums + Shuffle + Fast Scroller)
 // =========================================================================
 
 @UnstableApi
@@ -6207,180 +5966,231 @@ fun FilteredSongsScreen(
     listState: LazyListState,
     gridState: LazyGridState,
     currentViewMode: GridViewMode = GridViewMode.LIST,
+    fastScrollSortOrder: SongSortOrder = SongSortOrder.A_TO_Z,
     extraHeaderActions: (@Composable () -> Unit)? = null,
     selectedSongIds: Set<Long> = emptySet(),
     onSongLongClick: (Song) -> Unit = {},
     onToggleSongSelection: (Song) -> Unit = {}
 ) {
     val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
+    val accent = manager.accentColor
     val isSelectionMode = selectedSongIds.isNotEmpty()
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f, fill = false)) {
-                GlassBackButton(isDark = isDark, onClick = onBack)
-                Spacer(modifier = Modifier.width(14.dp))
-                Column {
-                    Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${songs.size} tracks", fontSize = 12.sp, color = Color(0xFF64748B))
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f, fill = false)) {
+                    GlassBackButton(isDark = isDark, onClick = onBack)
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column {
+                        Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${songs.size} tracks", fontSize = 12.sp, color = Color(0xFF64748B))
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (extraHeaderActions != null) {
+                        extraHeaderActions()
+                    }
+                    if (songs.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .bounceClick {
+                                    manager.triggerHapticFeedback(true)
+                                    manager.playShuffled(songs, title)
+                                }
+                                .clip(CircleShape)
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ShuffleActionVector(tint = accent, modifier = Modifier.size(20.dp))
+                        }
+                    }
                 }
             }
+            Spacer(modifier = Modifier.height(14.dp))
 
-            if (extraHeaderActions != null) {
-                extraHeaderActions()
+            if (songs.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No songs found in this category.", color = Color(0xFF64748B), fontSize = 13.sp)
+                }
+            } else {
+                AnimatedContent(
+                    targetState = currentViewMode,
+                    transitionSpec = {
+                        fadeIn(tween(140)) togetherWith fadeOut(tween(110))
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "filteredSongsViewMorph"
+                ) { viewMode ->
+                    when (viewMode) {
+                        GridViewMode.LIST -> {
+                            LazyColumn(
+                                state = listState,
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(
+                                    items = songs,
+                                    key = { it.id },
+                                    contentType = { "filtered_song_row" }
+                                ) { song ->
+                                    UniversalSongRow(
+                                        song = song,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        isSelected = song.id in selectedSongIds,
+                                        isSelectionMode = isSelectionMode,
+                                        onPlay = {
+                                            if (isSelectionMode) onToggleSongSelection(song)
+                                            else onSongClick(song)
+                                        },
+                                        onLongClick = { onSongLongClick(song) },
+                                        onMenuClick = { onSongMenuClick(song) }
+                                    )
+                                }
+                            }
+                        }
+                        GridViewMode.GRID_2 -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(2),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(items = songs, key = { it.id }) { song ->
+                                    SquareAlbumOverlayCard(
+                                        song = song,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        isSelected = song.id in selectedSongIds,
+                                        isSelectionMode = isSelectionMode,
+                                        onPlay = {
+                                            if (isSelectionMode) onToggleSongSelection(song)
+                                            else onSongClick(song)
+                                        },
+                                        onLongClick = { onSongLongClick(song) },
+                                        onMenuClick = { onSongMenuClick(song) }
+                                    )
+                                }
+                            }
+                        }
+                        GridViewMode.GRID_3 -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(3),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(items = songs, key = { it.id }) { song ->
+                                    SquareAlbumOverlayCard(
+                                        song = song,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        isSelected = song.id in selectedSongIds,
+                                        isSelectionMode = isSelectionMode,
+                                        onPlay = {
+                                            if (isSelectionMode) onToggleSongSelection(song)
+                                            else onSongClick(song)
+                                        },
+                                        onLongClick = { onSongLongClick(song) },
+                                        onMenuClick = { onSongMenuClick(song) }
+                                    )
+                                }
+                            }
+                        }
+                        GridViewMode.GRID_4 -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(4),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(items = songs, key = { it.id }) { song ->
+                                    SquareAlbumOverlayCard(
+                                        song = song,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        isSelected = song.id in selectedSongIds,
+                                        isSelectionMode = isSelectionMode,
+                                        onPlay = {
+                                            if (isSelectionMode) onToggleSongSelection(song)
+                                            else onSongClick(song)
+                                        },
+                                        onLongClick = { onSongLongClick(song) },
+                                        onMenuClick = { onSongMenuClick(song) }
+                                    )
+                                }
+                            }
+                        }
+                        GridViewMode.HERO_GRID -> {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(2),
+                                contentPadding = PaddingValues(bottom = 120.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(items = songs, key = { it.id }) { song ->
+                                    HeroAlbumCard(
+                                        song = song,
+                                        manager = manager,
+                                        isDark = isDark,
+                                        isSelected = song.id in selectedSongIds,
+                                        isSelectionMode = isSelectionMode,
+                                        onPlay = {
+                                            if (isSelectionMode) onToggleSongSelection(song)
+                                            else onSongClick(song)
+                                        },
+                                        onLongClick = { onSongLongClick(song) },
+                                        onMenuClick = { onSongMenuClick(song) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        Spacer(modifier = Modifier.height(14.dp))
 
-        if (songs.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No songs found in this category.", color = Color(0xFF64748B), fontSize = 13.sp)
-            }
-        } else {
-            AnimatedContent(
-                targetState = currentViewMode,
-                transitionSpec = {
-                    fadeIn(tween(140)) togetherWith fadeOut(tween(110))
-                },
-                modifier = Modifier.fillMaxSize(),
-                label = "filteredSongsViewMorph"
-            ) { viewMode ->
-                when (viewMode) {
-                    GridViewMode.LIST -> {
-                        LazyColumn(
-                            state = listState,
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(
-                                items = songs,
-                                key = { it.id },
-                                contentType = { "filtered_song_row" }
-                            ) { song ->
-                                UniversalSongRow(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onPlay = {
-                                        if (isSelectionMode) onToggleSongSelection(song)
-                                        else onSongClick(song)
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
-                            }
-                        }
+        if (songs.isNotEmpty()) {
+            if (currentViewMode == GridViewMode.LIST) {
+                MelovishFastScroller(
+                    listState = listState,
+                    itemCount = songs.size,
+                    manager = manager,
+                    minItemsToShow = 8,
+                    topPadding = 64.dp,
+                    labelForIndex = { idx ->
+                        songFastScrollLabel(songs[idx], fastScrollSortOrder)
                     }
-                    GridViewMode.GRID_2 -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(items = songs, key = { it.id }) { song ->
-                                SquareAlbumOverlayCard(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onPlay = {
-                                        if (isSelectionMode) onToggleSongSelection(song)
-                                        else onSongClick(song)
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
-                            }
-                        }
+                )
+            } else {
+                MelovishFastScroller(
+                    gridState = gridState,
+                    itemCount = songs.size,
+                    manager = manager,
+                    minItemsToShow = 8,
+                    topPadding = 64.dp,
+                    labelForIndex = { idx ->
+                        songFastScrollLabel(songs[idx], fastScrollSortOrder)
                     }
-                    GridViewMode.GRID_3 -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(3),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(items = songs, key = { it.id }) { song ->
-                                SquareAlbumOverlayCard(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onPlay = {
-                                        if (isSelectionMode) onToggleSongSelection(song)
-                                        else onSongClick(song)
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
-                            }
-                        }
-                    }
-                    GridViewMode.GRID_4 -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(4),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(items = songs, key = { it.id }) { song ->
-                                SquareAlbumOverlayCard(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onPlay = {
-                                        if (isSelectionMode) onToggleSongSelection(song)
-                                        else onSongClick(song)
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
-                            }
-                        }
-                    }
-                    GridViewMode.HERO_GRID -> {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(items = songs, key = { it.id }) { song ->
-                                HeroAlbumCard(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onPlay = {
-                                        if (isSelectionMode) onToggleSongSelection(song)
-                                        else onSongClick(song)
-                                    },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
-                            }
-                        }
-                    }
-                }
+                )
             }
         }
     }
