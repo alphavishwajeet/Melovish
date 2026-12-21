@@ -676,15 +676,6 @@ fun MelovishRootApp(manager: MusicManager) {
 
     var isTopBarVisible by remember { mutableStateOf(true) }
     var isNavMinimized by remember { mutableStateOf(false) }
-    var scrollStopToken by remember { mutableLongStateOf(0L) }
-
-    // Trigger A: Auto-reappear 950ms after scrolling settles
-    LaunchedEffect(scrollStopToken) {
-        if (scrollStopToken > 0L && isNavMinimized) {
-            delay(950L)
-            isNavMinimized = false
-        }
-    }
 
     val isMainTabScreen = activeScreen in listOf("home", "library", "artists", "search") &&
         selectedFolder == null && selectedPlaylist == null && selectedArtist == null && selectedAlbum == null
@@ -709,13 +700,10 @@ fun MelovishRootApp(manager: MusicManager) {
                 val delta = available.y
                 if (delta < -10f) {
                     if (isTopBarVisible) isTopBarVisible = false
-                    isNavMinimized = true
-                    scrollStopToken++
+                    if (!isNavMinimized) isNavMinimized = true
                 } else if (delta > 8f) {
                     if (!isTopBarVisible) isTopBarVisible = true
-                    isNavMinimized = false
-                } else if (isNavMinimized && abs(delta) > 0.5f) {
-                    scrollStopToken++
+                    if (isNavMinimized) isNavMinimized = false
                 }
                 return Offset.Zero
             }
