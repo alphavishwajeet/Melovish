@@ -193,6 +193,7 @@ object AlbumArtFetcher {
                 try { if (tempMp3.exists()) tempMp3.delete() } catch (_: Exception) {}
                 try { if (tempImg.exists()) tempImg.delete() } catch (_: Exception) {}
             }
+            Unit
         }
     }
 

@@ -95,7 +95,7 @@ import kotlin.math.roundToInt
 
 private val WIDGET_ACTION_KEY = ActionParameters.Key<String>("melovish_widget_action")
 
-private data class WidgetSnapshot(
+internal data class WidgetSnapshot(
     val title: String,
     val artist: String,
     val isPlaying: Boolean,
@@ -800,3 +800,4 @@ fun WidgetStudioScreen(
         }
     }
 }
+ 
