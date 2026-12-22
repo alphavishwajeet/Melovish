@@ -1051,7 +1051,7 @@ fun SettingsScreen(
                                     selectedIndex = if (LyricsEngine.isFullScreenImmersiveMode) 0 else 1,
                                     onItemSelected = { idx ->
                                         manager.triggerHapticFeedback(false)
-                                        LyricsEngine.setFullScreenImmersiveMode(idx == 0)
+                                        LyricsEngine.isFullScreenImmersiveMode(idx == 0)
                                     },
                                     manager = manager,
                                     height = 42.dp,
