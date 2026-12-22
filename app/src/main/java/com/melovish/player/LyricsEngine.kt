@@ -3,6 +3,7 @@ package com.melovish.player
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -111,10 +112,20 @@ object LyricsEngine {
     private const val PREFS_NAME = "melovish_lyrics_prefs_v1"
     private const val USER_AGENT = "Melovish v1.0.3 (https://melovish.app)"
     private var prefs: SharedPreferences? = null
+    private var isInitializingPrefs = false
+
+    private val _isFullScreenImmersiveMode = mutableStateOf(true)
 
     // Toggleable in Settings -> Player Settings:
     // true = Full-Screen Immersive Overlay (Option B), false = Flip over Album Art (Option A)
-    var isFullScreenImmersiveMode by mutableStateOf(true)
+    var isFullScreenImmersiveMode: Boolean
+        get() = _isFullScreenImmersiveMode.value
+        set(value) {
+            _isFullScreenImmersiveMode.value = value
+            if (!isInitializingPrefs) {
+                prefs?.edit()?.putBoolean("full_screen_immersive_lyrics", value)?.apply()
+            }
+        }
 
     private val lrcTimestampRegex = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
     private val promoSiteRegex = Regex(
@@ -132,13 +143,13 @@ object LyricsEngine {
     fun init(context: Context) {
         if (prefs == null) {
             prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            isFullScreenImmersiveMode = prefs?.getBoolean("full_screen_immersive_lyrics", true) ?: true
+            isInitializingPrefs = true
+            try {
+                isFullScreenImmersiveMode = prefs?.getBoolean("full_screen_immersive_lyrics", true) ?: true
+            } finally {
+                isInitializingPrefs = false
+            }
         }
-    }
-
-    fun setFullScreenImmersiveMode(enabled: Boolean) {
-        isFullScreenImmersiveMode = enabled
-        prefs?.edit()?.putBoolean("full_screen_immersive_lyrics", enabled)?.apply()
     }
 
     fun parseSyncedLines(raw: String): List<SyncedLyricLine> {

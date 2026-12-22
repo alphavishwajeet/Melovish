@@ -118,8 +118,21 @@ object AutoEqManager {
     private var prefs: SharedPreferences? = null
     private var callbackRegistered = false
     private var appContext: Context? = null
+    private var isInitializingPrefs = false
 
-    var isAutoEqEnabled by mutableStateOf(false)
+    private val _isAutoEqEnabled = mutableStateOf(false)
+    var isAutoEqEnabled: Boolean
+        get() = _isAutoEqEnabled.value
+        set(value) {
+            _isAutoEqEnabled.value = value
+            if (!isInitializingPrefs) {
+                prefs?.edit()?.putBoolean("auto_eq_enabled", value)?.apply()
+                if (value) {
+                    appContext?.let { detectCurrentOutput(it, applyIfMatched = true) }
+                }
+            }
+        }
+
     var activeDeviceKey by mutableStateOf("phone_speaker")
     var activeDeviceName by mutableStateOf("Phone Speaker")
     var activeDeviceIcon by mutableStateOf("📱")
@@ -130,7 +143,12 @@ object AutoEqManager {
         if (prefs == null) {
             appContext = context.applicationContext
             prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            isAutoEqEnabled = prefs?.getBoolean("auto_eq_enabled", false) ?: false
+            isInitializingPrefs = true
+            try {
+                isAutoEqEnabled = prefs?.getBoolean("auto_eq_enabled", false) ?: false
+            } finally {
+                isInitializingPrefs = false
+            }
             loadProfiles()
         }
         detectCurrentOutput(context, applyIfMatched = false)
@@ -178,14 +196,6 @@ object AutoEqManager {
             )
         }
         p.edit().putString("profiles_json", arr.toString()).apply()
-    }
-
-    fun setAutoEqEnabled(enabled: Boolean) {
-        isAutoEqEnabled = enabled
-        prefs?.edit()?.putBoolean("auto_eq_enabled", enabled)?.apply()
-        if (enabled) {
-            appContext?.let { detectCurrentOutput(it, applyIfMatched = true) }
-        }
     }
 
     fun saveProfile(profile: DeviceEqProfile) {
@@ -365,7 +375,7 @@ fun AutoEqProfilesScreen(
                         accentColor = accent
                     ) {
                         manager.triggerHapticFeedback(false)
-                        AutoEqManager.setAutoEqEnabled(it)
+                        AutoEqManager.isAutoEqEnabled = it
                     }
                 }
             }
