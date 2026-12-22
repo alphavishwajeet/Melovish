@@ -18,6 +18,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- On-Demand Network Lookup (LRCLIB Synced Lyrics & Album Art Fetcher Only) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Audio Routing, Bluetooth Headsets, Haptics & Ringtone Assignment -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission
@@ -70,6 +73,54 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
+
+        <!-- FileProvider: Secure PNG Sharing for Melovish Listening Wrapped Cards -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- Glance Home Screen Widgets (4x1 Compact, 4x2 Classic, 4x4 Studio) -->
+        <receiver
+            android:name=".MelovishCompactWidgetReceiver"
+            android:exported="true"
+            android:label="Melovish Compact (4×1)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_compact" />
+        </receiver>
+
+        <receiver
+            android:name=".MelovishClassicWidgetReceiver"
+            android:exported="true"
+            android:label="Melovish Classic (4×2)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_classic" />
+        </receiver>
+
+        <receiver
+            android:name=".MelovishStudioWidgetReceiver"
+            android:exported="true"
+            android:label="Melovish Studio Art (4×4)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_studio" />
+        </receiver>
 
     </application>
 

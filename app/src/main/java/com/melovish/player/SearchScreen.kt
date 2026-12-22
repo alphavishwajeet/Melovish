@@ -1,7 +1,12 @@
 package com.melovish.player
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.speech.RecognizerIntent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -263,7 +268,6 @@ internal object MelovishSearchEngine {
                 else -> { sb.append(c); i++ }
             }
         }
-        // Collapse repeated adjacent characters ("kamaal" -> "kamal", "mohabbat" -> "mohabat")
         val collapsed = StringBuilder(sb.length)
         var prev = '\u0000'
         for (idx in 0 until sb.length) {
@@ -276,11 +280,6 @@ internal object MelovishSearchEngine {
         return collapsed.toString()
     }
 
-    /**
-     * Bounded Optimal String Alignment (Damerau-Levenshtein) distance:
-     * Treats adjacent swaps ("karam" <-> "karma") as distance 1 and short-circuits
-     * immediately when no path can stay within maxDist.
-     */
     fun damerauLevenshteinBounded(a: String, b: String, maxDist: Int): Int {
         val m = a.length
         val n = b.length
@@ -322,9 +321,34 @@ internal object MelovishSearchEngine {
 
     fun maxAllowedEdits(len: Int): Int = when {
         len <= 2 -> 0
-        len <= 3 -> 1
         len <= 6 -> 1
         else -> 2
+    }
+
+    private fun buildIndexedSong(song: Song): IndexedSong {
+        val tLow = song.title.lowercase(Locale.ENGLISH)
+        val aLow = song.artist.lowercase(Locale.ENGLISH)
+        val alLow = song.album.lowercase(Locale.ENGLISH)
+        val fLow = song.folderName.lowercase(Locale.ENGLISH)
+        val tWords = extractWords(song.title)
+        val mWords = ArrayList<WordEntry>(8).apply {
+            addAll(extractWords(song.artist))
+            if (song.album.isNotBlank() && !song.album.equals("Unknown", ignoreCase = true)) {
+                addAll(extractWords(song.album))
+            }
+            addAll(extractWords(song.folderName))
+        }
+        return IndexedSong(
+            song = song,
+            titleLower = tLow,
+            artistLower = aLow,
+            albumLower = alLow,
+            folderLower = fLow,
+            titlePhoneticJoined = phoneticNormalize(tLow),
+            artistPhoneticJoined = phoneticNormalize(aLow),
+            titleWords = tWords,
+            metaWords = mWords
+        )
     }
 
     private fun getOrBuildIndex(songs: List<Song>, libraryVersion: Int): List<IndexedSong> {
@@ -333,31 +357,7 @@ internal object MelovishSearchEngine {
         }
         val built = ArrayList<IndexedSong>(songs.size)
         for (song in songs) {
-            val tLow = song.title.lowercase(Locale.ENGLISH)
-            val aLow = song.artist.lowercase(Locale.ENGLISH)
-            val alLow = song.album.lowercase(Locale.ENGLISH)
-            val fLow = song.folderName.lowercase(Locale.ENGLISH)
-            val tWords = extractWords(song.title)
-            val mWords = ArrayList<WordEntry>(8).apply {
-                addAll(extractWords(song.artist))
-                if (song.album.isNotBlank() && !song.album.equals("Unknown", ignoreCase = true)) {
-                    addAll(extractWords(song.album))
-                }
-                addAll(extractWords(song.folderName))
-            }
-            built.add(
-                IndexedSong(
-                    song = song,
-                    titleLower = tLow,
-                    artistLower = aLow,
-                    albumLower = alLow,
-                    folderLower = fLow,
-                    titlePhoneticJoined = phoneticNormalize(tLow),
-                    artistPhoneticJoined = phoneticNormalize(aLow),
-                    titleWords = tWords,
-                    metaWords = mWords
-                )
-            )
+            built.add(buildIndexedSong(song))
         }
         cachedIndex = built
         cachedLibVersion = libraryVersion
@@ -398,7 +398,6 @@ internal object MelovishSearchEngine {
                 val s = (52 + boost - (rawDist * 14)).coerceAtLeast(18)
                 return TokenMatch(s, true, word.original)
             }
-            // Prefix transposition/typo (e.g., "arjit" matching "arijit..." or "kishor" matching "kishore")
             if (word.lower.length > qt.length + 1) {
                 val prefLen = (qt.length + 1).coerceAtMost(word.lower.length)
                 val prefDist = damerauLevenshteinBounded(qt, word.lower.substring(0, prefLen), 1)
@@ -437,7 +436,6 @@ internal object MelovishSearchEngine {
 
         if (best != null) return best
 
-        // Fallback: merged-word substring (e.g., "karmakamal" containing "kamal")
         if (qt.length >= 3) {
             if (item.titleLower.contains(qt)) return TokenMatch(60, false, null)
             if (item.artistLower.contains(qt)) return TokenMatch(46, false, null)
@@ -448,6 +446,33 @@ internal object MelovishSearchEngine {
             if (item.artistPhoneticJoined.contains(qp)) return TokenMatch(32, true, null)
         }
         return null
+    }
+
+    /**
+     * Lightweight Hinglish + typo-tolerant filter for in-screen search inside
+     * Folders, Playlists, and Artists while preserving the user's chosen sort order.
+     */
+    fun filterSongsFuzzy(query: String, songs: List<Song>): ImmutableList<Song> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return songs.toImmutableList()
+
+        val rawTokens = extractWords(trimmed).map { it.lower }.distinct()
+        val tokenPairs = rawTokens.map { it to phoneticNormalize(it) }
+        if (tokenPairs.isEmpty()) return songs.toImmutableList()
+
+        val result = ArrayList<Song>(songs.size.coerceAtMost(64))
+        for (song in songs) {
+            val indexed = buildIndexedSong(song)
+            var matchedAll = true
+            for ((qt, qp) in tokenPairs) {
+                if (matchTokenOnSong(indexed, qt, qp) == null) {
+                    matchedAll = false
+                    break
+                }
+            }
+            if (matchedAll) result.add(song)
+        }
+        return result.toImmutableList()
     }
 
     private fun scoreLabelMatch(name: String, qLower: String, tokens: List<Pair<String, String>>): Pair<Int, Boolean>? {
@@ -555,7 +580,6 @@ internal object MelovishSearchEngine {
             SearchResultSortOrder.FILE_SIZE -> chosenSongs.sortedByDescending { it.song.size }
         }.map { it.song }.toImmutableList()
 
-        // Categorized Artists
         val matchedArtists = artists.mapNotNull { artist ->
             val hit = scoreLabelMatch(artist.name, qLower, tokenPairs)
             if (hit != null) Triple(artist, hit.first, hit.second) else null
@@ -564,7 +588,6 @@ internal object MelovishSearchEngine {
                 .thenByDescending { it.first.songs.size }
         )
 
-        // Categorized Folders
         val folderGroups = songs.groupBy { it.folderName }
         val matchedFolders = folderGroups.mapNotNull { (folderName, fSongs) ->
             val hit = scoreLabelMatch(folderName, qLower, tokenPairs)
@@ -573,13 +596,11 @@ internal object MelovishSearchEngine {
             } else null
         }.sortedByDescending { it.second }.map { it.first }.toImmutableList()
 
-        // Categorized Playlists
         val matchedPlaylists = playlists.mapNotNull { pl ->
             val hit = scoreLabelMatch(pl.name, qLower, tokenPairs)
             if (hit != null) pl to hit.first else null
         }.sortedByDescending { it.second }.map { it.first }.toImmutableList()
 
-        // Categorized Albums
         val albumGroups = songs
             .filter { it.album.isNotBlank() && !it.album.equals("Unknown", ignoreCase = true) && !it.album.equals("<unknown>", ignoreCase = true) }
             .groupBy { it.album }
@@ -590,7 +611,6 @@ internal object MelovishSearchEngine {
             } else null
         }.sortedByDescending { it.second }.map { it.first }.toImmutableList()
 
-        // Feature #14: Build clean "Did You Mean...?" suggestion when fuzzy/phonetic matching triggered
         val didYouMean: String? = run {
             val topArtistFuzzy = matchedArtists.firstOrNull()?.takeIf { it.third }
             val candidate = when {
@@ -626,10 +646,6 @@ internal object MelovishSearchEngine {
         )
     }
 
-    /**
-     * Highlights both direct substring matches and Hinglish/fuzzy matched words
-     * in a single AnnotatedString pass (zero extra Text composables).
-     */
     fun buildHighlightedText(
         text: String,
         queryTokens: List<String>,
@@ -640,7 +656,6 @@ internal object MelovishSearchEngine {
         val lowerText = text.lowercase(Locale.ENGLISH)
         val ranges = ArrayList<IntRange>(4)
 
-        // 1. Direct case-insensitive substring spans
         for (qt in queryTokens) {
             if (qt.isEmpty()) continue
             var idx = lowerText.indexOf(qt)
@@ -650,7 +665,6 @@ internal object MelovishSearchEngine {
             }
         }
 
-        // 2. Phonetic & fuzzy word spans (e.g., highlights "Karma" & "Kamal" for "karam kamaal")
         val tokenPairs = queryTokens.map { it to phoneticNormalize(it) }
         var wordStart = -1
         for (i in 0..text.length) {
@@ -731,7 +745,7 @@ internal fun rememberExistingSearchArtistFile(path: String?): File? {
 }
 
 // =========================================================================
-// 📌 MAIN SEARCH SCREEN (Discovery Hub + Unified Fuzzy Results)
+// 📌 MAIN SEARCH SCREEN (Discovery Hub + Voice Mic + Unified Fuzzy Results)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -836,7 +850,6 @@ fun SearchScreen(
         }
     }
 
-    // Off-thread Discovery Hub counts + Top Artists & Folders
     val discoveryHub: DiscoveryHubSnapshot by produceState(
         initialValue = DiscoveryHubSnapshot(),
         manager.libraryVersion,
@@ -885,12 +898,28 @@ fun SearchScreen(
     }
 
     var query by remember { mutableStateOf("") }
-    var selectedScopeTab by remember { mutableIntStateOf(0) } // 0=All, 1=Songs, 2=Artists, 3=Folders
+    var selectedScopeTab by remember { mutableIntStateOf(0) }
     var resultSortOrder by remember { mutableStateOf(SearchResultSortOrder.BEST_MATCH) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showBulkResultsMenu by remember { mutableStateOf(false) }
     var showSaveSearchPlaylistDialog by remember { mutableStateOf(false) }
     var savePlaylistDraft by remember { mutableStateOf("") }
+
+    // Feature #7: Built-in Hands-Free Voice Search (en-IN Hinglish, zero extra permissions)
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrBlank()) {
+                query = spoken
+                addQueryToHistory(spoken)
+            }
+        }
+    }
 
     val focusRequester = remember { FocusRequester() }
 
@@ -939,7 +968,7 @@ fun SearchScreen(
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Frosted Search Bar
+            // Frosted Search Bar with Voice Mic (en-IN)
             OutlinedTextField(
                 value = query,
                 onValueChange = {
@@ -967,19 +996,54 @@ fun SearchScreen(
                     cursorColor = accent
                 ),
                 trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        Text(
-                            text = "✕",
-                            color = Color(0xFF64748B),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(end = 6.dp)
+                    ) {
+                        if (query.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .bounceClick {
+                                        manager.triggerHapticFeedback(false)
+                                        query = ""
+                                    }
+                                    .clip(CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "✕",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Box(
                             modifier = Modifier
+                                .size(34.dp)
                                 .bounceClick {
                                     manager.triggerHapticFeedback(false)
-                                    query = ""
+                                    try {
+                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak song, artist or folder...")
+                                        }
+                                        voiceSearchLauncher.launch(intent)
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "Voice search is not available on this device", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                                .padding(8.dp)
-                        )
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = if (isDark) 0.20f else 0.14f))
+                                .border(1.dp, accent.copy(alpha = 0.45f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("🎙️", fontSize = 15.sp)
+                        }
                     }
                 },
                 singleLine = true
@@ -987,7 +1051,6 @@ fun SearchScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Categorized Scope Bar (Visible smoothly while typing)
             AnimatedVisibility(
                 visible = query.isNotBlank(),
                 enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(140)),
@@ -1007,7 +1070,6 @@ fun SearchScreen(
                 }
             }
 
-            // Feature #14: "Did You Mean...?" Smart Correction Pill
             AnimatedVisibility(
                 visible = query.isNotBlank() && searchResults.didYouMean != null,
                 enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(150)),
@@ -1052,7 +1114,6 @@ fun SearchScreen(
                 }
             }
 
-            // Main Body: Discovery Hub <-> Categorized Live Results
             AnimatedContent(
                 targetState = query.isBlank(),
                 transitionSpec = {
@@ -1152,7 +1213,6 @@ fun SearchScreen(
             }
         }
 
-        // Slide-Only Fast Scroller for Search Songs (All & Songs tabs)
         if (query.isNotBlank() && (selectedScopeTab == 0 || selectedScopeTab == 1) && searchResults.songs.isNotEmpty()) {
             val fastScrollSort = when (resultSortOrder) {
                 SearchResultSortOrder.MOST_PLAYED -> SongSortOrder.MOST_PLAYED
@@ -1161,14 +1221,14 @@ fun SearchScreen(
                 else -> SongSortOrder.A_TO_Z
             }
             val extraHeaderCount = if (selectedScopeTab == 0) {
-                var headers = 1 // result bar
+                var headers = 1
                 if (searchResults.artists.isNotEmpty()) headers++
                 if (searchResults.folders.isNotEmpty()) headers++
                 if (searchResults.playlists.isNotEmpty()) headers++
                 if (searchResults.albums.isNotEmpty()) headers++
                 headers
             } else {
-                1 // result bar
+                1
             }
 
             MelovishFastScroller(
@@ -1185,7 +1245,6 @@ fun SearchScreen(
             )
         }
 
-        // Feature #12: Save Search Results as Playlist Dialog
         if (showSaveSearchPlaylistDialog && searchResults.songs.isNotEmpty()) {
             AnimatedCenterDialog(
                 manager = manager,
@@ -1258,7 +1317,7 @@ fun SearchScreen(
         }
     }
 }
-
+// --- END OF PART 1 (Append Part 2 directly below this line) ---
 // =========================================================================
 // 📌 DISCOVERY HUB (Empty Search State: History, Quick Jump, 2x2 Grid, Mix, Top)
 // =========================================================================
@@ -1364,7 +1423,7 @@ private fun SearchDiscoveryHub(
             }
         }
 
-        // 2. Feature #13: Quick Jump Recent Taps Strip
+        // 2. Quick Jump Recent Taps Strip
         if (quickJumpSongs.isNotEmpty()) {
             item(key = "disc_quick_jump", contentType = "quick_jump") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1666,7 +1725,6 @@ private fun SearchLiveResultsView(
     ) { tab ->
         when (tab) {
             2 -> {
-                // Full Artists Tab
                 if (results.artists.isEmpty()) {
                     SearchEmptyStateCard(
                         query = query,
@@ -1771,7 +1829,6 @@ private fun SearchLiveResultsView(
             }
 
             3 -> {
-                // Full Folders Tab
                 if (results.folders.isEmpty()) {
                     SearchEmptyStateCard(
                         query = query,
@@ -1839,7 +1896,6 @@ private fun SearchLiveResultsView(
             }
 
             else -> {
-                // Tab 0 ("All" Unified) or Tab 1 ("Songs")
                 val hasAnyResult = if (tab == 0) {
                     results.songs.isNotEmpty() || results.artists.isNotEmpty() ||
                         results.folders.isNotEmpty() || results.playlists.isNotEmpty() ||
@@ -1861,7 +1917,6 @@ private fun SearchLiveResultsView(
                         contentPadding = PaddingValues(top = 4.dp, bottom = 152.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // Categorized horizontal strips on the "All" tab
                         if (tab == 0 && results.artists.isNotEmpty()) {
                             item(key = "cat_artists", contentType = "cat_strip") {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1946,7 +2001,6 @@ private fun SearchLiveResultsView(
                             }
                         }
 
-                        // Songs Result Header Bar: Count + Duration/Size (#16) + Sort (#11) + Shuffle (#8) + Bulk Actions (#12)
                         if (results.songs.isNotEmpty()) {
                             item(key = "songs_result_bar", contentType = "songs_result_bar") {
                                 Row(
@@ -1978,7 +2032,6 @@ private fun SearchLiveResultsView(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        // Feature #11: Sort Results Button
                                         Box {
                                             Box(
                                                 modifier = Modifier
@@ -2015,7 +2068,6 @@ private fun SearchLiveResultsView(
                                             }
                                         }
 
-                                        // Feature #8: Instant Shuffle Results Button
                                         Box(
                                             modifier = Modifier
                                                 .size(36.dp)
@@ -2031,7 +2083,6 @@ private fun SearchLiveResultsView(
                                             ShuffleActionVector(tint = accent, modifier = Modifier.size(19.dp))
                                         }
 
-                                        // Feature #12: Save as Playlist / Play All Next / Add All to Queue
                                         Box {
                                             Box(
                                                 modifier = Modifier
@@ -2568,7 +2619,6 @@ private fun SearchEmptyStateCard(
     }
 }
 
-// Feature #7: Match-Highlighted Song Row (Exact Melovish Glassmorphic Parity with UniversalSongRow)
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable

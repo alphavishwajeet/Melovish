@@ -6,7 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -74,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.media3.common.util.UnstableApi
 import coil.compose.AsyncImage
 import kotlinx.collections.immutable.ImmutableList
@@ -233,6 +233,7 @@ fun ProfileScreen(
     var editEmail by remember { mutableStateOf(manager.profileEmail) }
     var pickedImageUri by remember { mutableStateOf<Uri?>(null) }
     var showBigPicturePreview by remember { mutableStateOf(false) }
+    var showWrappedSheet by remember { mutableStateOf(false) }
     var viewingAllType by remember { mutableStateOf<String?>(null) }
     var viewingCustomTitle by remember { mutableStateOf<String?>(null) }
     var viewingCustomSongs by remember { mutableStateOf<ImmutableList<Song>>(persistentListOf()) }
@@ -246,12 +247,14 @@ fun ProfileScreen(
     val recentlyAddedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val customGroupSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
-    BackHandler(enabled = !isSelectionMode && (viewingAllType != null || showBigPicturePreview)) {
-        if (showBigPicturePreview) {
-            showBigPicturePreview = false
-        } else {
-            viewingAllType = null
-            viewingCustomTitle = null
+    BackHandler(enabled = !isSelectionMode && (showWrappedSheet || viewingAllType != null || showBigPicturePreview)) {
+        when {
+            showWrappedSheet -> showWrappedSheet = false
+            showBigPicturePreview -> showBigPicturePreview = false
+            else -> {
+                viewingAllType = null
+                viewingCustomTitle = null
+            }
         }
     }
 
@@ -339,7 +342,7 @@ fun ProfileScreen(
     }
 
     val animatedProfileBlur by animateDpAsState(
-        targetValue = if (showBigPicturePreview) 22.dp else 0.dp,
+        targetValue = if (showBigPicturePreview || showWrappedSheet) 22.dp else 0.dp,
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "profileBlurAnim"
     )
@@ -713,13 +716,39 @@ fun ProfileScreen(
                                 )
                             }
 
-                            if (ListeningStatsManager.bestStreakDays > 0) {
-                                Text(
-                                    text = "Best listening streak: ${ListeningStatsManager.bestStreakDays} ${if (ListeningStatsManager.bestStreakDays == 1) "day" else "days"}",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (ListeningStatsManager.bestStreakDays > 0) {
+                                    Text(
+                                        text = "Best listening streak: ${ListeningStatsManager.bestStreakDays} ${if (ListeningStatsManager.bestStreakDays == 1) "day" else "days"}",
+                                        color = Color(0xFF64748B),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(accent.copy(alpha = 0.16f))
+                                        .border(1.dp, accent.copy(alpha = 0.50f), RoundedCornerShape(12.dp))
+                                        .pressScale()
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            showWrappedSheet = true
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        text = "✨ Listening Wrapped",
+                                        color = accent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
                             }
                         }
                     }
@@ -1175,6 +1204,12 @@ fun ProfileScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (showWrappedSheet) {
+            Box(modifier = Modifier.zIndex(999f)) {
+                ListeningWrappedSheet(manager = manager, onDismiss = { showWrappedSheet = false })
             }
         }
 

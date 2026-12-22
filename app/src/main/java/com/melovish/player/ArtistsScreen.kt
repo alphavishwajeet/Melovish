@@ -719,7 +719,6 @@ object ArtistParsingEngine {
     }
 }
 
-// Synchronous Frame-1 Cache (Eliminates "No artists found." flash when switching tabs)
 private object ArtistsTabCache {
     private var lastKey: List<Any>? = null
     private var lastResult: ImmutableList<ArtistItem> = persistentListOf()
@@ -1119,7 +1118,7 @@ fun ArtistRulesScreen(
         }
     }
 }
-
+// --- END OF PART 1 (Append Part 2 directly below this line) ---
 // =========================================================================
 // 📌 ROOT ARTIST ACTION MODAL (AnimatedSheetContainer + Press Scale)
 // =========================================================================
@@ -1632,7 +1631,6 @@ fun ArtistsScreen(
                 .fillMaxSize()
                 .padding(horizontal = 16.dp)
         ) {
-            // Style A: Slim single-line header matching Library ("Folders & Storage")
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2074,7 +2072,7 @@ fun ArtistsScreen(
 }
 
 // =========================================================================
-// 📌 ARTIST DETAIL SCREEN (Synchronous First-Frame Sort + Fast View Morph)
+// 📌 ARTIST DETAIL SCREEN (In-Screen Fuzzy Search + Sync Sort + View Morph)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2099,9 +2097,12 @@ fun ArtistDetailScreen(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val isSelectionMode = selectedSongIds.isNotEmpty()
 
     var showSortMenu by remember { mutableStateOf(false) }
+    var isFilterVisible by remember { mutableStateOf(false) }
+    var filterQuery by remember { mutableStateOf("") }
 
     val currentSongs = remember(
         artistItem.name,
@@ -2117,8 +2118,8 @@ fun ArtistDetailScreen(
     }
     val innerSortOrder = manager.artistInnerSortOrder
 
-    val sortedSongs: ImmutableList<Song> = remember(currentSongs, innerSortOrder) {
-        when (innerSortOrder) {
+    val sortedSongs: ImmutableList<Song> = remember(currentSongs, innerSortOrder, filterQuery) {
+        val ordered = when (innerSortOrder) {
             SongSortOrder.A_TO_Z -> currentSongs.sortedBy { it.title.lowercase(Locale.getDefault()) }
             SongSortOrder.Z_TO_A -> currentSongs.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
             SongSortOrder.DURATION -> currentSongs.sortedByDescending { it.duration }
@@ -2129,7 +2130,9 @@ fun ArtistDetailScreen(
             SongSortOrder.MOST_PLAYED -> currentSongs.sortedWith(
                 compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
             )
-        }.toImmutableList()
+        }
+        if (filterQuery.isBlank()) ordered.toImmutableList()
+        else MelovishSearchEngine.filterSongsFuzzy(filterQuery, ordered)
     }
 
     var previousInnerSort by remember { mutableStateOf(innerSortOrder) }
@@ -2156,29 +2159,55 @@ fun ArtistDetailScreen(
                     GlassBackButton(isDark = isDark, onClick = onBack)
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
-                        Text(artistItem.name, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${sortedSongs.size} tracks", fontSize = 12.sp, color = Color(0xFF64748B))
+                        Text(artistItem.name, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = if (filterQuery.isNotBlank()) "${sortedSongs.size} of ${currentSongs.size} tracks" else "${sortedSongs.size} tracks",
+                            fontSize = 12.sp,
+                            color = Color(0xFF64748B)
+                        )
                     }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
+                            .bounceClick {
+                                manager.triggerHapticFeedback(false)
+                                isFilterVisible = !isFilterVisible
+                                if (!isFilterVisible) filterQuery = ""
+                            }
+                            .clip(CircleShape)
+                            .background(if (isFilterVisible || filterQuery.isNotEmpty()) accent.copy(alpha = 0.22f) else cardBg)
+                            .border(
+                                1.2.dp,
+                                if (isFilterVisible || filterQuery.isNotEmpty()) accentBorderBrush else glassBorderBrush,
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("🔍", fontSize = 14.sp)
+                    }
+
+                    Spacer(modifier = Modifier.width(5.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
                             .bounceClick { onOpenAddSongsDialog() }
                             .clip(CircleShape)
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        AddTrackActionVector(tint = accent, modifier = Modifier.size(18.dp))
+                        AddTrackActionVector(tint = accent, modifier = Modifier.size(17.dp))
                     }
 
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
 
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape)
@@ -2188,22 +2217,22 @@ fun ArtistDetailScreen(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        GridViewModeVectorIcon(mode = manager.artistInnerViewMode, tint = accent, modifier = Modifier.size(16.dp))
+                        GridViewModeVectorIcon(mode = manager.artistInnerViewMode, tint = accent, modifier = Modifier.size(15.dp))
                     }
 
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
 
                     Box {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .bounceClick { showSortMenu = true }
                                 .clip(CircleShape)
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            SortListVector(tint = accent, modifier = Modifier.size(18.dp))
+                            SortListVector(tint = accent, modifier = Modifier.size(17.dp))
                         }
 
                         GlassmorphicDropdownMenu(
@@ -2232,11 +2261,11 @@ fun ArtistDetailScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
 
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .bounceClick {
                                 if (sortedSongs.isNotEmpty()) {
                                     manager.playShuffled(sortedSongs, artistItem.name)
@@ -2247,16 +2276,59 @@ fun ArtistDetailScreen(
                             .border(1.2.dp, glassBorderBrush, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        ShuffleActionVector(tint = accent, modifier = Modifier.size(20.dp))
+                        ShuffleActionVector(tint = accent, modifier = Modifier.size(19.dp))
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            AnimatedVisibility(
+                visible = isFilterVisible,
+                enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(150)),
+                exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(120))
+            ) {
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    placeholder = { Text("Filter tracks in ${artistItem.name}...", color = Color(0xFF64748B), fontSize = 13.5.sp) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = textColor,
+                        unfocusedTextColor = textColor,
+                        focusedContainerColor = cardBg,
+                        unfocusedContainerColor = cardBg,
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = manager.getCurrentBorderColor(),
+                        cursorColor = accent
+                    ),
+                    trailingIcon = {
+                        if (filterQuery.isNotEmpty()) {
+                            Text(
+                                text = "✕",
+                                color = Color(0xFF64748B),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .bounceClick {
+                                        manager.triggerHapticFeedback(false)
+                                        filterQuery = ""
+                                    }
+                                    .padding(8.dp)
+                            )
+                        }
+                    },
+                    singleLine = true
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             if (sortedSongs.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No tracks available for this artist.", color = Color(0xFF64748B))
+                    Text(
+                        text = if (filterQuery.isNotBlank()) "No tracks matched \"$filterQuery\"." else "No tracks available for this artist.",
+                        color = Color(0xFF64748B)
+                    )
                 }
             } else {
                 AnimatedContent(
@@ -2421,13 +2493,14 @@ fun ArtistDetailScreen(
         }
 
         if (sortedSongs.isNotEmpty()) {
+            val scrollerTop = if (isFilterVisible) 128.dp else 64.dp
             if (manager.artistInnerViewMode == GridViewMode.LIST) {
                 MelovishFastScroller(
                     listState = listState,
                     itemCount = sortedSongs.size,
                     manager = manager,
                     minItemsToShow = 8,
-                    topPadding = 64.dp,
+                    topPadding = scrollerTop,
                     labelForIndex = { idx ->
                         songFastScrollLabel(sortedSongs[idx], manager.artistInnerSortOrder)
                     }
@@ -2438,7 +2511,7 @@ fun ArtistDetailScreen(
                     itemCount = sortedSongs.size,
                     manager = manager,
                     minItemsToShow = 8,
-                    topPadding = 64.dp,
+                    topPadding = scrollerTop,
                     labelForIndex = { idx ->
                         songFastScrollLabel(sortedSongs[idx], manager.artistInnerSortOrder)
                     }

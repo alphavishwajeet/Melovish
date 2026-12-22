@@ -245,6 +245,12 @@ fun SettingsScreen(
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
 
+    LaunchedEffect(Unit) {
+        LyricsEngine.init(context)
+        AutoEqManager.init(context)
+        MelovishWidgetUpdater.loadStudioPrefs(context)
+    }
+
     var activeSubScreen by remember { mutableStateOf<String?>(null) }
     var isBackupBusy by remember { mutableStateOf(false) }
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
@@ -335,6 +341,7 @@ fun SettingsScreen(
             Triple("Buds", "🎧  Buds", "Earphones / BT")
         )
     }
+    val lyricsDisplayModes = remember { listOf("Full-Screen", "Flip on Art") }
     val playerLayouts = remember { MusicPlayerLayout.values().toList() }
     val transitionEffects = remember { PagerTransitionEffect.values().toList() }
     val actionButtonModifier = remember { Modifier.width(92.dp).height(40.dp).pressScale() }
@@ -377,6 +384,15 @@ fun SettingsScreen(
                 }
                 "friend_mode" -> {
                     DualListenScreen(manager = manager, onBack = { activeSubScreen = null })
+                }
+                "auto_eq" -> {
+                    AutoEqProfilesScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+                }
+                "missing_covers" -> {
+                    MissingCoverFixerScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
+                }
+                "widget_studio" -> {
+                    WidgetStudioScreen(manager = manager, isDark = isDark, onBack = { activeSubScreen = null })
                 }
                 else -> {
                     LazyColumn(
@@ -466,7 +482,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 2. Appearance Section (Clean Full-Capsule Liquid Glass Pills + Compact Morph Nav Toggle)
+                        // 2. Appearance Section
                         item(key = "appearance_section", contentType = "appearance_card") {
                             SettingsCardSlot(
                                 position = SettingsCardPosition.SINGLE,
@@ -487,7 +503,6 @@ fun SettingsScreen(
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                // Clean Full-Capsule Apple Liquid Glass Sliding Pill (No Muddy Shadow Smudge)
                                 val selectedThemeIdx = themeModes.indexOf(manager.themeMode).coerceAtLeast(0)
                                 var themeBarWidthPx by remember { mutableIntStateOf(0) }
                                 val density = LocalDensity.current
@@ -683,6 +698,37 @@ fun SettingsScreen(
                                 ) {
                                     manager.triggerHapticFeedback(false)
                                     manager.toggleCompactNavMorph(it)
+                                }
+
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("🧩", fontSize = 20.sp)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text("Home Screen Widgets", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("Customize 4×1, 4×2 & 4×4 frosted glass widgets.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "widget_studio"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Studio", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -974,6 +1020,44 @@ fun SettingsScreen(
                                     manager.triggerHapticFeedback(false)
                                     manager.toggleWaveformSeekbar(it)
                                 }
+                            }
+                        }
+
+                        // Lyrics Display Mode Toggle (Full-Screen Immersive vs Flip on Art)
+                        item(key = "player_lyrics_mode", contentType = "section_mid_segmented") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("📜", fontSize = 20.sp)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Lyrics Display Mode", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = if (LyricsEngine.isFullScreenImmersiveMode) {
+                                                "Apple Music–style blurred full-screen overlay."
+                                            } else {
+                                                "Flips album art card into synced lyrics."
+                                            },
+                                            color = Color(0xFF64748B),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                LiquidGlassSegmentedBar(
+                                    items = lyricsDisplayModes,
+                                    selectedIndex = if (LyricsEngine.isFullScreenImmersiveMode) 0 else 1,
+                                    onItemSelected = { idx ->
+                                        manager.triggerHapticFeedback(false)
+                                        LyricsEngine.setFullScreenImmersiveMode(idx == 0)
+                                    },
+                                    manager = manager,
+                                    height = 42.dp,
+                                    cornerRadius = 21.dp,
+                                    fontSize = 12.5.sp
+                                )
                             }
                         }
 
@@ -1479,6 +1563,46 @@ fun SettingsScreen(
                             }
                         }
 
+                        item(key = "audio_auto_eq", contentType = "section_mid_action") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("🎛️", fontSize = 20.sp)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text("Per-Device Auto-EQ", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                            val autoEqSub = if (AutoEqManager.isAutoEqEnabled) {
+                                                "Active • ${AutoEqManager.activeDeviceName} (${AutoEqManager.savedProfiles.size} saved)"
+                                            } else {
+                                                "Auto-switch EQ & Bass on Bluetooth/wired connect."
+                                            }
+                                            Text(autoEqSub, color = Color(0xFF64748B), fontSize = 12.sp)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "auto_eq"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                        border = BorderStroke(1.2.dp, glassBorderBrush),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
                         item(key = "audio_equalizer_row", contentType = "section_bot_eq") {
                             SettingsCardSlot(SettingsCardPosition.BOTTOM, cardBg, glassBorderBrush) {
                                 Spacer(modifier = Modifier.height(2.dp))
@@ -1662,6 +1786,33 @@ fun SettingsScreen(
                                         shape = RoundedCornerShape(10.dp)
                                     ) {
                                         Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "content_missing_covers", contentType = "section_mid_action") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                        Text("Missing-Cover Fixer", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Fetch & embed 600×600 cover art into MP3s.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "missing_covers"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }

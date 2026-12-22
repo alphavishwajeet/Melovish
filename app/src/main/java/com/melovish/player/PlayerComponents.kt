@@ -2,7 +2,10 @@ package com.melovish.player
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -86,6 +89,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -774,8 +778,6 @@ private fun MelovishFastScrollerCore(
             }
         }
 
-        // Strict slide-only edge rail: 16dp idle sits strictly inside the screen margin (never hits Shuffle/menu buttons),
-        // and only activates scrubbing once the finger slides vertically past touchSlop (taps pass straight through).
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
@@ -1695,6 +1697,31 @@ fun EqualizerSlidersIcon(
     }
 }
 
+// Vector Synced Lyrics Icon (Speech-style Lyric Bars)
+@Composable
+fun LyricsControlIcon(
+    isActive: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    val activeAlpha by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0.85f,
+        animationSpec = MelovishMotion.effectSpring(),
+        label = "lyricsIconAlpha"
+    )
+    Canvas(modifier = modifier.size(23.dp)) {
+        val w = size.width
+        val h = size.height
+        val strokeW = 2.3f.dp.toPx()
+        val col = tint.copy(alpha = activeAlpha)
+
+        drawLine(col, Offset(w * 0.12f, h * 0.24f), Offset(w * 0.88f, h * 0.24f), strokeW, StrokeCap.Round)
+        drawLine(col, Offset(w * 0.12f, h * 0.50f), Offset(w * 0.70f, h * 0.50f), strokeW, StrokeCap.Round)
+        drawLine(col, Offset(w * 0.12f, h * 0.76f), Offset(w * 0.52f, h * 0.76f), strokeW, StrokeCap.Round)
+        drawCircle(col, radius = 2.6f.dp.toPx(), center = Offset(w * 0.82f, h * 0.74f))
+    }
+}
+
 // Triple-Line Drag Handle Icon
 @Composable
 fun ReorderDragHandle(tint: Color, modifier: Modifier = Modifier) {
@@ -1787,7 +1814,7 @@ private fun RetroCassetteReel(
     }
 }
 
-// Full Player Sheet with 7 Layouts, Static 26dp Depth Blur Behind Modals & Tap-Origin Sheets
+// Full Player Sheet with 7 Layouts, Dual-Mode Synced Lyrics, Static 26dp Depth Blur & Tap-Origin Sheets
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -1800,6 +1827,10 @@ fun FullPlayerSheet(
     val isDark = manager.isDarkMode
     val userAccent = manager.accentColor
     val monoColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+
+    LaunchedEffect(Unit) {
+        LyricsEngine.init(context)
+    }
 
     val currentQueue = remember(manager.queueVersion, manager.playbackQueue.size, manager.currentSong?.id) {
         if (manager.playbackQueue.isNotEmpty()) manager.playbackQueue.toList()
@@ -1830,6 +1861,7 @@ fun FullPlayerSheet(
     var showLyricsDialog by remember { mutableStateOf(false) }
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     var showAbLoopControls by remember { mutableStateOf(false) }
+    var isLyricsModeActive by remember { mutableStateOf(false) }
 
     LaunchedEffect(manager.currentSong?.id, currentQueue) {
         val targetIdx = currentQueue.indexOfFirst { it.id == manager.currentSong?.id }
@@ -1961,7 +1993,7 @@ fun FullPlayerSheet(
     val animOrb2 by animateColorAsState(targetPalette.meshOrb2, tween(450, easing = FastOutSlowInEasing), label = "meshOrb2")
     val animOrb3 by animateColorAsState(targetPalette.meshOrb3, tween(450, easing = FastOutSlowInEasing), label = "meshOrb3")
 
-    BackHandler(enabled = showQueueSheet || showMenuModal || showSpeedDialog || showSleepDialog || showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog) {
+    BackHandler(enabled = isLyricsModeActive || showQueueSheet || showMenuModal || showSpeedDialog || showSleepDialog || showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog) {
         when {
             showQueueSheet -> showQueueSheet = false
             showMenuModal -> showMenuModal = false
@@ -1971,8 +2003,12 @@ fun FullPlayerSheet(
             showTagEditorDialog -> showTagEditorDialog = false
             showLyricsDialog -> showLyricsDialog = false
             showAddToPlaylistDialog -> showAddToPlaylistDialog = false
+            isLyricsModeActive -> isLyricsModeActive = false
         }
     }
+
+    val showFullScreenLyrics = isLyricsModeActive && LyricsEngine.isFullScreenImmersiveMode
+    val showFlipOnArtLyrics = isLyricsModeActive && !LyricsEngine.isFullScreenImmersiveMode
 
     val isAnyPlayerDialogOpen = showMenuModal || showSpeedDialog || showSleepDialog ||
         showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog || showQueueSheet
@@ -1991,15 +2027,14 @@ fun FullPlayerSheet(
             .background(Brush.verticalGradient(listOf(animBgTop, animBgBottom)))
             .pointerInput(Unit) {
                 detectVerticalDragGestures { _, dragAmount ->
-                    if (dragAmount > 38f && !isAnyPlayerDialogOpen && !showQueueSheet) {
+                    if (dragAmount > 38f && !isAnyPlayerDialogOpen && !showQueueSheet && !showFullScreenLyrics) {
                         onDismiss()
-                    } else if (dragAmount < -38f && !isAnyPlayerDialogOpen && !showQueueSheet) {
+                    } else if (dragAmount < -38f && !isAnyPlayerDialogOpen && !showQueueSheet && !showFullScreenLyrics) {
                         showQueueSheet = true
                     }
                 }
             }
     ) {
-        // Glass Layout: Full-Screen Blurred Album Art Backdrop
         if (isGlassLayout && safeBackdropBitmap != null) {
             Image(
                 bitmap = safeBackdropBitmap.asImageBitmap(),
@@ -2025,10 +2060,9 @@ fun FullPlayerSheet(
             )
         }
 
-        // Animated Mesh Background Aura Layer (Pauses & blurs cleanly while any dialog is open)
         if (manager.isAnimatedBackgroundEnabled) {
             AnimatedMeshBackdrop(
-                isPlaying = manager.isPlaying && !isAnyPlayerDialogOpen,
+                isPlaying = manager.isPlaying && !isAnyPlayerDialogOpen && !showFullScreenLyrics,
                 orb1Color = if (isGlassLayout) animOrb1.copy(alpha = 0.24f) else animOrb1,
                 orb2Color = if (isGlassLayout) animOrb2.copy(alpha = 0.20f) else animOrb2,
                 orb3Color = if (isGlassLayout) animOrb3.copy(alpha = 0.18f) else animOrb3,
@@ -2088,7 +2122,7 @@ fun FullPlayerSheet(
 
                 val isCurrentActiveTrack = pageSong.id == manager.currentSong?.id
                 val isThisSongPlaying = manager.isPlaying && isCurrentActiveTrack
-                val isReactivePulseActive = isThisSongPlaying && manager.isReactiveGlowEnabled && !isAnyPlayerDialogOpen
+                val isReactivePulseActive = isThisSongPlaying && manager.isReactiveGlowEnabled && !isAnyPlayerDialogOpen && !showFullScreenLyrics
 
                 val playPauseArtScale by animateFloatAsState(
                     targetValue = if (isThisSongPlaying) 1.0f else 0.84f,
@@ -2102,8 +2136,8 @@ fun FullPlayerSheet(
                 )
 
                 val discAngleState = remember(pageSong.id) { mutableFloatStateOf(0f) }
-                LaunchedEffect(isThisSongPlaying, activeLayout, isAnyPlayerDialogOpen) {
-                    if (isThisSongPlaying && !isAnyPlayerDialogOpen && (activeLayout == MusicPlayerLayout.VINYL || activeLayout == MusicPlayerLayout.RETRO)) {
+                LaunchedEffect(isThisSongPlaying, activeLayout, isAnyPlayerDialogOpen, showFullScreenLyrics) {
+                    if (isThisSongPlaying && !isAnyPlayerDialogOpen && !showFullScreenLyrics && (activeLayout == MusicPlayerLayout.VINYL || activeLayout == MusicPlayerLayout.RETRO)) {
                         var lastNanos = 0L
                         val degPerSec = if (activeLayout == MusicPlayerLayout.RETRO) 72f else 36f
                         while (isActive) {
@@ -2174,540 +2208,115 @@ fun FullPlayerSheet(
                             .padding(top = 4.dp, bottom = 12.dp)
                     }
                 ) {
-                    when (activeLayout) {
-                        MusicPlayerLayout.EDGE -> {
-                            Row(
+                    if (showFlipOnArtLyrics) {
+                        // Option A: Flip-Over-Album-Art Synced Lyrics Card (Works across all 7 layouts)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (activeLayout == MusicPlayerLayout.EDGE) Modifier.padding(horizontal = 24.dp) else Modifier)
+                                .padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CurvedBackArrowIcon(
+                                tint = effectiveTextPrimary,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp)
-                                    .padding(bottom = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CurvedBackArrowIcon(
-                                    tint = effectiveTextPrimary,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .bounceClick {
-                                            manager.triggerHapticFeedback(false)
-                                            onDismiss()
-                                        }
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(42.dp)
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(effectiveTextSecondary.copy(alpha = 0.4f))
-                                        .clickable { onDismiss() }
-                                )
-                                Text(
-                                    text = "•••",
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = effectiveTextPrimary,
-                                    modifier = Modifier.bounceClick {
+                                    .size(24.dp)
+                                    .bounceClick {
                                         manager.triggerHapticFeedback(false)
-                                        showMenuModal = true
+                                        onDismiss()
                                     }
-                                )
-                            }
-
-                            val artAspectRatio = remember(safePageBmp) {
-                                if (safePageBmp != null && safePageBmp.width > 0 && safePageBmp.height > 0) {
-                                    (safePageBmp.width.toFloat() / safePageBmp.height.toFloat()).coerceIn(0.65f, 1.8f)
-                                } else {
-                                    1f
-                                }
-                            }
-
+                            )
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1.15f)
-                                    .padding(top = 4.dp)
-                                    .clipToBounds()
-                                    .pointerInput(pageSong.id) {
-                                        detectTapGestures(
-                                            onDoubleTap = { tapOffset ->
-                                                manager.triggerHapticFeedback(true)
-                                                if (tapOffset.x < size.width / 2f) {
-                                                    showSeekLeftAnim = true
-                                                    manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                } else {
-                                                    showSeekRightAnim = true
-                                                    manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                }
-                                            }
-                                        )
-                                    },
-                                contentAlignment = Alignment.TopCenter
-                            ) {
-                                Box(
+                                    .width(42.dp)
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                    .clickable { onDismiss() }
+                            )
+                            Text(
+                                text = "•••",
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Black,
+                                color = effectiveTextPrimary,
+                                modifier = Modifier.bounceClick {
+                                    manager.triggerHapticFeedback(false)
+                                    showMenuModal = true
+                                }
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1.12f)
+                                .then(if (activeLayout == MusicPlayerLayout.EDGE) Modifier.padding(horizontal = 20.dp) else Modifier)
+                                .padding(vertical = 6.dp)
+                        ) {
+                            FlipOverArtLyricsCard(
+                                song = pageSong,
+                                manager = manager,
+                                accent = userAccent,
+                                textColor = effectiveTextPrimary,
+                                isDark = isDark || isGlassLayout,
+                                onClose = { isLyricsModeActive = false }
+                            )
+                        }
+                    } else {
+                        when (activeLayout) {
+                            MusicPlayerLayout.EDGE -> {
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .aspectRatio(artAspectRatio)
-                                        .reactiveBeatArtScale(
-                                            baseScale = edgePlayPauseScale,
-                                            isPulseActive = isReactivePulseActive,
-                                            compositingOffscreen = true
-                                        )
-                                        .drawWithContent {
-                                            drawContent()
-                                            drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    0.0f to Color.Black,
-                                                    0.82f to Color.Black,
-                                                    0.90f to Color.Black.copy(alpha = 0.62f),
-                                                    0.96f to Color.Black.copy(alpha = 0.18f),
-                                                    1.0f to Color.Transparent
-                                                ),
-                                                blendMode = BlendMode.DstIn
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
+                                        .padding(horizontal = 24.dp)
+                                        .padding(bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (safePageBmp != null) {
-                                        Image(
-                                            bitmap = safePageBmp.asImageBitmap(),
-                                            contentDescription = "Art",
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(animSurface),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text("🎵", fontSize = 110.sp)
-                                        }
-                                    }
-
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
-                                }
-                            }
-                        }
-
-                        MusicPlayerLayout.VINYL -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CurvedBackArrowIcon(
-                                    tint = effectiveTextPrimary,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .bounceClick {
-                                            manager.triggerHapticFeedback(false)
-                                            onDismiss()
-                                        }
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(42.dp)
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(effectiveTextSecondary.copy(alpha = 0.4f))
-                                        .clickable { onDismiss() }
-                                )
-                                Text(
-                                    text = "•••",
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = effectiveTextPrimary,
-                                    modifier = Modifier.bounceClick {
-                                        manager.triggerHapticFeedback(false)
-                                        showMenuModal = true
-                                    }
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1.15f)
-                                    .padding(vertical = 4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                ReactiveAlbumGlowHalo(
-                                    isActiveGlow = isReactivePulseActive,
-                                    glowTint = glowTint,
-                                    userAccent = userAccent,
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .aspectRatio(1f)
-                                )
-
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .aspectRatio(1f)
-                                        .reactiveBeatArtScale(
-                                            baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
-                                        )
-                                        .shadow(if (isThisSongPlaying) 22.dp else 10.dp, CircleShape, spotColor = userAccent)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF12141A))
-                                        .border(2.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                                        .pointerInput(pageSong.id) {
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    if (tapOffset.x < size.width / 2f) {
-                                                        showSeekLeftAnim = true
-                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                    } else {
-                                                        showSeekRightAnim = true
-                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                    }
-                                                }
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
+                                    CurvedBackArrowIcon(
+                                        tint = effectiveTextPrimary,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .bounceClick {
+                                                manager.triggerHapticFeedback(false)
+                                                onDismiss()
+                                            }
+                                    )
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer { rotationZ = discAngleState.floatValue },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Canvas(modifier = Modifier.fillMaxSize()) {
-                                            val r = size.minDimension / 2f
-                                            for (step in 1..6) {
-                                                val gr = r * (0.68f + step * 0.045f)
-                                                drawCircle(
-                                                    color = Color.White.copy(alpha = 0.07f),
-                                                    radius = gr,
-                                                    style = Stroke(width = 1.dp.toPx())
-                                                )
-                                            }
-                                            drawCircle(
-                                                brush = Brush.sweepGradient(
-                                                    listOf(
-                                                        Color.Transparent,
-                                                        Color.White.copy(alpha = 0.14f),
-                                                        Color.Transparent,
-                                                        Color.White.copy(alpha = 0.10f),
-                                                        Color.Transparent
-                                                    )
-                                                ),
-                                                radius = r
-                                            )
-                                        }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize(0.66f)
-                                                .clip(CircleShape)
-                                                .background(animSurface)
-                                                .border(2.dp, Color.Black.copy(alpha = 0.55f), CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (safePageBmp != null) {
-                                                Image(
-                                                    bitmap = safePageBmp.asImageBitmap(),
-                                                    contentDescription = "Vinyl Art",
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            } else {
-                                                Text("🎵", fontSize = 68.sp)
-                                            }
-                                        }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFFE2E8F0).copy(alpha = 0.90f))
-                                                .border(1.5.dp, Color.Black.copy(alpha = 0.35f), CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(10.dp)
-                                                    .clip(CircleShape)
-                                                    .background(animBgBottom)
-                                            )
-                                        }
-                                    }
-
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
-                                }
-                            }
-                        }
-
-                        MusicPlayerLayout.MINIMAL -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CurvedBackArrowIcon(
-                                    tint = effectiveTextPrimary,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .bounceClick {
-                                            manager.triggerHapticFeedback(false)
-                                            onDismiss()
-                                        }
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(42.dp)
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(effectiveTextSecondary.copy(alpha = 0.4f))
-                                        .clickable { onDismiss() }
-                                )
-                                Text(
-                                    text = "•••",
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = effectiveTextPrimary,
-                                    modifier = Modifier.bounceClick {
-                                        manager.triggerHapticFeedback(false)
-                                        showMenuModal = true
-                                    }
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1.05f)
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                ReactiveAlbumGlowHalo(
-                                    isActiveGlow = isReactivePulseActive,
-                                    glowTint = glowTint,
-                                    userAccent = userAccent,
-                                    maxGlowAlpha = 0.46f,
-                                    maxAccentAlpha = 0.26f,
-                                    modifier = Modifier
-                                        .fillMaxHeight(0.84f)
-                                        .aspectRatio(1f)
-                                )
-
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight(0.82f)
-                                        .aspectRatio(1f)
-                                        .reactiveBeatArtScale(
-                                            baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
-                                        )
-                                        .shadow(if (isThisSongPlaying) 18.dp else 8.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
-                                        .clip(RoundedCornerShape(24.dp))
-                                        .background(animSurface)
-                                        .border(1.2.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
-                                        .pointerInput(pageSong.id) {
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    if (tapOffset.x < size.width / 2f) {
-                                                        showSeekLeftAnim = true
-                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                    } else {
-                                                        showSeekRightAnim = true
-                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                    }
-                                                }
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (safePageBmp != null) {
-                                        Image(
-                                            bitmap = safePageBmp.asImageBitmap(),
-                                            contentDescription = "Art",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text("🎵", fontSize = 86.sp)
-                                    }
-
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
-                                }
-                            }
-                        }
-
-                        MusicPlayerLayout.GLASS -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CurvedBackArrowIcon(
-                                    tint = Color.White,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .bounceClick {
-                                            manager.triggerHapticFeedback(false)
-                                            onDismiss()
-                                        }
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(42.dp)
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(Color.White.copy(alpha = 0.50f))
-                                        .clickable { onDismiss() }
-                                )
-                                Text(
-                                    text = "•••",
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = Color.White,
-                                    modifier = Modifier.bounceClick {
-                                        manager.triggerHapticFeedback(false)
-                                        showMenuModal = true
-                                    }
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1.08f)
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight(0.92f)
-                                        .aspectRatio(1f)
-                                        .reactiveBeatArtScale(
-                                            baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
-                                        )
-                                        .shadow(24.dp, RoundedCornerShape(28.dp), spotColor = Color.Black)
-                                        .clip(RoundedCornerShape(28.dp))
-                                        .background(Color.White.copy(alpha = 0.14f))
-                                        .border(
-                                            1.6.dp,
-                                            Brush.linearGradient(
-                                                listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.15f))
-                                            ),
-                                            RoundedCornerShape(28.dp)
-                                        )
-                                        .pointerInput(pageSong.id) {
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    if (tapOffset.x < size.width / 2f) {
-                                                        showSeekLeftAnim = true
-                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                    } else {
-                                                        showSeekRightAnim = true
-                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                    }
-                                                }
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (safePageBmp != null) {
-                                        Image(
-                                            bitmap = safePageBmp.asImageBitmap(),
-                                            contentDescription = "Glass Art",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text("🎵", fontSize = 96.sp)
-                                    }
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
-                                }
-                            }
-                        }
-
-                        MusicPlayerLayout.FLOATING -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CurvedBackArrowIcon(
-                                    tint = effectiveTextPrimary,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .bounceClick {
-                                            manager.triggerHapticFeedback(false)
-                                            onDismiss()
-                                        }
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(manager.getCurrentSurfaceColor())
-                                        .border(1.dp, manager.getGlassBorderBrush(), RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
+                                            .width(42.dp)
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                            .clickable { onDismiss() }
+                                    )
                                     Text(
-                                        text = "${pageSong.audioFormat} • ${pageSong.bitDepth}-bit",
-                                        color = userAccent,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.ExtraBold
+                                        text = "•••",
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = effectiveTextPrimary,
+                                        modifier = Modifier.bounceClick {
+                                            manager.triggerHapticFeedback(false)
+                                            showMenuModal = true
+                                        }
                                     )
                                 }
-                                Text(
-                                    text = "•••",
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = effectiveTextPrimary,
-                                    modifier = Modifier.bounceClick {
-                                        manager.triggerHapticFeedback(false)
-                                        showMenuModal = true
-                                    }
-                                )
-                            }
 
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1.12f)
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                ReactiveAlbumGlowHalo(
-                                    isActiveGlow = isReactivePulseActive,
-                                    glowTint = glowTint,
-                                    userAccent = userAccent,
-                                    maxGlowAlpha = 0.45f,
-                                    scaleMultiplier = 0.14f,
-                                    baseScale = 1.04f,
-                                    includeAccentStop = false,
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.92f)
-                                        .fillMaxHeight(0.92f)
-                                )
+                                val artAspectRatio = remember(safePageBmp) {
+                                    if (safePageBmp != null && safePageBmp.width > 0 && safePageBmp.height > 0) {
+                                        (safePageBmp.width.toFloat() / safePageBmp.height.toFloat()).coerceIn(0.65f, 1.8f)
+                                    } else {
+                                        1f
+                                    }
+                                }
 
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxHeight(0.94f)
-                                        .aspectRatio(0.92f)
-                                        .reactiveBeatArtScale(
-                                            baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
-                                        )
-                                        .shadow(if (isThisSongPlaying) 28.dp else 12.dp, RoundedCornerShape(30.dp), spotColor = userAccent)
-                                        .clip(RoundedCornerShape(30.dp))
-                                        .background(animSurface)
-                                        .border(
-                                            2.dp,
-                                            Brush.linearGradient(
-                                                listOf(Color.White.copy(alpha = 0.65f), userAccent.copy(alpha = 0.35f), Color.White.copy(alpha = 0.15f))
-                                            ),
-                                            RoundedCornerShape(30.dp)
-                                        )
+                                        .fillMaxWidth()
+                                        .weight(1.15f)
+                                        .padding(top = 4.dp)
+                                        .clipToBounds()
                                         .pointerInput(pageSong.id) {
                                             detectTapGestures(
                                                 onDoubleTap = { tapOffset ->
@@ -2722,261 +2331,743 @@ fun FullPlayerSheet(
                                                 }
                                             )
                                         },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (safePageBmp != null) {
-                                        Image(
-                                            bitmap = safePageBmp.asImageBitmap(),
-                                            contentDescription = "Floating Art",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text("🎵", fontSize = 100.sp)
-                                    }
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
-                                }
-                            }
-                        }
-
-                        MusicPlayerLayout.RETRO -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CurvedBackArrowIcon(
-                                    tint = effectiveTextPrimary,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .bounceClick {
-                                            manager.triggerHapticFeedback(false)
-                                            onDismiss()
-                                        }
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(42.dp)
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(effectiveTextSecondary.copy(alpha = 0.4f))
-                                        .clickable { onDismiss() }
-                                )
-                                Text(
-                                    text = "•••",
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = effectiveTextPrimary,
-                                    modifier = Modifier.bounceClick {
-                                        manager.triggerHapticFeedback(false)
-                                        showMenuModal = true
-                                    }
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1.10f)
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(1.42f)
-                                        .reactiveBeatArtScale(
-                                            baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
-                                        )
-                                        .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
-                                        .clip(RoundedCornerShape(24.dp))
-                                        .background(if (isDark) Color(0xCC181B26) else Color(0xDD1E293B))
-                                        .border(
-                                            1.8.dp,
-                                            Brush.linearGradient(
-                                                listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.12f))
-                                            ),
-                                            RoundedCornerShape(24.dp)
-                                        )
-                                        .pointerInput(pageSong.id) {
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    if (tapOffset.x < size.width / 2f) {
-                                                        showSeekLeftAnim = true
-                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                    } else {
-                                                        showSeekRightAnim = true
-                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                    }
-                                                }
-                                            )
-                                        }
-                                        .padding(14.dp)
+                                    contentAlignment = Alignment.TopCenter
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(Color(0xFF0F172A)),
+                                            .fillMaxWidth()
+                                            .aspectRatio(artAspectRatio)
+                                            .reactiveBeatArtScale(
+                                                baseScale = edgePlayPauseScale,
+                                                isPulseActive = isReactivePulseActive,
+                                                compositingOffscreen = true
+                                            )
+                                            .drawWithContent {
+                                                drawContent()
+                                                drawRect(
+                                                    brush = Brush.verticalGradient(
+                                                        0.0f to Color.Black,
+                                                        0.82f to Color.Black,
+                                                        0.90f to Color.Black.copy(alpha = 0.62f),
+                                                        0.96f to Color.Black.copy(alpha = 0.18f),
+                                                        1.0f to Color.Transparent
+                                                    ),
+                                                    blendMode = BlendMode.DstIn
+                                                )
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (safePageBmp != null) {
                                             Image(
                                                 bitmap = safePageBmp.asImageBitmap(),
-                                                contentDescription = "Cassette Label",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .graphicsLayer { alpha = 0.72f }
+                                                contentDescription = "Art",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier.fillMaxSize()
                                             )
-                                        }
-
-                                        Row(
-                                            modifier = Modifier
-                                                .align(Alignment.TopCenter)
-                                                .fillMaxWidth()
-                                                .background(Color.Black.copy(alpha = 0.55f))
-                                                .padding(horizontal = 12.dp, vertical = 5.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text("SIDE A • HI-FI", color = Color.White.copy(alpha = 0.85f), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
-                                            Text(pageSong.audioFormat, color = userAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
-                                        }
-
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth(0.84f)
-                                                .height(66.dp)
-                                                .clip(RoundedCornerShape(33.dp))
-                                                .background(Color.Black.copy(alpha = 0.68f))
-                                                .border(1.2.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(33.dp))
-                                                .padding(horizontal = 14.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            RetroCassetteReel(angleProvider = { discAngleState.floatValue }, accent = userAccent, modifier = Modifier.size(48.dp))
+                                        } else {
                                             Box(
                                                 modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(14.dp)
-                                                    .padding(horizontal = 10.dp)
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .background(Color.White.copy(alpha = 0.14f))
-                                                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
-                                            )
-                                            RetroCassetteReel(angleProvider = { discAngleState.floatValue }, accent = userAccent, modifier = Modifier.size(48.dp))
+                                                    .fillMaxSize()
+                                                    .background(animSurface),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("🎵", fontSize = 110.sp)
+                                            }
                                         }
 
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomCenter)
-                                                .fillMaxWidth(0.56f)
-                                                .height(14.dp)
-                                                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                                                .background(Color.Black.copy(alpha = 0.65f))
-                                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                                        )
+                                        DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
                                     }
-
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
                                 }
                             }
-                        }
 
-                        else -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CurvedBackArrowIcon(
-                                    tint = effectiveTextPrimary,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .bounceClick {
+                            MusicPlayerLayout.VINYL -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CurvedBackArrowIcon(
+                                        tint = effectiveTextPrimary,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .bounceClick {
+                                                manager.triggerHapticFeedback(false)
+                                                onDismiss()
+                                            }
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(42.dp)
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                            .clickable { onDismiss() }
+                                    )
+                                    Text(
+                                        text = "•••",
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = effectiveTextPrimary,
+                                        modifier = Modifier.bounceClick {
                                             manager.triggerHapticFeedback(false)
-                                            onDismiss()
+                                            showMenuModal = true
                                         }
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(42.dp)
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(effectiveTextSecondary.copy(alpha = 0.4f))
-                                        .clickable { onDismiss() }
-                                )
-                                Text(
-                                    text = "•••",
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = effectiveTextPrimary,
-                                    modifier = Modifier.bounceClick {
-                                        manager.triggerHapticFeedback(false)
-                                        showMenuModal = true
-                                    }
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1.15f)
-                                    .padding(vertical = 4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                ReactiveAlbumGlowHalo(
-                                    isActiveGlow = isReactivePulseActive,
-                                    glowTint = glowTint,
-                                    userAccent = userAccent,
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .aspectRatio(1f)
-                                )
+                                    )
+                                }
 
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxHeight()
-                                        .aspectRatio(1f)
-                                        .reactiveBeatArtScale(
-                                            baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
-                                        )
-                                        .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(32.dp), spotColor = userAccent)
-                                        .clip(RoundedCornerShape(32.dp))
-                                        .background(animSurface)
-                                        .border(1.5.dp, Color(0x33FFFFFF), RoundedCornerShape(32.dp))
-                                        .pointerInput(pageSong.id) {
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    if (tapOffset.x < size.width / 2f) {
-                                                        showSeekLeftAnim = true
-                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                    } else {
-                                                        showSeekRightAnim = true
-                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                    }
-                                                }
-                                            )
-                                        },
+                                        .fillMaxWidth()
+                                        .weight(1.15f)
+                                        .padding(vertical = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (safePageBmp != null) {
-                                        Image(
-                                            bitmap = safePageBmp.asImageBitmap(),
-                                            contentDescription = "Art",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text("🎵", fontSize = 110.sp)
-                                    }
+                                    ReactiveAlbumGlowHalo(
+                                        isActiveGlow = isReactivePulseActive,
+                                        glowTint = glowTint,
+                                        userAccent = userAccent,
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .aspectRatio(1f)
+                                    )
 
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .aspectRatio(1f)
+                                            .reactiveBeatArtScale(
+                                                baseScale = playPauseArtScale,
+                                                isPulseActive = isReactivePulseActive
+                                            )
+                                            .shadow(if (isThisSongPlaying) 22.dp else 10.dp, CircleShape, spotColor = userAccent)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF12141A))
+                                            .border(2.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                            .pointerInput(pageSong.id) {
+                                                detectTapGestures(
+                                                    onDoubleTap = { tapOffset ->
+                                                        manager.triggerHapticFeedback(true)
+                                                        if (tapOffset.x < size.width / 2f) {
+                                                            showSeekLeftAnim = true
+                                                            manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
+                                                        } else {
+                                                            showSeekRightAnim = true
+                                                            manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
+                                                        }
+                                                    }
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer { rotationZ = discAngleState.floatValue },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                                val r = size.minDimension / 2f
+                                                for (step in 1..6) {
+                                                    val gr = r * (0.68f + step * 0.045f)
+                                                    drawCircle(
+                                                        color = Color.White.copy(alpha = 0.07f),
+                                                        radius = gr,
+                                                        style = Stroke(width = 1.dp.toPx())
+                                                    )
+                                                }
+                                                drawCircle(
+                                                    brush = Brush.sweepGradient(
+                                                        listOf(
+                                                            Color.Transparent,
+                                                            Color.White.copy(alpha = 0.14f),
+                                                            Color.Transparent,
+                                                            Color.White.copy(alpha = 0.10f),
+                                                            Color.Transparent
+                                                        )
+                                                    ),
+                                                    radius = r
+                                                )
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize(0.66f)
+                                                    .clip(CircleShape)
+                                                    .background(animSurface)
+                                                    .border(2.dp, Color.Black.copy(alpha = 0.55f), CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (safePageBmp != null) {
+                                                    Image(
+                                                        bitmap = safePageBmp.asImageBitmap(),
+                                                        contentDescription = "Vinyl Art",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                } else {
+                                                    Text("🎵", fontSize = 68.sp)
+                                                }
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFFE2E8F0).copy(alpha = 0.90f))
+                                                    .border(1.5.dp, Color.Black.copy(alpha = 0.35f), CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(10.dp)
+                                                        .clip(CircleShape)
+                                                        .background(animBgBottom)
+                                                )
+                                            }
+                                        }
+
+                                        DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    }
+                                }
+                            }
+
+                            MusicPlayerLayout.MINIMAL -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CurvedBackArrowIcon(
+                                        tint = effectiveTextPrimary,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .bounceClick {
+                                                manager.triggerHapticFeedback(false)
+                                                onDismiss()
+                                            }
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(42.dp)
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                            .clickable { onDismiss() }
+                                    )
+                                    Text(
+                                        text = "•••",
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = effectiveTextPrimary,
+                                        modifier = Modifier.bounceClick {
+                                            manager.triggerHapticFeedback(false)
+                                            showMenuModal = true
+                                        }
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1.05f)
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    ReactiveAlbumGlowHalo(
+                                        isActiveGlow = isReactivePulseActive,
+                                        glowTint = glowTint,
+                                        userAccent = userAccent,
+                                        maxGlowAlpha = 0.46f,
+                                        maxAccentAlpha = 0.26f,
+                                        modifier = Modifier
+                                            .fillMaxHeight(0.84f)
+                                            .aspectRatio(1f)
+                                    )
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight(0.82f)
+                                            .aspectRatio(1f)
+                                            .reactiveBeatArtScale(
+                                                baseScale = playPauseArtScale,
+                                                isPulseActive = isReactivePulseActive
+                                            )
+                                            .shadow(if (isThisSongPlaying) 18.dp else 8.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
+                                            .clip(RoundedCornerShape(24.dp))
+                                            .background(animSurface)
+                                            .border(1.2.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
+                                            .pointerInput(pageSong.id) {
+                                                detectTapGestures(
+                                                    onDoubleTap = { tapOffset ->
+                                                        manager.triggerHapticFeedback(true)
+                                                        if (tapOffset.x < size.width / 2f) {
+                                                            showSeekLeftAnim = true
+                                                            manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
+                                                        } else {
+                                                            showSeekRightAnim = true
+                                                            manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
+                                                        }
+                                                    }
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (safePageBmp != null) {
+                                            Image(
+                                                bitmap = safePageBmp.asImageBitmap(),
+                                                contentDescription = "Art",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text("🎵", fontSize = 86.sp)
+                                        }
+
+                                        DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    }
+                                }
+                            }
+
+                            MusicPlayerLayout.GLASS -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CurvedBackArrowIcon(
+                                        tint = Color.White,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .bounceClick {
+                                                manager.triggerHapticFeedback(false)
+                                                onDismiss()
+                                            }
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(42.dp)
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(Color.White.copy(alpha = 0.50f))
+                                            .clickable { onDismiss() }
+                                    )
+                                    Text(
+                                        text = "•••",
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color.White,
+                                        modifier = Modifier.bounceClick {
+                                            manager.triggerHapticFeedback(false)
+                                            showMenuModal = true
+                                        }
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1.08f)
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight(0.92f)
+                                            .aspectRatio(1f)
+                                            .reactiveBeatArtScale(
+                                                baseScale = playPauseArtScale,
+                                                isPulseActive = isReactivePulseActive
+                                            )
+                                            .shadow(24.dp, RoundedCornerShape(28.dp), spotColor = Color.Black)
+                                            .clip(RoundedCornerShape(28.dp))
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .border(
+                                                1.6.dp,
+                                                Brush.linearGradient(
+                                                    listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.15f))
+                                                ),
+                                                RoundedCornerShape(28.dp)
+                                            )
+                                            .pointerInput(pageSong.id) {
+                                                detectTapGestures(
+                                                    onDoubleTap = { tapOffset ->
+                                                        manager.triggerHapticFeedback(true)
+                                                        if (tapOffset.x < size.width / 2f) {
+                                                            showSeekLeftAnim = true
+                                                            manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
+                                                        } else {
+                                                            showSeekRightAnim = true
+                                                            manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
+                                                        }
+                                                    }
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (safePageBmp != null) {
+                                            Image(
+                                                bitmap = safePageBmp.asImageBitmap(),
+                                                contentDescription = "Glass Art",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text("🎵", fontSize = 96.sp)
+                                        }
+                                        DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    }
+                                }
+                            }
+
+                            MusicPlayerLayout.FLOATING -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CurvedBackArrowIcon(
+                                        tint = effectiveTextPrimary,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .bounceClick {
+                                                manager.triggerHapticFeedback(false)
+                                                onDismiss()
+                                            }
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(manager.getCurrentSurfaceColor())
+                                            .border(1.dp, manager.getGlassBorderBrush(), RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "${pageSong.audioFormat} • ${pageSong.bitDepth}-bit",
+                                            color = userAccent,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    Text(
+                                        text = "•••",
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = effectiveTextPrimary,
+                                        modifier = Modifier.bounceClick {
+                                            manager.triggerHapticFeedback(false)
+                                            showMenuModal = true
+                                        }
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1.12f)
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    ReactiveAlbumGlowHalo(
+                                        isActiveGlow = isReactivePulseActive,
+                                        glowTint = glowTint,
+                                        userAccent = userAccent,
+                                        maxGlowAlpha = 0.45f,
+                                        scaleMultiplier = 0.14f,
+                                        baseScale = 1.04f,
+                                        includeAccentStop = false,
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.92f)
+                                            .fillMaxHeight(0.92f)
+                                    )
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight(0.94f)
+                                            .aspectRatio(0.92f)
+                                            .reactiveBeatArtScale(
+                                                baseScale = playPauseArtScale,
+                                                isPulseActive = isReactivePulseActive
+                                            )
+                                            .shadow(if (isThisSongPlaying) 28.dp else 12.dp, RoundedCornerShape(30.dp), spotColor = userAccent)
+                                            .clip(RoundedCornerShape(30.dp))
+                                            .background(animSurface)
+                                            .border(
+                                                2.dp,
+                                                Brush.linearGradient(
+                                                    listOf(Color.White.copy(alpha = 0.65f), userAccent.copy(alpha = 0.35f), Color.White.copy(alpha = 0.15f))
+                                                ),
+                                                RoundedCornerShape(30.dp)
+                                            )
+                                            .pointerInput(pageSong.id) {
+                                                detectTapGestures(
+                                                    onDoubleTap = { tapOffset ->
+                                                        manager.triggerHapticFeedback(true)
+                                                        if (tapOffset.x < size.width / 2f) {
+                                                            showSeekLeftAnim = true
+                                                            manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
+                                                        } else {
+                                                            showSeekRightAnim = true
+                                                            manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
+                                                        }
+                                                    }
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (safePageBmp != null) {
+                                            Image(
+                                                bitmap = safePageBmp.asImageBitmap(),
+                                                contentDescription = "Floating Art",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text("🎵", fontSize = 100.sp)
+                                        }
+                                        DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    }
+                                }
+                            }
+
+                            MusicPlayerLayout.RETRO -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CurvedBackArrowIcon(
+                                        tint = effectiveTextPrimary,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .bounceClick {
+                                                manager.triggerHapticFeedback(false)
+                                                onDismiss()
+                                            }
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(42.dp)
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                            .clickable { onDismiss() }
+                                    )
+                                    Text(
+                                        text = "•••",
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = effectiveTextPrimary,
+                                        modifier = Modifier.bounceClick {
+                                            manager.triggerHapticFeedback(false)
+                                            showMenuModal = true
+                                        }
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1.10f)
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1.42f)
+                                            .reactiveBeatArtScale(
+                                                baseScale = playPauseArtScale,
+                                                isPulseActive = isReactivePulseActive
+                                            )
+                                            .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
+                                            .clip(RoundedCornerShape(24.dp))
+                                            .background(if (isDark) Color(0xCC181B26) else Color(0xDD1E293B))
+                                            .border(
+                                                1.8.dp,
+                                                Brush.linearGradient(
+                                                    listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.12f))
+                                                ),
+                                                RoundedCornerShape(24.dp)
+                                            )
+                                            .pointerInput(pageSong.id) {
+                                                detectTapGestures(
+                                                    onDoubleTap = { tapOffset ->
+                                                        manager.triggerHapticFeedback(true)
+                                                        if (tapOffset.x < size.width / 2f) {
+                                                            showSeekLeftAnim = true
+                                                            manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
+                                                        } else {
+                                                            showSeekRightAnim = true
+                                                            manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            .padding(14.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(Color(0xFF0F172A)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (safePageBmp != null) {
+                                                Image(
+                                                    bitmap = safePageBmp.asImageBitmap(),
+                                                    contentDescription = "Cassette Label",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .graphicsLayer { alpha = 0.72f }
+                                                )
+                                            }
+
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopCenter)
+                                                    .fillMaxWidth()
+                                                    .background(Color.Black.copy(alpha = 0.55f))
+                                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("SIDE A • HI-FI", color = Color.White.copy(alpha = 0.85f), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+                                                Text(pageSong.audioFormat, color = userAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+                                            }
+
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.84f)
+                                                    .height(66.dp)
+                                                    .clip(RoundedCornerShape(33.dp))
+                                                    .background(Color.Black.copy(alpha = 0.68f))
+                                                    .border(1.2.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(33.dp))
+                                                    .padding(horizontal = 14.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                RetroCassetteReel(angleProvider = { discAngleState.floatValue }, accent = userAccent, modifier = Modifier.size(48.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(14.dp)
+                                                        .padding(horizontal = 10.dp)
+                                                        .clip(RoundedCornerShape(7.dp))
+                                                        .background(Color.White.copy(alpha = 0.14f))
+                                                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
+                                                )
+                                                RetroCassetteReel(angleProvider = { discAngleState.floatValue }, accent = userAccent, modifier = Modifier.size(48.dp))
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .fillMaxWidth(0.56f)
+                                                    .height(14.dp)
+                                                    .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                                    .background(Color.Black.copy(alpha = 0.65f))
+                                                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                            )
+                                        }
+
+                                        DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    }
+                                }
+                            }
+
+                            else -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CurvedBackArrowIcon(
+                                        tint = effectiveTextPrimary,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .bounceClick {
+                                                manager.triggerHapticFeedback(false)
+                                                onDismiss()
+                                            }
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(42.dp)
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                            .clickable { onDismiss() }
+                                    )
+                                    Text(
+                                        text = "•••",
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = effectiveTextPrimary,
+                                        modifier = Modifier.bounceClick {
+                                            manager.triggerHapticFeedback(false)
+                                            showMenuModal = true
+                                        }
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1.15f)
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    ReactiveAlbumGlowHalo(
+                                        isActiveGlow = isReactivePulseActive,
+                                        glowTint = glowTint,
+                                        userAccent = userAccent,
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .aspectRatio(1f)
+                                    )
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .aspectRatio(1f)
+                                            .reactiveBeatArtScale(
+                                                baseScale = playPauseArtScale,
+                                                isPulseActive = isReactivePulseActive
+                                            )
+                                            .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(32.dp), spotColor = userAccent)
+                                            .clip(RoundedCornerShape(32.dp))
+                                            .background(animSurface)
+                                            .border(1.5.dp, Color(0x33FFFFFF), RoundedCornerShape(32.dp))
+                                            .pointerInput(pageSong.id) {
+                                                detectTapGestures(
+                                                    onDoubleTap = { tapOffset ->
+                                                        manager.triggerHapticFeedback(true)
+                                                        if (tapOffset.x < size.width / 2f) {
+                                                            showSeekLeftAnim = true
+                                                            manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
+                                                        } else {
+                                                            showSeekRightAnim = true
+                                                            manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
+                                                        }
+                                                    }
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (safePageBmp != null) {
+                                            Image(
+                                                bitmap = safePageBmp.asImageBitmap(),
+                                                contentDescription = "Art",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text("🎵", fontSize = 110.sp)
+                                        }
+
+                                        DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    }
                                 }
                             }
                         }
@@ -3351,7 +3442,7 @@ fun FullPlayerSheet(
                                 .clip(RoundedCornerShape(26.dp))
                                 .background(if (isGlassLayout) Color.White.copy(alpha = 0.14f) else manager.getCurrentSurfaceColor())
                                 .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(26.dp))
-                                .padding(vertical = 12.dp, horizontal = 24.dp),
+                                .padding(vertical = 12.dp, horizontal = 20.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -3391,12 +3482,21 @@ fun FullPlayerSheet(
                                 }
                             )
 
-                            Text("≡♪", fontSize = 24.sp, fontWeight = FontWeight.Black, color = effectiveTextPrimary, modifier = Modifier.bounceClick {
+                            LyricsControlIcon(
+                                isActive = isLyricsModeActive,
+                                tint = if (isLyricsModeActive) userAccent else effectiveTextPrimary,
+                                modifier = Modifier.bounceClick {
+                                    manager.triggerHapticFeedback(false)
+                                    isLyricsModeActive = !isLyricsModeActive
+                                }
+                            )
+
+                            Text("≡♪", fontSize = 23.sp, fontWeight = FontWeight.Black, color = effectiveTextPrimary, modifier = Modifier.bounceClick {
                                 manager.triggerHapticFeedback(false)
                                 showQueueSheet = true
                             })
 
-                            Text("•••", fontSize = 24.sp, fontWeight = FontWeight.Black, color = effectiveTextPrimary, modifier = Modifier.bounceClick {
+                            Text("•••", fontSize = 23.sp, fontWeight = FontWeight.Black, color = effectiveTextPrimary, modifier = Modifier.bounceClick {
                                 manager.triggerHapticFeedback(false)
                                 showMenuModal = true
                             })
@@ -3404,6 +3504,21 @@ fun FullPlayerSheet(
                     }
                 }
             }
+        }
+
+        // Option B: Full-Screen Immersive Synced Lyrics Overlay (Apple Music Style)
+        AnimatedVisibility(
+            visible = showFullScreenLyrics,
+            enter = slideInVertically(initialOffsetY = { it / 3 }, animationSpec = MelovishMotion.spatialSpring()) + fadeIn(tween(180)),
+            exit = slideOutVertically(targetOffsetY = { it / 3 }, animationSpec = tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(130)),
+            modifier = Modifier.fillMaxSize().zIndex(998f)
+        ) {
+            FullScreenImmersiveLyricsOverlay(
+                song = activeSong,
+                albumArtBitmap = albumArtBitmap,
+                manager = manager,
+                onDismiss = { isLyricsModeActive = false }
+            )
         }
 
         if (showMenuModal) {
@@ -3461,7 +3576,7 @@ fun FullPlayerSheet(
                                 showAbLoopControls = true
                             }
                         }
-                        MenuRow("📜", "Lyrics", isDark) { showMenuModal = false; showLyricsDialog = true }
+                        MenuRow("📜", "Lyrics Editor & Fetch", isDark) { showMenuModal = false; showLyricsDialog = true }
                         MenuRow("🔗", "Share", isDark) {
                             showMenuModal = false
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -3585,7 +3700,7 @@ private fun QueueSubtitleText(
     )
 }
 
-// Queue Sheet with Hybrid Swipe-to-Dismiss, 120Hz Floating Drag, Swipe Left/Right Actions,
+// Queue Sheet with Multi-Queue Switcher, Hybrid Swipe-to-Dismiss, 120Hz Floating Drag, Swipe Left/Right Actions,
 // Remaining Time, Jump-to-Current Pill, Quick Search, Save-as-Playlist & Queue Utilities
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
@@ -3603,9 +3718,14 @@ fun QueueSheet(
     onItemMoved: (Song, Int) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+
+    LaunchedEffect(Unit) {
+        MultiQueueManager.init(context)
+    }
 
     val itemHeightPx = with(density) { 72.dp.toPx() }
     val edgeZonePx = with(density) { 84.dp.toPx() }
@@ -3932,6 +4052,11 @@ fun QueueSheet(
                         scope.launch { sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f)) }
                     },
                     onDismiss = onDismiss
+                )
+
+                MultiQueueBar(
+                    manager = manager,
+                    modifier = Modifier.padding(bottom = 10.dp)
                 )
 
                 AnimatedVisibility(
@@ -6313,16 +6438,20 @@ private fun parseLrcLines(raw: String): List<LrcLine> {
     return result.sortedBy { it.timeMs }
 }
 
-// Lyrics Dialog with Synced .lrc Smooth Scale + Glow Highlighting, Embedded ID3 Reader & Manual Edit
+// Lyrics Dialog with Synced .lrc Highlighting, 1-Tap On-Demand LRCLIB Fetch, Offline Save & Manual Edit
 @UnstableApi
 @Composable
 fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
 
     var isLoading by remember(song.id) { mutableStateOf(true) }
+    var isFetchingOnline by remember(song.id) { mutableStateOf(false) }
+    var fetchStatusMessage by remember(song.id) { mutableStateOf<String?>(null) }
     var rawLyrics by remember(song.id) { mutableStateOf("") }
     var isEditMode by remember(song.id) { mutableStateOf(false) }
     var editDraft by remember(song.id) { mutableStateOf("") }
@@ -6333,7 +6462,13 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
 
     LaunchedEffect(song.id) {
         isLoading = true
-        val loaded = manager.loadLyricsForSong(song) ?: ""
+        fetchStatusMessage = null
+        val local = manager.loadLyricsForSong(song)
+        val loaded = if (!local.isNullOrBlank()) {
+            local
+        } else {
+            LyricsEngine.loadCachedLyrics(context, song.id) ?: ""
+        }
         rawLyrics = loaded
         editDraft = loaded
         isLoading = false
@@ -6357,6 +6492,30 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
             try {
                 lrcListState.animateScrollToItem((activeLineIndex - 2).coerceAtLeast(0))
             } catch (_: Exception) {}
+        }
+    }
+
+    fun triggerOnlineFetch() {
+        if (isFetchingOnline) return
+        manager.triggerHapticFeedback(true)
+        isFetchingOnline = true
+        fetchStatusMessage = null
+        scope.launch {
+            val res = LyricsEngine.fetchOnlineLyrics(song)
+            isFetchingOnline = false
+            if (res.lyricsText.isNotBlank()) {
+                rawLyrics = res.lyricsText
+                editDraft = res.lyricsText
+                LyricsEngine.saveCachedLyrics(context, song.id, res.lyricsText)
+                manager.saveCustomLyrics(song.id, res.lyricsText)
+                Toast.makeText(
+                    context,
+                    if (res.isSynced) "Synced lyrics saved offline!" else "Lyrics saved offline!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                fetchStatusMessage = res.errorMessage ?: "No lyrics found on LRCLIB."
+            }
         }
     }
 
@@ -6398,24 +6557,62 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Button(
-                        onClick = {
-                            manager.triggerHapticFeedback(false)
-                            if (isEditMode) {
-                                rawLyrics = editDraft.trim()
-                                manager.saveCustomLyrics(song.id, rawLyrics)
-                                isEditMode = false
-                            } else {
-                                editDraft = rawLyrics
-                                isEditMode = true
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.pressScale()
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(if (isEditMode) "Save" else "Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        if (!isEditMode) {
+                            Box(
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(accent.copy(alpha = 0.16f))
+                                    .border(1.1.dp, accent.copy(alpha = 0.50f), RoundedCornerShape(10.dp))
+                                    .pressScale(enabled = !isFetchingOnline)
+                                    .clickable(enabled = !isFetchingOnline) { triggerOnlineFetch() }
+                                    .padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isFetchingOnline) {
+                                    CircularProgressIndicator(
+                                        color = accent,
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Text(
+                                        text = "🌐 Fetch",
+                                        color = accent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(false)
+                                if (isEditMode) {
+                                    rawLyrics = editDraft.trim()
+                                    manager.saveCustomLyrics(song.id, rawLyrics)
+                                    scope.launch {
+                                        LyricsEngine.saveCachedLyrics(context, song.id, rawLyrics)
+                                    }
+                                    isEditMode = false
+                                } else {
+                                    editDraft = rawLyrics
+                                    isEditMode = true
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.height(38.dp).pressScale()
+                        ) {
+                            Text(if (isEditMode) "Save" else "Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
 
@@ -6423,9 +6620,19 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when {
-                        isLoading -> {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("Loading lyrics...", color = Color(0xFF64748B), fontSize = 14.sp)
+                        isLoading || isFetchingOnline -> {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                CircularProgressIndicator(color = accent, modifier = Modifier.size(30.dp), strokeWidth = 2.8.dp)
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = if (isFetchingOnline) "Fetching synced lyrics from LRCLIB..." else "Loading lyrics...",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 13.5.sp
+                                )
                             }
                         }
                         isEditMode -> {
@@ -6509,9 +6716,23 @@ fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
                         else -> {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("No lyrics found for \"${song.title}\".", color = Color(0xFF64748B), fontSize = 14.sp, textAlign = TextAlign.Center)
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text("Tap Edit to paste plain or .lrc lyrics.", color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = fetchStatusMessage ?: "No local lyrics saved for \"${song.title}\".",
+                                        color = Color(0xFF64748B),
+                                        fontSize = 14.sp,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Button(
+                                        onClick = { triggerOnlineFetch() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.pressScale()
+                                    ) {
+                                        Text("🌐 Fetch Online Lyrics", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text("or tap Edit to paste plain / .lrc lyrics.", color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
