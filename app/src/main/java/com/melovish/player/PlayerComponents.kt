@@ -38,6 +38,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -1787,7 +1788,7 @@ private fun RetroCassetteReel(
     }
 }
 
-// Full Player Sheet with 7 Layouts, Static 26dp Depth Blur Behind Modals & Tap-Origin Sheets
+// Full Player Sheet with 7 Layouts, Long-Press Album Art 3D Flip Lyrics, Static 26dp Depth Blur & Tap-Origin Sheets
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -1821,6 +1822,7 @@ fun FullPlayerSheet(
     var userInitiatedScroll by remember { mutableStateOf(false) }
     var isQueueReorderingActive by remember { mutableStateOf(false) }
 
+    var isAlbumArtLyricsFlipped by remember { mutableStateOf(false) }
     var showMenuModal by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
@@ -1873,6 +1875,15 @@ fun FullPlayerSheet(
 
     var showSeekLeftAnim by remember { mutableStateOf(false) }
     var showSeekRightAnim by remember { mutableStateOf(false) }
+
+    val onDoubleTapLeftAction: () -> Unit = {
+        showSeekLeftAnim = true
+        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
+    }
+    val onDoubleTapRightAction: () -> Unit = {
+        showSeekRightAnim = true
+        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
+    }
 
     LaunchedEffect(showSeekLeftAnim) {
         if (showSeekLeftAnim) {
@@ -1961,7 +1972,7 @@ fun FullPlayerSheet(
     val animOrb2 by animateColorAsState(targetPalette.meshOrb2, tween(450, easing = FastOutSlowInEasing), label = "meshOrb2")
     val animOrb3 by animateColorAsState(targetPalette.meshOrb3, tween(450, easing = FastOutSlowInEasing), label = "meshOrb3")
 
-    BackHandler(enabled = showQueueSheet || showMenuModal || showSpeedDialog || showSleepDialog || showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog) {
+    BackHandler(enabled = isAlbumArtLyricsFlipped || showQueueSheet || showMenuModal || showSpeedDialog || showSleepDialog || showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog) {
         when {
             showQueueSheet -> showQueueSheet = false
             showMenuModal -> showMenuModal = false
@@ -1971,6 +1982,7 @@ fun FullPlayerSheet(
             showTagEditorDialog -> showTagEditorDialog = false
             showLyricsDialog -> showLyricsDialog = false
             showAddToPlaylistDialog -> showAddToPlaylistDialog = false
+            isAlbumArtLyricsFlipped -> isAlbumArtLyricsFlipped = false
         }
     }
 
@@ -1991,9 +2003,9 @@ fun FullPlayerSheet(
             .background(Brush.verticalGradient(listOf(animBgTop, animBgBottom)))
             .pointerInput(Unit) {
                 detectVerticalDragGestures { _, dragAmount ->
-                    if (dragAmount > 38f && !isAnyPlayerDialogOpen && !showQueueSheet) {
+                    if (dragAmount > 38f && !isAnyPlayerDialogOpen && !showQueueSheet && !isAlbumArtLyricsFlipped) {
                         onDismiss()
-                    } else if (dragAmount < -38f && !isAnyPlayerDialogOpen && !showQueueSheet) {
+                    } else if (dragAmount < -38f && !isAnyPlayerDialogOpen && !showQueueSheet && !isAlbumArtLyricsFlipped) {
                         showQueueSheet = true
                     }
                 }
@@ -2088,22 +2100,23 @@ fun FullPlayerSheet(
 
                 val isCurrentActiveTrack = pageSong.id == manager.currentSong?.id
                 val isThisSongPlaying = manager.isPlaying && isCurrentActiveTrack
-                val isReactivePulseActive = isThisSongPlaying && manager.isReactiveGlowEnabled && !isAnyPlayerDialogOpen
+                val isPageLyricsFlipped = isAlbumArtLyricsFlipped && isCurrentActiveTrack
+                val isReactivePulseActive = isThisSongPlaying && manager.isReactiveGlowEnabled && !isAnyPlayerDialogOpen && !isPageLyricsFlipped
 
                 val playPauseArtScale by animateFloatAsState(
-                    targetValue = if (isThisSongPlaying) 1.0f else 0.84f,
+                    targetValue = if (isThisSongPlaying || isPageLyricsFlipped) 1.0f else 0.84f,
                     animationSpec = spring(stiffness = 380f, dampingRatio = 0.72f),
                     label = "artPlayPauseScale"
                 )
                 val edgePlayPauseScale by animateFloatAsState(
-                    targetValue = if (isThisSongPlaying) 1.0f else 0.92f,
+                    targetValue = if (isThisSongPlaying || isPageLyricsFlipped) 1.0f else 0.92f,
                     animationSpec = spring(stiffness = 380f, dampingRatio = 0.72f),
                     label = "edgeArtPlayPauseScale"
                 )
 
                 val discAngleState = remember(pageSong.id) { mutableFloatStateOf(0f) }
-                LaunchedEffect(isThisSongPlaying, activeLayout, isAnyPlayerDialogOpen) {
-                    if (isThisSongPlaying && !isAnyPlayerDialogOpen && (activeLayout == MusicPlayerLayout.VINYL || activeLayout == MusicPlayerLayout.RETRO)) {
+                LaunchedEffect(isThisSongPlaying, activeLayout, isAnyPlayerDialogOpen, isPageLyricsFlipped) {
+                    if (isThisSongPlaying && !isAnyPlayerDialogOpen && !isPageLyricsFlipped && (activeLayout == MusicPlayerLayout.VINYL || activeLayout == MusicPlayerLayout.RETRO)) {
                         var lastNanos = 0L
                         val degPerSec = if (activeLayout == MusicPlayerLayout.RETRO) 72f else 36f
                         while (isActive) {
@@ -2226,66 +2239,67 @@ fun FullPlayerSheet(
                                     .fillMaxWidth()
                                     .weight(1.15f)
                                     .padding(top = 4.dp)
-                                    .clipToBounds()
-                                    .pointerInput(pageSong.id) {
-                                        detectTapGestures(
-                                            onDoubleTap = { tapOffset ->
-                                                manager.triggerHapticFeedback(true)
-                                                if (tapOffset.x < size.width / 2f) {
-                                                    showSeekLeftAnim = true
-                                                    manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                } else {
-                                                    showSeekRightAnim = true
-                                                    manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                }
-                                            }
-                                        )
-                                    },
+                                    .clipToBounds(),
                                 contentAlignment = Alignment.TopCenter
                             ) {
-                                Box(
+                                val edgeShape = if (isPageLyricsFlipped) RoundedCornerShape(24.dp) else RoundedCornerShape(0.dp)
+                                AlbumArtImmersiveLyricsStage(
+                                    song = pageSong,
+                                    artBitmap = safePageBmp,
+                                    manager = manager,
+                                    isLyricsFlipped = isPageLyricsFlipped,
+                                    onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
+                                    onDoubleTapLeft = onDoubleTapLeftAction,
+                                    onDoubleTapRight = onDoubleTapRightAction,
+                                    clipShape = edgeShape,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .then(if (isPageLyricsFlipped) Modifier.padding(horizontal = 24.dp) else Modifier)
                                         .aspectRatio(artAspectRatio)
                                         .reactiveBeatArtScale(
                                             baseScale = edgePlayPauseScale,
                                             isPulseActive = isReactivePulseActive,
-                                            compositingOffscreen = true
+                                            compositingOffscreen = !isPageLyricsFlipped
                                         )
-                                        .drawWithContent {
-                                            drawContent()
-                                            drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    0.0f to Color.Black,
-                                                    0.82f to Color.Black,
-                                                    0.90f to Color.Black.copy(alpha = 0.62f),
-                                                    0.96f to Color.Black.copy(alpha = 0.18f),
-                                                    1.0f to Color.Transparent
-                                                ),
-                                                blendMode = BlendMode.DstIn
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
                                 ) {
-                                    if (safePageBmp != null) {
-                                        Image(
-                                            bitmap = safePageBmp.asImageBitmap(),
-                                            contentDescription = "Art",
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(animSurface),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text("🎵", fontSize = 110.sp)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .drawWithContent {
+                                                drawContent()
+                                                drawRect(
+                                                    brush = Brush.verticalGradient(
+                                                        0.0f to Color.Black,
+                                                        0.82f to Color.Black,
+                                                        0.90f to Color.Black.copy(alpha = 0.62f),
+                                                        0.96f to Color.Black.copy(alpha = 0.18f),
+                                                        1.0f to Color.Transparent
+                                                    ),
+                                                    blendMode = BlendMode.DstIn
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (safePageBmp != null) {
+                                            Image(
+                                                bitmap = safePageBmp.asImageBitmap(),
+                                                contentDescription = "Art",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(animSurface),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("🎵", fontSize = 110.sp)
+                                            }
                                         }
-                                    }
 
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                        DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    }
                                 }
                             }
                         }
@@ -2341,7 +2355,16 @@ fun FullPlayerSheet(
                                         .aspectRatio(1f)
                                 )
 
-                                Box(
+                                val vinylShape = if (isPageLyricsFlipped) RoundedCornerShape(28.dp) else CircleShape
+                                AlbumArtImmersiveLyricsStage(
+                                    song = pageSong,
+                                    artBitmap = safePageBmp,
+                                    manager = manager,
+                                    isLyricsFlipped = isPageLyricsFlipped,
+                                    onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
+                                    onDoubleTapLeft = onDoubleTapLeftAction,
+                                    onDoubleTapRight = onDoubleTapRightAction,
+                                    clipShape = vinylShape,
                                     modifier = Modifier
                                         .fillMaxHeight()
                                         .aspectRatio(1f)
@@ -2349,25 +2372,9 @@ fun FullPlayerSheet(
                                             baseScale = playPauseArtScale,
                                             isPulseActive = isReactivePulseActive
                                         )
-                                        .shadow(if (isThisSongPlaying) 22.dp else 10.dp, CircleShape, spotColor = userAccent)
-                                        .clip(CircleShape)
+                                        .shadow(if (isThisSongPlaying) 22.dp else 10.dp, vinylShape, spotColor = userAccent)
                                         .background(Color(0xFF12141A))
-                                        .border(2.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                                        .pointerInput(pageSong.id) {
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    if (tapOffset.x < size.width / 2f) {
-                                                        showSeekLeftAnim = true
-                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                    } else {
-                                                        showSeekRightAnim = true
-                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                    }
-                                                }
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
+                                        .border(2.dp, Color.White.copy(alpha = 0.22f), vinylShape)
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -2494,7 +2501,15 @@ fun FullPlayerSheet(
                                         .aspectRatio(1f)
                                 )
 
-                                Box(
+                                AlbumArtImmersiveLyricsStage(
+                                    song = pageSong,
+                                    artBitmap = safePageBmp,
+                                    manager = manager,
+                                    isLyricsFlipped = isPageLyricsFlipped,
+                                    onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
+                                    onDoubleTapLeft = onDoubleTapLeftAction,
+                                    onDoubleTapRight = onDoubleTapRightAction,
+                                    clipShape = RoundedCornerShape(24.dp),
                                     modifier = Modifier
                                         .fillMaxHeight(0.82f)
                                         .aspectRatio(1f)
@@ -2503,24 +2518,8 @@ fun FullPlayerSheet(
                                             isPulseActive = isReactivePulseActive
                                         )
                                         .shadow(if (isThisSongPlaying) 18.dp else 8.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
-                                        .clip(RoundedCornerShape(24.dp))
                                         .background(animSurface)
                                         .border(1.2.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
-                                        .pointerInput(pageSong.id) {
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    if (tapOffset.x < size.width / 2f) {
-                                                        showSeekLeftAnim = true
-                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                    } else {
-                                                        showSeekRightAnim = true
-                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                    }
-                                                }
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
                                 ) {
                                     if (safePageBmp != null) {
                                         Image(
@@ -2580,7 +2579,15 @@ fun FullPlayerSheet(
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Box(
+                                AlbumArtImmersiveLyricsStage(
+                                    song = pageSong,
+                                    artBitmap = safePageBmp,
+                                    manager = manager,
+                                    isLyricsFlipped = isPageLyricsFlipped,
+                                    onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
+                                    onDoubleTapLeft = onDoubleTapLeftAction,
+                                    onDoubleTapRight = onDoubleTapRightAction,
+                                    clipShape = RoundedCornerShape(28.dp),
                                     modifier = Modifier
                                         .fillMaxHeight(0.92f)
                                         .aspectRatio(1f)
@@ -2589,7 +2596,6 @@ fun FullPlayerSheet(
                                             isPulseActive = isReactivePulseActive
                                         )
                                         .shadow(24.dp, RoundedCornerShape(28.dp), spotColor = Color.Black)
-                                        .clip(RoundedCornerShape(28.dp))
                                         .background(Color.White.copy(alpha = 0.14f))
                                         .border(
                                             1.6.dp,
@@ -2598,21 +2604,6 @@ fun FullPlayerSheet(
                                             ),
                                             RoundedCornerShape(28.dp)
                                         )
-                                        .pointerInput(pageSong.id) {
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    if (tapOffset.x < size.width / 2f) {
-                                                        showSeekLeftAnim = true
-                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                    } else {
-                                                        showSeekRightAnim = true
-                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                    }
-                                                }
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
                                 ) {
                                     if (safePageBmp != null) {
                                         Image(
@@ -2690,7 +2681,15 @@ fun FullPlayerSheet(
                                         .fillMaxHeight(0.92f)
                                 )
 
-                                Box(
+                                AlbumArtImmersiveLyricsStage(
+                                    song = pageSong,
+                                    artBitmap = safePageBmp,
+                                    manager = manager,
+                                    isLyricsFlipped = isPageLyricsFlipped,
+                                    onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
+                                    onDoubleTapLeft = onDoubleTapLeftAction,
+                                    onDoubleTapRight = onDoubleTapRightAction,
+                                    clipShape = RoundedCornerShape(30.dp),
                                     modifier = Modifier
                                         .fillMaxHeight(0.94f)
                                         .aspectRatio(0.92f)
@@ -2699,7 +2698,6 @@ fun FullPlayerSheet(
                                             isPulseActive = isReactivePulseActive
                                         )
                                         .shadow(if (isThisSongPlaying) 28.dp else 12.dp, RoundedCornerShape(30.dp), spotColor = userAccent)
-                                        .clip(RoundedCornerShape(30.dp))
                                         .background(animSurface)
                                         .border(
                                             2.dp,
@@ -2708,21 +2706,6 @@ fun FullPlayerSheet(
                                             ),
                                             RoundedCornerShape(30.dp)
                                         )
-                                        .pointerInput(pageSong.id) {
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    if (tapOffset.x < size.width / 2f) {
-                                                        showSeekLeftAnim = true
-                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                    } else {
-                                                        showSeekRightAnim = true
-                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                    }
-                                                }
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
                                 ) {
                                     if (safePageBmp != null) {
                                         Image(
@@ -2781,16 +2764,23 @@ fun FullPlayerSheet(
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Box(
+                                AlbumArtImmersiveLyricsStage(
+                                    song = pageSong,
+                                    artBitmap = safePageBmp,
+                                    manager = manager,
+                                    isLyricsFlipped = isPageLyricsFlipped,
+                                    onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
+                                    onDoubleTapLeft = onDoubleTapLeftAction,
+                                    onDoubleTapRight = onDoubleTapRightAction,
+                                    clipShape = RoundedCornerShape(24.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .aspectRatio(1.42f)
+                                        .aspectRatio(if (isPageLyricsFlipped) 1.0f else 1.42f)
                                         .reactiveBeatArtScale(
                                             baseScale = playPauseArtScale,
                                             isPulseActive = isReactivePulseActive
                                         )
                                         .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
-                                        .clip(RoundedCornerShape(24.dp))
                                         .background(if (isDark) Color(0xCC181B26) else Color(0xDD1E293B))
                                         .border(
                                             1.8.dp,
@@ -2799,89 +2789,80 @@ fun FullPlayerSheet(
                                             ),
                                             RoundedCornerShape(24.dp)
                                         )
-                                        .pointerInput(pageSong.id) {
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    if (tapOffset.x < size.width / 2f) {
-                                                        showSeekLeftAnim = true
-                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                    } else {
-                                                        showSeekRightAnim = true
-                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                    }
-                                                }
-                                            )
-                                        }
-                                        .padding(14.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(Color(0xFF0F172A)),
-                                        contentAlignment = Alignment.Center
+                                            .padding(14.dp)
                                     ) {
-                                        if (safePageBmp != null) {
-                                            Image(
-                                                bitmap = safePageBmp.asImageBitmap(),
-                                                contentDescription = "Cassette Label",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .graphicsLayer { alpha = 0.72f }
-                                            )
-                                        }
-
-                                        Row(
-                                            modifier = Modifier
-                                                .align(Alignment.TopCenter)
-                                                .fillMaxWidth()
-                                                .background(Color.Black.copy(alpha = 0.55f))
-                                                .padding(horizontal = 12.dp, vertical = 5.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text("SIDE A • HI-FI", color = Color.White.copy(alpha = 0.85f), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
-                                            Text(pageSong.audioFormat, color = userAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
-                                        }
-
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth(0.84f)
-                                                .height(66.dp)
-                                                .clip(RoundedCornerShape(33.dp))
-                                                .background(Color.Black.copy(alpha = 0.68f))
-                                                .border(1.2.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(33.dp))
-                                                .padding(horizontal = 14.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            RetroCassetteReel(angleProvider = { discAngleState.floatValue }, accent = userAccent, modifier = Modifier.size(48.dp))
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(14.dp)
-                                                    .padding(horizontal = 10.dp)
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .background(Color.White.copy(alpha = 0.14f))
-                                                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
-                                            )
-                                            RetroCassetteReel(angleProvider = { discAngleState.floatValue }, accent = userAccent, modifier = Modifier.size(48.dp))
-                                        }
-
                                         Box(
                                             modifier = Modifier
-                                                .align(Alignment.BottomCenter)
-                                                .fillMaxWidth(0.56f)
-                                                .height(14.dp)
-                                                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                                                .background(Color.Black.copy(alpha = 0.65f))
-                                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                                        )
-                                    }
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(Color(0xFF0F172A)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (safePageBmp != null) {
+                                                Image(
+                                                    bitmap = safePageBmp.asImageBitmap(),
+                                                    contentDescription = "Cassette Label",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .graphicsLayer { alpha = 0.72f }
+                                                )
+                                            }
 
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopCenter)
+                                                    .fillMaxWidth()
+                                                    .background(Color.Black.copy(alpha = 0.55f))
+                                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("SIDE A • HI-FI", color = Color.White.copy(alpha = 0.85f), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+                                                Text(pageSong.audioFormat, color = userAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+                                            }
+
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.84f)
+                                                    .height(66.dp)
+                                                    .clip(RoundedCornerShape(33.dp))
+                                                    .background(Color.Black.copy(alpha = 0.68f))
+                                                    .border(1.2.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(33.dp))
+                                                    .padding(horizontal = 14.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                RetroCassetteReel(angleProvider = { discAngleState.floatValue }, accent = userAccent, modifier = Modifier.size(48.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(14.dp)
+                                                        .padding(horizontal = 10.dp)
+                                                        .clip(RoundedCornerShape(7.dp))
+                                                        .background(Color.White.copy(alpha = 0.14f))
+                                                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
+                                                )
+                                                RetroCassetteReel(angleProvider = { discAngleState.floatValue }, accent = userAccent, modifier = Modifier.size(48.dp))
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .fillMaxWidth(0.56f)
+                                                    .height(14.dp)
+                                                    .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                                    .background(Color.Black.copy(alpha = 0.65f))
+                                                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                            )
+                                        }
+
+                                        DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    }
                                 }
                             }
                         }
@@ -2937,7 +2918,15 @@ fun FullPlayerSheet(
                                         .aspectRatio(1f)
                                 )
 
-                                Box(
+                                AlbumArtImmersiveLyricsStage(
+                                    song = pageSong,
+                                    artBitmap = safePageBmp,
+                                    manager = manager,
+                                    isLyricsFlipped = isPageLyricsFlipped,
+                                    onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
+                                    onDoubleTapLeft = onDoubleTapLeftAction,
+                                    onDoubleTapRight = onDoubleTapRightAction,
+                                    clipShape = RoundedCornerShape(32.dp),
                                     modifier = Modifier
                                         .fillMaxHeight()
                                         .aspectRatio(1f)
@@ -2946,24 +2935,8 @@ fun FullPlayerSheet(
                                             isPulseActive = isReactivePulseActive
                                         )
                                         .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(32.dp), spotColor = userAccent)
-                                        .clip(RoundedCornerShape(32.dp))
                                         .background(animSurface)
                                         .border(1.5.dp, Color(0x33FFFFFF), RoundedCornerShape(32.dp))
-                                        .pointerInput(pageSong.id) {
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    manager.triggerHapticFeedback(true)
-                                                    if (tapOffset.x < size.width / 2f) {
-                                                        showSeekLeftAnim = true
-                                                        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-                                                    } else {
-                                                        showSeekRightAnim = true
-                                                        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-                                                    }
-                                                }
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
                                 ) {
                                     if (safePageBmp != null) {
                                         Image(
@@ -3586,7 +3559,7 @@ private fun QueueSubtitleText(
 }
 
 // Queue Sheet with Hybrid Swipe-to-Dismiss, 120Hz Floating Drag, Swipe Left/Right Actions,
-// Remaining Time, Jump-to-Current Pill, Quick Search, Save-as-Playlist & Queue Utilities
+// Multi-Queue Switcher, Last-3 Restore, Remaining Time, Jump-to-Current Pill, Quick Search & Utilities
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -3652,6 +3625,7 @@ fun QueueSheet(
     var searchQuery by remember { mutableStateOf("") }
     var showQueueMenu by remember { mutableStateOf(false) }
     var showSavePlaylistModal by remember { mutableStateOf(false) }
+    var showQuickQueuesModal by remember { mutableStateOf(false) }
     var savePlaylistName by remember { mutableStateOf("") }
     var undoRemovedItem by remember { mutableStateOf<Pair<Int, Song>?>(null) }
     var statusBannerText by remember { mutableStateOf<String?>(null) }
@@ -3815,7 +3789,7 @@ fun QueueSheet(
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (draggingEntryUid != null || showSavePlaylistModal) return Offset.Zero
+                if (draggingEntryUid != null || showSavePlaylistModal || showQuickQueuesModal) return Offset.Zero
                 val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
                 if (available.y > 0f && atTop && canDismissFromListTop && source == NestedScrollSource.UserInput) {
                     scope.launch { sheetDragOffsetY.snapTo((sheetDragOffsetY.value + available.y).coerceAtLeast(0f)) }
@@ -3861,7 +3835,7 @@ fun QueueSheet(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) {
-                if (draggingEntryUid == null && !showSavePlaylistModal) onDismiss()
+                if (draggingEntryUid == null && !showSavePlaylistModal && !showQuickQueuesModal) onDismiss()
             },
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -3897,6 +3871,10 @@ fun QueueSheet(
                         if (!isSearchVisible) searchQuery = ""
                     },
                     onShowMenuChange = { showQueueMenu = it },
+                    onOpenQuickQueues = {
+                        manager.triggerHapticFeedback(false)
+                        showQuickQueuesModal = true
+                    },
                     onShuffleUpcoming = {
                         manager.triggerHapticFeedback(true)
                         val count = manager.shuffleUpcomingQueue()
@@ -3932,6 +3910,13 @@ fun QueueSheet(
                         scope.launch { sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f)) }
                     },
                     onDismiss = onDismiss
+                )
+
+                // Multi-Queue Switcher Strip (Independent Queues + Lock + Last-3 Restore)
+                MultiQueueSwitcherBar(
+                    manager = manager,
+                    accent = accent,
+                    onOpenQuickQueues = { showQuickQueuesModal = true }
                 )
 
                 AnimatedVisibility(
@@ -4193,6 +4178,13 @@ fun QueueSheet(
                 )
             }
         }
+
+        if (showQuickQueuesModal) {
+            QuickQueuesGlobalSheet(
+                manager = manager,
+                onDismiss = { showQuickQueuesModal = false }
+            )
+        }
     }
 }
 
@@ -4210,6 +4202,7 @@ private fun QueueSheetHeader(
     showQueueMenu: Boolean,
     onToggleSearch: () -> Unit,
     onShowMenuChange: (Boolean) -> Unit,
+    onOpenQuickQueues: () -> Unit,
     onShuffleUpcoming: () -> Unit,
     onOpenSavePlaylist: () -> Unit,
     onRemoveDuplicates: () -> Unit,
@@ -4317,6 +4310,15 @@ private fun QueueSheetHeader(
                         onDismissRequest = { onShowMenuChange(false) },
                         manager = manager
                     ) {
+                        GlassDropdownMenuItem(
+                            text = "📚 Queues & Last 3 History",
+                            isSelected = false,
+                            manager = manager,
+                            onClick = {
+                                onShowMenuChange(false)
+                                onOpenQuickQueues()
+                            }
+                        )
                         GlassDropdownMenuItem(
                             text = "🔀 Shuffle Upcoming",
                             isSelected = false,
@@ -4996,6 +4998,7 @@ private fun ProEqPeakIndicator(isActiveMeter: Boolean) {
 @UnstableApi
 @Composable
 fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     val isDark = manager.isDarkMode
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
@@ -5230,6 +5233,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                                 .clickable {
                                                                     manager.triggerHapticFeedback(false)
                                                                     AudioEffectsManager.applyPro10Preset(preset)
+                                                                    PerDeviceEqManager.notifyManualEqAdjusted(context, manager)
                                                                 }
                                                                 .padding(horizontal = 13.dp, vertical = 7.dp)
                                                         ) {
@@ -5268,6 +5272,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                                     val newDb = (newMb / 100f).coerceIn(-15f, 15f)
                                                                     if (newDb.roundToInt() != intDb) manager.triggerHapticFeedback(false)
                                                                     AudioEffectsManager.setProGraphicBand(i, newDb)
+                                                                    PerDeviceEqManager.notifyManualEqAdjusted(context, manager)
                                                                 }
                                                             )
                                                         }
@@ -5301,6 +5306,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                         modifier = Modifier.bounceClick {
                                                             manager.triggerHapticFeedback(true)
                                                             AudioEffectsManager.resetParametricBands()
+                                                            PerDeviceEqManager.notifyManualEqAdjusted(context, manager)
                                                         }
                                                     )
                                                 }
@@ -5330,6 +5336,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                                 .clickable {
                                                                     manager.triggerHapticFeedback(false)
                                                                     AudioEffectsManager.updateParametricBand(activeBand.copy(type = fType))
+                                                                    PerDeviceEqManager.notifyManualEqAdjusted(context, manager)
                                                                 }
                                                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                                                         ) {
@@ -5355,6 +5362,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                         onValueChange = { norm ->
                                                             val newFreq = 10.0.pow(log10(20.0) + norm * (log10(20000.0) - log10(20.0))).toFloat()
                                                             AudioEffectsManager.updateParametricBand(activeBand.copy(freqHz = newFreq))
+                                                            PerDeviceEqManager.notifyManualEqAdjusted(context, manager)
                                                         },
                                                         accent = accent,
                                                         isDark = isDark,
@@ -5379,6 +5387,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                         onValueChange = { g ->
                                                             val snapped = (g * 2f).roundToInt() / 2f
                                                             AudioEffectsManager.updateParametricBand(activeBand.copy(gainDb = snapped))
+                                                            PerDeviceEqManager.notifyManualEqAdjusted(context, manager)
                                                         },
                                                         accent = accent,
                                                         isDark = isDark,
@@ -5402,6 +5411,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                         valueRange = 0.3f..10f,
                                                         onValueChange = { qVal ->
                                                             AudioEffectsManager.updateParametricBand(activeBand.copy(q = qVal))
+                                                            PerDeviceEqManager.notifyManualEqAdjusted(context, manager)
                                                         },
                                                         accent = accent,
                                                         isDark = isDark,
@@ -5441,6 +5451,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                     if (snapped != AudioEffectsManager.proEqPreampDb) {
                                                         if (snapped == 0f) manager.triggerHapticFeedback(true)
                                                         AudioEffectsManager.setProPreampDb(snapped)
+                                                        PerDeviceEqManager.notifyManualEqAdjusted(context, manager)
                                                     }
                                                 },
                                                 accent = accent,
@@ -5826,13 +5837,15 @@ private fun MiniPlayerProgressLine(
 }
 
 // Mini Player Dock with Frosted Specular Border, Directional Title Slide, Bottom Progress Line,
-// Swipe-to-Skip, Squircle Morph & Custom Modifier for Dual Floating Capsules / Compact Morph Row
+// Swipe-to-Skip, Squircle Morph & Long-Press Quick Queues Restore Trigger
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun MiniPlayerDock(
     manager: MusicManager,
     onClick: () -> Unit,
     onDismiss: () -> Unit = {},
+    onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val song = manager.currentSong ?: return
@@ -5903,7 +5916,13 @@ fun MiniPlayerDock(
                     }
                 )
             }
-            .clickable { onClick() }
+            .combinedClickable(
+                onClick = { onClick() },
+                onLongClick = {
+                    manager.triggerHapticFeedback(true)
+                    onLongClick()
+                }
+            )
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -6282,257 +6301,15 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
     }
 }
 
-@Immutable
-private data class LrcLine(val timeMs: Long, val text: String)
-
-private val LRC_TIMESTAMP_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
-
-private fun parseLrcLines(raw: String): List<LrcLine> {
-    if (raw.isBlank()) return emptyList()
-    val result = mutableListOf<LrcLine>()
-    raw.lines().forEach { line ->
-        val matches = LRC_TIMESTAMP_REGEX.findAll(line).toList()
-        if (matches.isNotEmpty()) {
-            val lyricText = line.replace(LRC_TIMESTAMP_REGEX, "").trim()
-            if (lyricText.isNotBlank()) {
-                matches.forEach { m ->
-                    val min = m.groupValues[1].toLongOrNull() ?: 0L
-                    val sec = m.groupValues[2].toLongOrNull() ?: 0L
-                    val fracStr = m.groupValues[3]
-                    val ms = when (fracStr.length) {
-                        1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
-                        2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
-                        3 -> fracStr.toLongOrNull() ?: 0L
-                        else -> 0L
-                    }
-                    result.add(LrcLine((min * 60_000L) + (sec * 1_000L) + ms, lyricText))
-                }
-            }
-        }
-    }
-    return result.sortedBy { it.timeMs }
-}
-
-// Lyrics Dialog with Synced .lrc Smooth Scale + Glow Highlighting, Embedded ID3 Reader & Manual Edit
+// Lyrics Dialog delegating to MelovishEnhancedLyricsDialog (LRCLIB + Multi-Provider Cascade + Save/Remove)
 @UnstableApi
 @Composable
 fun LyricsDialog(song: Song, manager: MusicManager, onDismiss: () -> Unit) {
-    val textColor = manager.getCurrentTextColor()
-    val cardBg = manager.getCurrentSurfaceColor()
-    val glassBorderBrush = manager.getGlassBorderBrush()
-    val accent = manager.accentColor
-
-    var isLoading by remember(song.id) { mutableStateOf(true) }
-    var rawLyrics by remember(song.id) { mutableStateOf("") }
-    var isEditMode by remember(song.id) { mutableStateOf(false) }
-    var editDraft by remember(song.id) { mutableStateOf("") }
-
-    BackHandler(enabled = isEditMode) {
-        isEditMode = false
-    }
-
-    LaunchedEffect(song.id) {
-        isLoading = true
-        val loaded = manager.loadLyricsForSong(song) ?: ""
-        rawLyrics = loaded
-        editDraft = loaded
-        isLoading = false
-    }
-
-    var lrcLines by remember(song.id) { mutableStateOf<List<LrcLine>>(emptyList()) }
-    LaunchedEffect(rawLyrics) {
-        lrcLines = withContext(Dispatchers.Default) { parseLrcLines(rawLyrics) }
-    }
-
-    val lrcListState = rememberLazyListState()
-    val activeLineIndex by remember(lrcLines, song.id) {
-        derivedStateOf {
-            if (lrcLines.isEmpty() || manager.currentSong?.id != song.id) -1
-            else lrcLines.indexOfLast { it.timeMs <= manager.currentPosition }
-        }
-    }
-
-    LaunchedEffect(activeLineIndex, isEditMode) {
-        if (activeLineIndex >= 0 && lrcLines.isNotEmpty() && !isEditMode) {
-            try {
-                lrcListState.animateScrollToItem((activeLineIndex - 2).coerceAtLeast(0))
-            } catch (_: Exception) {}
-        }
-    }
-
-    AnimatedSheetContainer(manager = manager, onDismiss = onDismiss) { dismissSheet ->
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.76f)
-                .imePadding()
-                .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .padding(22.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(bottom = 10.dp)
-                        .width(42.dp)
-                        .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(Color(0xFF64748B).copy(alpha = 0.45f))
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Lyrics", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = song.title,
-                            color = Color(0xFF64748B),
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Button(
-                        onClick = {
-                            manager.triggerHapticFeedback(false)
-                            if (isEditMode) {
-                                rawLyrics = editDraft.trim()
-                                manager.saveCustomLyrics(song.id, rawLyrics)
-                                isEditMode = false
-                            } else {
-                                editDraft = rawLyrics
-                                isEditMode = true
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.pressScale()
-                    ) {
-                        Text(if (isEditMode) "Save" else "Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    when {
-                        isLoading -> {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("Loading lyrics...", color = Color(0xFF64748B), fontSize = 14.sp)
-                            }
-                        }
-                        isEditMode -> {
-                            OutlinedTextField(
-                                value = editDraft,
-                                onValueChange = { editDraft = it },
-                                placeholder = { Text("Paste plain or synced [00:12.50] LRC lyrics here...", color = Color(0xFF64748B)) },
-                                modifier = Modifier.fillMaxSize(),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = textColor,
-                                    unfocusedTextColor = textColor,
-                                    focusedContainerColor = cardBg,
-                                    unfocusedContainerColor = cardBg,
-                                    focusedBorderColor = accent,
-                                    unfocusedBorderColor = manager.getCurrentBorderColor(),
-                                    cursorColor = accent
-                                )
-                            )
-                        }
-                        lrcLines.isNotEmpty() -> {
-                            LazyColumn(
-                                state = lrcListState,
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                itemsIndexed(
-                                    items = lrcLines,
-                                    key = { idx, line -> "${line.timeMs}_$idx" },
-                                    contentType = { _, _ -> "lrc_line" }
-                                ) { index, line ->
-                                    val isActiveLine = index == activeLineIndex
-                                    val lineColor by animateColorAsState(
-                                        targetValue = if (isActiveLine) accent else textColor.copy(alpha = 0.56f),
-                                        animationSpec = MelovishMotion.effectSpring(),
-                                        label = "lrcColor"
-                                    )
-                                    val lineScale by animateFloatAsState(
-                                        targetValue = if (isActiveLine) 1.05f else 1.0f,
-                                        animationSpec = MelovishMotion.spatialSpring(),
-                                        label = "lrcScale"
-                                    )
-                                    Text(
-                                        text = line.text,
-                                        color = lineColor,
-                                        fontSize = 16.sp,
-                                        fontWeight = if (isActiveLine) FontWeight.ExtraBold else FontWeight.Medium,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .graphicsLayer {
-                                                scaleX = lineScale
-                                                scaleY = lineScale
-                                                transformOrigin = TransformOrigin(0f, 0.5f)
-                                            }
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                manager.triggerHapticFeedback(false)
-                                                if (manager.currentSong?.id == song.id) {
-                                                    manager.seekTo(line.timeMs)
-                                                }
-                                            }
-                                            .padding(vertical = 4.dp, horizontal = 4.dp)
-                                    )
-                                }
-                            }
-                        }
-                        rawLyrics.isNotBlank() -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                            ) {
-                                Text(
-                                    text = rawLyrics,
-                                    color = textColor,
-                                    fontSize = 15.sp,
-                                    lineHeight = 24.sp
-                                )
-                            }
-                        }
-                        else -> {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("No lyrics found for \"${song.title}\".", color = Color(0xFF64748B), fontSize = 14.sp, textAlign = TextAlign.Center)
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text("Tap Edit to paste plain or .lrc lyrics.", color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-                Button(
-                    onClick = {
-                        if (isEditMode) isEditMode = false else dismissSheet()
-                    },
-                    modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
-                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                    border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(if (isEditMode) "Cancel Edit" else "Close", color = textColor, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
+    MelovishEnhancedLyricsDialog(
+        song = song,
+        manager = manager,
+        onDismiss = onDismiss
+    )
 }
 
 // Add to Playlist Dialog with Tap-Origin Spring Entrance

@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Online Synced Lyrics (LRCLIB & Fallbacks) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Scoped Audio & Legacy External Storage Permissions -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission
@@ -70,6 +73,55 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
+
+        <!-- Jetpack Glance Frosted Home Screen Widgets -->
+        <receiver
+            android:name=".MelovishWidget4x1Receiver"
+            android:label="Melovish 4×1 Glass Pill"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/melovish_widget_4x1_info" />
+        </receiver>
+
+        <receiver
+            android:name=".MelovishWidget4x2Receiver"
+            android:label="Melovish 4×2 Album Card"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/melovish_widget_4x2_info" />
+        </receiver>
+
+        <receiver
+            android:name=".MelovishWidget4x4Receiver"
+            android:label="Melovish 4×4 Studio Hub"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/melovish_widget_4x4_info" />
+        </receiver>
+
+        <receiver
+            android:name=".MelovishWidgetCustomReceiver"
+            android:label="Melovish Custom Glass"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/melovish_widget_custom_info" />
+        </receiver>
 
     </application>
 

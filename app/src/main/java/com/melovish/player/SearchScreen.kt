@@ -1,7 +1,13 @@
 package com.melovish.player
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.speech.RecognizerIntent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -731,8 +737,13 @@ internal fun rememberExistingSearchArtistFile(path: String?): File? {
 }
 
 // =========================================================================
-// 📌 MAIN SEARCH SCREEN (Discovery Hub + Unified Fuzzy Results)
+// 📌 MAIN SEARCH SCREEN (Discovery Hub + Unified Fuzzy Results + Voice Mic)
 // =========================================================================
+
+private val VOICE_AUTO_PLAY_PREFIX_REGEX = Regex(
+    """^(?:play\s+(?:the\s+)?(?:song\s+|track\s+|music\s+)?|baja\s+|chalao\s+)""",
+    RegexOption.IGNORE_CASE
+)
 
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
@@ -894,6 +905,82 @@ fun SearchScreen(
 
     val focusRequester = remember { FocusRequester() }
 
+    // Feature 7: Hands-free RecognizerIntent Voice Search + "Play [song]" Auto-Play Phrase
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+
+            if (spoken.isNotBlank()) {
+                val isAutoPlayRequest = VOICE_AUTO_PLAY_PREFIX_REGEX.containsMatchIn(spoken)
+                val targetQuery = if (isAutoPlayRequest) {
+                    spoken.replaceFirst(VOICE_AUTO_PLAY_PREFIX_REGEX, "").trim()
+                } else {
+                    spoken
+                }
+
+                if (targetQuery.isNotBlank()) {
+                    query = targetQuery
+                    selectedScopeTab = 0
+                    resultSortOrder = SearchResultSortOrder.BEST_MATCH
+                    addQueryToHistory(targetQuery)
+                    keyboardController?.hide()
+
+                    if (isAutoPlayRequest) {
+                        val songsSnap = manager.allSongs.toList()
+                        val artistsSnap = manager.parsedArtistsList.toList()
+                        val playlistsSnap = manager.customPlaylists.toList()
+                        val libVer = manager.libraryVersion
+
+                        manager.managerScope.launch(Dispatchers.Default) {
+                            val matched = MelovishSearchEngine.search(
+                                query = targetQuery,
+                                songs = songsSnap,
+                                artists = artistsSnap,
+                                playlists = playlistsSnap,
+                                libraryVersion = libVer,
+                                sortOrder = SearchResultSortOrder.BEST_MATCH
+                            )
+                            withContext(Dispatchers.Main.immediate) {
+                                val topSong = matched.songs.firstOrNull()
+                                if (topSong != null) {
+                                    manager.triggerHapticFeedback(true)
+                                    recordQuickJumpSong(topSong.id)
+                                    onSongClick(topSong, matched.songs)
+                                    Toast.makeText(context, "▶ Playing ${topSong.title}", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "No track found for \"$targetQuery\"", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun launchVoiceSearch() {
+        manager.triggerHapticFeedback(false)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-IN")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a song, artist, or \"Play [song]\"")
+        }
+        try {
+            voiceSearchLauncher.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "Voice search is not supported on this device", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            Toast.makeText(context, "Could not start voice search", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     LaunchedEffect(focusSearchTrigger) {
         if (focusSearchTrigger > 0L) {
             delay(120)
@@ -939,7 +1026,7 @@ fun SearchScreen(
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Frosted Search Bar
+            // Frosted Search Bar with Inline RecognizerIntent Voice Search Mic
             OutlinedTextField(
                 value = query,
                 onValueChange = {
@@ -980,6 +1067,19 @@ fun SearchScreen(
                                 }
                                 .padding(8.dp)
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .size(34.dp)
+                                .bounceClick { launchVoiceSearch() }
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = if (isDark) 0.20f else 0.14f))
+                                .border(1.dp, accent.copy(alpha = 0.45f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("🎙️", fontSize = 15.sp)
+                        }
                     }
                 },
                 singleLine = true

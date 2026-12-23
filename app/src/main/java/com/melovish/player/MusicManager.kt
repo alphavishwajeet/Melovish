@@ -621,6 +621,7 @@ class MusicManager(val context: Context) {
     val hiddenAudioIds = mutableStateListOf<Long>()
     val folderColors = mutableStateMapOf<String, Long>()
     val parsedArtistsList = mutableStateListOf<ArtistItem>()
+    val filteredSortOrders = mutableStateMapOf<String, String>()
 
     // View Modes
     private fun parseGridViewMode(saved: String?): GridViewMode {
@@ -639,6 +640,7 @@ class MusicManager(val context: Context) {
     var artistsViewMode by mutableStateOf(parseGridViewMode(prefs.getString("pref_view_artists", GridViewMode.LIST.name)))
     var artistInnerViewMode by mutableStateOf(parseGridViewMode(prefs.getString("pref_view_artist_inner", GridViewMode.LIST.name)))
     var playlistInnerViewMode by mutableStateOf(parseGridViewMode(prefs.getString("pref_view_playlist_inner", GridViewMode.LIST.name)))
+    var filteredSongsViewMode by mutableStateOf(parseGridViewMode(prefs.getString("pref_view_filtered_songs", GridViewMode.LIST.name)))
 
     // Sort Orders
     var currentSortOrder by mutableStateOf(
@@ -770,6 +772,7 @@ class MusicManager(val context: Context) {
         managerScope.launch(Dispatchers.IO) {
             prefs.edit().putBoolean("pref_frosted_enabled", enabled).apply()
         }
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     fun updateFrostedGlassOpacity(opacity: Float) {
@@ -778,6 +781,7 @@ class MusicManager(val context: Context) {
         managerScope.launch(Dispatchers.IO) {
             prefs.edit().putFloat("pref_frosted_opacity", clamped).apply()
         }
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     fun getContrastingTextColor(backgroundColor: Color): Color {
@@ -1108,6 +1112,9 @@ class MusicManager(val context: Context) {
         MelovishApp.registerTrimMemoryListener(trimMemoryListener)
         AudioEffectsManager.init(context)
         ListeningStatsManager.ensureStarted(context)
+        MelovishExtendedStatsEngine.init(context)
+        PerDeviceEqManager.init(context)
+        MelovishMultiQueueManager.init(context)
         AudioEffectsManager.syncMasterEqEnabled(isEqEnabled)
         player.repeatMode = repeatModeState
         player.shuffleModeEnabled = false
@@ -1270,6 +1277,7 @@ class MusicManager(val context: Context) {
         try {
             equalizer?.enabled = isEqEnabled && !active
         } catch (_: Exception) {}
+        PerDeviceEqManager.notifyManualEqAdjusted(context, this)
     }
 
     // =========================================================================
@@ -1742,6 +1750,7 @@ class MusicManager(val context: Context) {
             equalizer?.enabled = !AudioEffectsManager.isProEqModeActive
             equalizer?.setBandLevel(band.toShort(), level.coerceIn(eqMinLevel, eqMaxLevel).toShort())
         } catch (_: Exception) {}
+        PerDeviceEqManager.notifyManualEqAdjusted(context, this)
     }
 
     fun applyEqPreset(presetName: String) {
@@ -1771,6 +1780,7 @@ class MusicManager(val context: Context) {
             }
             editor.apply()
         }
+        PerDeviceEqManager.notifyManualEqAdjusted(context, this)
     }
 
     fun toggleEqualizer(enabled: Boolean) {
@@ -1784,6 +1794,7 @@ class MusicManager(val context: Context) {
             bassBoost?.enabled = !isStopBass && enabled
             virtualizer?.enabled = enabled
         } catch (_: Exception) {}
+        PerDeviceEqManager.notifyManualEqAdjusted(context, this)
     }
 
     fun setBassBoost(percent: Int) {
@@ -1802,6 +1813,7 @@ class MusicManager(val context: Context) {
             bassBoost?.enabled = !isStopBass
             bassBoost?.setStrength((percent * 10).toShort().coerceIn(0, 1000))
         } catch (_: Exception) {}
+        PerDeviceEqManager.notifyManualEqAdjusted(context, this)
     }
 
     fun setVirtualizer(percent: Int) {
@@ -1820,6 +1832,7 @@ class MusicManager(val context: Context) {
             virtualizer?.enabled = true
             virtualizer?.setStrength((percent * 10).toShort().coerceIn(0, 1000))
         } catch (_: Exception) {}
+        PerDeviceEqManager.notifyManualEqAdjusted(context, this)
     }
 
     fun toggleStopBass(stop: Boolean) {
@@ -2168,6 +2181,8 @@ class MusicManager(val context: Context) {
                     applyPreferredAudioDeviceSeamlessly(null, forceFlush = isUserTap)
                 }
             }
+
+            PerDeviceEqManager.onAudioOutputChanged(context, this, showToast = true)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             if (BuildConfig.DEBUG) e.printStackTrace()
@@ -2267,6 +2282,19 @@ class MusicManager(val context: Context) {
         updatePlaylistInnerViewMode(modes[nextIdx])
     }
 
+    fun updateFilteredSongsViewMode(mode: GridViewMode) {
+        filteredSongsViewMode = mode
+        managerScope.launch(Dispatchers.IO) {
+            prefs.edit().putString("pref_view_filtered_songs", mode.name).apply()
+        }
+    }
+
+    fun cycleNextFilteredSongsViewMode() {
+        val modes = GridViewMode.values()
+        val nextIdx = (filteredSongsViewMode.ordinal + 1) % modes.size
+        updateFilteredSongsViewMode(modes[nextIdx])
+    }
+
     // Sort Orders
     fun setPersistentSongSort(order: SongSortOrder) {
         currentSortOrder = order
@@ -2309,6 +2337,17 @@ class MusicManager(val context: Context) {
         playlistInnerSortOrder = order
         managerScope.launch(Dispatchers.IO) {
             prefs.edit().putString("playlist_inner_sort", order.name).apply()
+        }
+    }
+
+    fun getFilteredSortOrder(collectionKey: String): String {
+        return filteredSortOrders[collectionKey] ?: "DEFAULT"
+    }
+
+    fun setFilteredSortOrder(collectionKey: String, sortKey: String) {
+        filteredSortOrders[collectionKey] = sortKey
+        managerScope.launch(Dispatchers.IO) {
+            prefs.edit().putString("filtered_sort_$collectionKey", sortKey).apply()
         }
     }
 
@@ -2864,6 +2903,16 @@ class MusicManager(val context: Context) {
 
         val targetIndex = effectiveQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
 
+        val isSameQueue = currentSectionName == section &&
+            playbackQueue.size == effectiveQueue.size &&
+            player.mediaItemCount == effectiveQueue.size &&
+            playbackQueue.indices.all { i -> playbackQueue[i].id == effectiveQueue[i].id }
+
+        // Multi-Queue Lock Protection + Last-3 Archive BEFORE mutating currentSong/currentPosition/playbackQueue
+        if (!isSameQueue) {
+            MelovishMultiQueueManager.onBeforeQueueReplaced(context, this, effectiveQueue, section)
+        }
+
         if (currentSong?.id != song.id) {
             clearAbLoop()
         }
@@ -2879,11 +2928,6 @@ class MusicManager(val context: Context) {
         requestAppAudioFocus()
         startPositionTracker()
 
-        val isSameQueue = currentSectionName == section &&
-            playbackQueue.size == effectiveQueue.size &&
-            player.mediaItemCount == effectiveQueue.size &&
-            playbackQueue.indices.all { i -> playbackQueue[i].id == effectiveQueue[i].id }
-
         currentSectionName = section
         saveLastQueueState(section, effectiveQueue)
         saveSongPosition(song.id, initialPositionMs)
@@ -2892,6 +2936,7 @@ class MusicManager(val context: Context) {
         }
 
         if (isSameQueue && targetIndex in 0 until player.mediaItemCount) {
+            MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
             player.seekTo(targetIndex, initialPositionMs)
             if (!player.isPlaying) {
                 player.play()
@@ -2905,6 +2950,7 @@ class MusicManager(val context: Context) {
         playbackQueue.clear()
         playbackQueue.addAll(effectiveQueue)
         queueVersion++
+        MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
 
         managerScope.launch(Dispatchers.Default) {
             val mediaItems = effectiveQueue.map { buildMediaItem(it) }
@@ -2976,6 +3022,8 @@ class MusicManager(val context: Context) {
         playbackQueue.addAll(newQueue)
         queueVersion++
         saveLastQueueState(currentSectionName, newQueue)
+        MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     // Queue Item Moving: preserves uninterrupted playback and current track selection
@@ -3001,6 +3049,8 @@ class MusicManager(val context: Context) {
                 }
             }
             saveLastQueueState(currentSectionName, playbackQueue)
+            MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
+            MelovishWidgetStore.syncFromManager(context, this)
         }
     }
 
@@ -3019,6 +3069,8 @@ class MusicManager(val context: Context) {
         playbackQueue.removeAt(index)
         queueVersion++
         saveLastQueueState(currentSectionName, playbackQueue)
+        MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
+        MelovishWidgetStore.syncFromManager(context, this)
         return removed
     }
 
@@ -3032,6 +3084,8 @@ class MusicManager(val context: Context) {
             if (e is CancellationException) throw e
         }
         saveLastQueueState(currentSectionName, playbackQueue)
+        MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     fun clearUpcomingQueue(): Int {
@@ -3051,6 +3105,8 @@ class MusicManager(val context: Context) {
         }
         queueVersion++
         saveLastQueueState(currentSectionName, playbackQueue)
+        MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
+        MelovishWidgetStore.syncFromManager(context, this)
         return removedCount
     }
 
@@ -3084,6 +3140,8 @@ class MusicManager(val context: Context) {
         if (indicesToRemove.isNotEmpty()) {
             queueVersion++
             saveLastQueueState(currentSectionName, playbackQueue)
+            MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
+            MelovishWidgetStore.syncFromManager(context, this)
         }
         return indicesToRemove.size
     }
@@ -3107,6 +3165,8 @@ class MusicManager(val context: Context) {
         playbackQueue.addAll(upcoming)
         queueVersion++
         saveLastQueueState(currentSectionName, playbackQueue)
+        MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
+        MelovishWidgetStore.syncFromManager(context, this)
         return upcoming.size
     }
 
@@ -3132,6 +3192,8 @@ class MusicManager(val context: Context) {
             if (e is CancellationException) throw e
         }
         saveLastQueueState(currentSectionName, playbackQueue)
+        MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
+        MelovishWidgetStore.syncFromManager(context, this)
         val msg = if (songs.size == 1) "Will play next: ${songs.first().title}" else "${songs.size} tracks queued to play next"
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
@@ -3152,6 +3214,8 @@ class MusicManager(val context: Context) {
             if (e is CancellationException) throw e
         }
         saveLastQueueState(currentSectionName, playbackQueue)
+        MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
+        MelovishWidgetStore.syncFromManager(context, this)
         val msg = if (songs.size == 1) "Added to queue: ${songs.first().title}" else "Added ${songs.size} tracks to queue"
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
@@ -3277,6 +3341,7 @@ class MusicManager(val context: Context) {
         managerScope.launch(Dispatchers.IO) {
             prefs.edit().putInt("saved_repeat_mode", modeToSave).apply()
         }
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     fun toggleShuffle() {
@@ -3310,6 +3375,8 @@ class MusicManager(val context: Context) {
                 }
                 syncPlayerQueueSeamlessly(restored)
             }
+        } else {
+            MelovishWidgetStore.syncFromManager(context, this)
         }
     }
 
@@ -3324,6 +3391,7 @@ class MusicManager(val context: Context) {
                 .putBoolean("saved_shuffle_from_top_button", fromTopSnapshot)
                 .apply()
         }
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     fun toggleFavorite(song: Song) {
@@ -3361,6 +3429,7 @@ class MusicManager(val context: Context) {
             customPlaylists[favIndex] = existing.copy(songIds = mutableIds.toImmutableList())
         }
         savePlaylists()
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     fun setMagneticSpeed(targetSpeed: Float): Float {
@@ -4263,6 +4332,8 @@ class MusicManager(val context: Context) {
         if (rawIdx != -1) rawStorageSongs[rawIdx] = updated
         libraryVersion++
 
+        MelovishExtendedStatsEngine.recordTrackPlay(context, song.id)
+
         managerScope.launch(Dispatchers.IO) {
             prefs.edit()
                 .putInt("play_count_${song.id}", updatedCount)
@@ -4342,6 +4413,7 @@ class MusicManager(val context: Context) {
         managerScope.launch(Dispatchers.IO) {
             prefs.edit().putInt("accent_color", argb).apply()
         }
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     fun addColorPreset(color: Color) {
@@ -4385,6 +4457,7 @@ class MusicManager(val context: Context) {
         managerScope.launch(Dispatchers.IO) {
             prefs.edit().putString("theme_mode", mode).apply()
         }
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     fun toggleHideFolder(folder: String) {
@@ -4534,6 +4607,7 @@ class MusicManager(val context: Context) {
             prefs.edit().putInt("total_library_song_count", countSnapshot).apply()
         }
         refreshArtistsInBackground()
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     fun deleteSongFromDevice(song: Song): Boolean {
@@ -4960,6 +5034,8 @@ class MusicManager(val context: Context) {
     }
 
     fun updateNotification() {
+        MelovishWidgetStore.syncFromManager(context, this)
+
         val song = currentSong ?: return
         val session = mediaSession ?: return
         val art = getCachedAlbumArt(song.id)
@@ -5056,8 +5132,9 @@ class MusicManager(val context: Context) {
             prefs.getStringSet("shuffle_blacklist_songs", emptySet())?.mapNotNull { it.toLongOrNull() } ?: emptyList()
         )
 
-        // Preload all custom folder colors once so getFolderColor() never touches SharedPreferences on scroll
+        // Preload all custom folder colors & filtered sort preferences once (zero SharedPreferences I/O on scroll)
         folderColors.clear()
+        filteredSortOrders.clear()
         try {
             val allEntries = prefs.all
             for ((key, value) in allEntries) {
@@ -5065,6 +5142,11 @@ class MusicManager(val context: Context) {
                     val folderName = key.removePrefix("folder_color_")
                     if (folderName.isNotEmpty()) {
                         folderColors[folderName] = value
+                    }
+                } else if (key.startsWith("filtered_sort_") && value is String) {
+                    val colKey = key.removePrefix("filtered_sort_")
+                    if (colKey.isNotEmpty()) {
+                        filteredSortOrders[colKey] = value
                     }
                 }
             }

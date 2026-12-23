@@ -245,6 +245,10 @@ fun SettingsScreen(
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
 
+    LaunchedEffect(Unit) {
+        PerDeviceEqManager.init(context)
+    }
+
     var activeSubScreen by remember { mutableStateOf<String?>(null) }
     var isBackupBusy by remember { mutableStateOf(false) }
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
@@ -377,6 +381,12 @@ fun SettingsScreen(
                 }
                 "friend_mode" -> {
                     DualListenScreen(manager = manager, onBack = { activeSubScreen = null })
+                }
+                "auto_eq" -> {
+                    PerDeviceAutoEqScreen(manager = manager, onBack = { activeSubScreen = null })
+                }
+                "widgets_studio" -> {
+                    WidgetStudioCustomizerScreen(manager = manager, onBack = { activeSubScreen = null })
                 }
                 else -> {
                     LazyColumn(
@@ -885,6 +895,41 @@ fun SettingsScreen(
                                                 modifier = Modifier.align(Alignment.CenterEnd)
                                             )
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3b. Home Screen Widgets Studio Section
+                        item(key = "home_widgets_section", contentType = "widgets_card") {
+                            SettingsCardSlot(SettingsCardPosition.SINGLE, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("🧩", fontSize = 20.sp)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text("Home Screen Widgets", color = textColor, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                                            Text("Customize 4×1, 4×2, 4×4 & resizable glass widgets.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "widgets_studio"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -1443,6 +1488,50 @@ fun SettingsScreen(
                                         onClick = {
                                             manager.triggerHapticFeedback(false)
                                             activeSubScreen = "friend_mode"
+                                        },
+                                        modifier = actionButtonModifier,
+                                        contentPadding = actionButtonPadding,
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "audio_per_device_auto_eq", contentType = "section_mid_action") {
+                            SettingsCardSlot(SettingsCardPosition.MIDDLE, cardBg, glassBorderBrush) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("🎛️", fontSize = 20.sp)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text("Per-Device Auto-EQ", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                text = if (PerDeviceEqManager.isMasterEnabled) {
+                                                    "Active • ${PerDeviceEqManager.activeDeviceName}"
+                                                } else {
+                                                    "Auto-switch EQ per Bluetooth or wired device."
+                                                },
+                                                color = if (PerDeviceEqManager.isMasterEnabled) accent else Color(0xFF64748B),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Button(
+                                        onClick = {
+                                            manager.triggerHapticFeedback(false)
+                                            activeSubScreen = "auto_eq"
                                         },
                                         modifier = actionButtonModifier,
                                         contentPadding = actionButtonPadding,

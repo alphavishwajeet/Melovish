@@ -12,6 +12,14 @@
 -keep class * extends androidx.media3.common.audio.BaseAudioProcessor { *; }
 
 # =========================================================================
+# 📌 JETPACK GLANCE HOME SCREEN WIDGETS & ACTION CALLBACKS
+# =========================================================================
+-keep class * extends androidx.glance.appwidget.GlanceAppWidgetReceiver { *; }
+-keep class * extends androidx.glance.appwidget.GlanceAppWidget { *; }
+-keep class * implements androidx.glance.appwidget.action.ActionCallback { *; }
+-dontwarn androidx.glance.**
+
+# =========================================================================
 # 📌 JAUDIOTAGGER AUDIO TAG & METADATA FRAMES
 # =========================================================================
 -keep class org.jaudiotagger.** { *; }
@@ -30,6 +38,13 @@
 -keep class com.melovish.player.StudioExportResult { *; }
 -keep class com.melovish.player.BulkRenamePlan { *; }
 -keep class com.melovish.player.UndoRenameEntry { *; }
+-keep class com.melovish.player.SyncedLyricLine { *; }
+-keep class com.melovish.player.LyricsRecord { *; }
+-keep class com.melovish.player.DeviceEqProfile { *; }
+-keep class com.melovish.player.NamedQueueSlot { *; }
+-keep class com.melovish.player.RecentQueueSnapshot { *; }
+-keep class com.melovish.player.WidgetCustomConfig { *; }
+-keep class com.melovish.player.WidgetTrackEntry { *; }
 
 # Keep all Melovish enum names and valueOf()/values() for SharedPreferences & JSON Backup/Restore
 -keepclassmembers enum com.melovish.player.** {
@@ -61,6 +76,13 @@
 -keep enum com.melovish.player.StudioChannelMode { *; }
 -keep enum com.melovish.player.StudioEqPreset { *; }
 -keep enum com.melovish.player.StudioMergeTransition { *; }
+-keep enum com.melovish.player.LyricsProviderSource { *; }
+-keep enum com.melovish.player.WidgetPresetTemplate { *; }
+-keep enum com.melovish.player.WidgetArtSize { *; }
+-keep enum com.melovish.player.WidgetCornerStyle { *; }
+-keep enum com.melovish.player.WidgetThemeMode { *; }
+-keep enum com.melovish.player.AutoEqDeviceCategory { *; }
+-keep enum com.melovish.player.StatsTimePeriod { *; }
 
 # =========================================================================
 # 📌 COIL IMAGE PIPELINE & HARDWARE BITMAPS

@@ -233,6 +233,8 @@ fun ProfileScreen(
     var editEmail by remember { mutableStateOf(manager.profileEmail) }
     var pickedImageUri by remember { mutableStateOf<Uri?>(null) }
     var showBigPicturePreview by remember { mutableStateOf(false) }
+    var showStatsSummaryDialog by remember { mutableStateOf(false) }
+    var selectedStatsPeriod by remember { mutableStateOf(StatsTimePeriod.WEEKLY) }
     var viewingAllType by remember { mutableStateOf<String?>(null) }
     var viewingCustomTitle by remember { mutableStateOf<String?>(null) }
     var viewingCustomSongs by remember { mutableStateOf<ImmutableList<Song>>(persistentListOf()) }
@@ -240,18 +242,22 @@ fun ProfileScreen(
     var isBackupBusy by remember { mutableStateOf(false) }
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
 
+    val statsPeriods = remember { StatsTimePeriod.values().toList() }
+
     val mostPlayedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val lessPlayedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val historySubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val recentlyAddedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val customGroupSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
-    BackHandler(enabled = !isSelectionMode && (viewingAllType != null || showBigPicturePreview)) {
-        if (showBigPicturePreview) {
-            showBigPicturePreview = false
-        } else {
-            viewingAllType = null
-            viewingCustomTitle = null
+    BackHandler(enabled = !isSelectionMode && (viewingAllType != null || showBigPicturePreview || showStatsSummaryDialog)) {
+        when {
+            showStatsSummaryDialog -> showStatsSummaryDialog = false
+            showBigPicturePreview -> showBigPicturePreview = false
+            else -> {
+                viewingAllType = null
+                viewingCustomTitle = null
+            }
         }
     }
 
@@ -339,7 +345,7 @@ fun ProfileScreen(
     }
 
     val animatedProfileBlur by animateDpAsState(
-        targetValue = if (showBigPicturePreview) 22.dp else 0.dp,
+        targetValue = if (showBigPicturePreview || showStatsSummaryDialog) 22.dp else 0.dp,
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "profileBlurAnim"
     )
@@ -644,7 +650,7 @@ fun ProfileScreen(
                         }
                     }
 
-                    // 2. Listening Stats & Streak Card
+                    // 2. Listening Stats & Streak Card (Tap to Expand Weekly/Monthly/Yearly/All-Time Frosted Dialog)
                     item(key = "profile_listening_stats", contentType = "stats_card") {
                         Column(
                             modifier = Modifier
@@ -652,6 +658,11 @@ fun ProfileScreen(
                                 .clip(RoundedCornerShape(24.dp))
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    selectedStatsPeriod = StatsTimePeriod.WEEKLY
+                                    showStatsSummaryDialog = true
+                                }
                                 .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -662,7 +673,7 @@ fun ProfileScreen(
                             ) {
                                 Column {
                                     Text("Listening Stats", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                    Text("Tracked offline on this device.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                    Text("Tap to open full summary & share card ›", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                                 }
                                 Box(
                                     modifier = Modifier
@@ -691,6 +702,11 @@ fun ProfileScreen(
                                     textColor = textColor,
                                     cardBg = cardBg,
                                     borderBrush = glassBorderBrush,
+                                    onClick = {
+                                        manager.triggerHapticFeedback(false)
+                                        selectedStatsPeriod = StatsTimePeriod.WEEKLY
+                                        showStatsSummaryDialog = true
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
                                 ProfileStatTile(
@@ -700,6 +716,11 @@ fun ProfileScreen(
                                     textColor = textColor,
                                     cardBg = cardBg,
                                     borderBrush = glassBorderBrush,
+                                    onClick = {
+                                        manager.triggerHapticFeedback(false)
+                                        selectedStatsPeriod = StatsTimePeriod.WEEKLY
+                                        showStatsSummaryDialog = true
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
                                 ProfileStatTile(
@@ -709,8 +730,45 @@ fun ProfileScreen(
                                     textColor = textColor,
                                     cardBg = cardBg,
                                     borderBrush = glassBorderBrush,
+                                    onClick = {
+                                        manager.triggerHapticFeedback(false)
+                                        selectedStatsPeriod = StatsTimePeriod.ALL_TIME
+                                        showStatsSummaryDialog = true
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
+                            }
+
+                            // Quick Timeframe Pills (Weekly • Monthly • Yearly • All-Time)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                statsPeriods.forEach { period ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(accent.copy(alpha = 0.13f))
+                                            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(11.dp))
+                                            .pressScale(scaleDown = 0.94f)
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                selectedStatsPeriod = period
+                                                showStatsSummaryDialog = true
+                                            }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = period.label,
+                                            color = accent,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
 
                             if (ListeningStatsManager.bestStreakDays > 0) {
@@ -1208,6 +1266,14 @@ fun ProfileScreen(
                 }
             }
         }
+
+        if (showStatsSummaryDialog) {
+            ListeningStatsSummaryDialog(
+                manager = manager,
+                initialPeriod = selectedStatsPeriod,
+                onDismiss = { showStatsSummaryDialog = false }
+            )
+        }
     }
 }
 
@@ -1256,6 +1322,7 @@ private fun ProfileStatTile(
     textColor: Color,
     cardBg: Color,
     borderBrush: Brush,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -1264,6 +1331,7 @@ private fun ProfileStatTile(
             .background(cardBg)
             .border(1.dp, borderBrush, RoundedCornerShape(16.dp))
             .pressScale(scaleDown = 0.96f)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(vertical = 12.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

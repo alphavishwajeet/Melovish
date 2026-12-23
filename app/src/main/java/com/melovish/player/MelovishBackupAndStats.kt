@@ -55,6 +55,7 @@ object ListeningStatsManager {
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
 
+    private var appContext: Context? = null
     private var prefs: SharedPreferences? = null
     private var tickerJob: Job? = null
     private val dailyBuckets = LinkedHashMap<String, Long>()
@@ -73,8 +74,14 @@ object ListeningStatsManager {
         private set
 
     fun ensureStarted(context: Context) {
+        val appCtx = context.applicationContext
+        if (appContext == null) {
+            appContext = appCtx
+        }
+        MelovishExtendedStatsEngine.init(appCtx)
+
         if (prefs == null) {
-            val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val p = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs = p
             loadFromPrefs(p)
         }
@@ -85,8 +92,10 @@ object ListeningStatsManager {
                     val active = MusicManager.activeInstance
                     if (active != null && active.isPlaying) {
                         recordListeningSecond()
+                        appContext?.let { MelovishExtendedStatsEngine.recordSecondTick(it) }
                     } else if (pendingDirtySeconds > 0) {
                         persistNow()
+                        MelovishExtendedStatsEngine.flushNow()
                     }
                 }
             }
@@ -404,6 +413,14 @@ object MelovishBackupManager {
             val playlistsSnapshot = manager.customPlaylists.toList()
             val historySnapshot = manager.historySongs.toList()
 
+            val (perDeviceEqObj, multiQueueObj) = withContext(Dispatchers.Main.immediate) {
+                PerDeviceEqManager.init(appCtx)
+                MelovishMultiQueueManager.init(appCtx)
+                PerDeviceEqManager.exportToJson() to MelovishMultiQueueManager.exportToJson()
+            }
+            MelovishExtendedStatsEngine.init(appCtx)
+            val extendedStatsObj = MelovishExtendedStatsEngine.exportToJson()
+
             val playlistsArr = JSONArray()
             for (pl in playlistsSnapshot) {
                 val tracksArr = JSONArray()
@@ -454,7 +471,10 @@ object MelovishBackupManager {
                     put("imagePath", manager.profileImagePath ?: "")
                 })
                 put("listeningStats", ListeningStatsManager.exportToJson())
+                put("extendedListeningStats", extendedStatsObj)
                 put("audioEffects", AudioEffectsManager.exportToJson())
+                put("perDeviceAutoEq", perDeviceEqObj)
+                put("multiQueues", multiQueueObj)
                 put("portablePlaylists", playlistsArr)
                 put("portablePlayCounts", playCountsArr)
                 put("portableHistory", historyArr)
@@ -507,10 +527,14 @@ object MelovishBackupManager {
                 0
             }
 
-            // 2. Restore Listening Stats & Streak
+            // 2. Restore Listening Stats, Extended Stats & Streak
             val statsObj = root.optJSONObject("listeningStats")
             if (statsObj != null) {
                 ListeningStatsManager.importFromJson(statsObj)
+            }
+            val extendedStatsObj = root.optJSONObject("extendedListeningStats")
+            if (extendedStatsObj != null) {
+                MelovishExtendedStatsEngine.importFromJson(appCtx, extendedStatsObj)
             }
 
             // 3. Restore Custom Audio Effects & Pro EQ
@@ -583,8 +607,16 @@ object MelovishBackupManager {
             val profileObj = root.optJSONObject("profile")
             val restoredProfileName = profileObj?.optString("name", "") ?: ""
             val restoredProfileEmail = profileObj?.optString("email", "") ?: ""
+            val perDeviceEqObj = root.optJSONObject("perDeviceAutoEq")
+            val multiQueueObj = root.optJSONObject("multiQueues")
 
             withContext(Dispatchers.Main) {
+                if (perDeviceEqObj != null) {
+                    PerDeviceEqManager.importFromJson(appCtx, perDeviceEqObj)
+                }
+                if (multiQueueObj != null) {
+                    MelovishMultiQueueManager.importFromJson(appCtx, multiQueueObj)
+                }
                 if (restoredPlaylists.isNotEmpty()) {
                     manager.customPlaylists.clear()
                     manager.customPlaylists.addAll(restoredPlaylists)
@@ -596,6 +628,7 @@ object MelovishBackupManager {
                 ArtistDataManager.init(appCtx)
                 manager.refreshArtistsInBackground()
                 manager.scanStorage()
+                MelovishWidgetStore.syncFromManager(appCtx, manager)
             }
 
             Result.success(

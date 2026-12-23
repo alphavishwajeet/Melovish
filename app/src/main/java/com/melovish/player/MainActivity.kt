@@ -110,6 +110,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -495,6 +496,7 @@ fun MelovishRootApp(manager: MusicManager) {
     LaunchedEffect(Unit) {
         AudioEffectsManager.init(context)
         ArtistDataManager.init(context)
+        MelovishMultiQueueManager.init(context)
     }
 
     val isDark = when (manager.themeMode) {
@@ -624,6 +626,7 @@ fun MelovishRootApp(manager: MusicManager) {
     var showRootCreatePlaylistDialog by remember { mutableStateOf(false) }
     var showRootManagePlaylistsDialog by remember { mutableStateOf(false) }
     var showRootArrangePlaylistsDialog by remember { mutableStateOf(false) }
+    var showRootQuickQueuesSheet by remember { mutableStateOf(false) }
     var rootCustomizingFolder by remember { mutableStateOf<String?>(null) }
     var rootCustomizingPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var rootSelectedArtistForActions by remember { mutableStateOf<ArtistItem?>(null) }
@@ -688,7 +691,7 @@ fun MelovishRootApp(manager: MusicManager) {
     }
 
     val isAnyRootModalOpen = showBulkAddToPlaylistDialog || showRootCreatePlaylistDialog || showRootManagePlaylistsDialog ||
-        showRootArrangePlaylistsDialog || rootCustomizingFolder != null || rootCustomizingPlaylist != null ||
+        showRootArrangePlaylistsDialog || showRootQuickQueuesSheet || rootCustomizingFolder != null || rootCustomizingPlaylist != null ||
         rootSelectedArtistForActions != null || rootSelectedArtistSongForAction != null ||
         showRootDarkSubStyleDialog || showRootLightSubStyleDialog || rootColorPickerMode != null ||
         showRootCreateArtistDialog || showRootGridSizeDialog || showRootArtistAddSongsDialog ||
@@ -712,10 +715,30 @@ fun MelovishRootApp(manager: MusicManager) {
         }
     }
 
-    LaunchedEffect(homeListState.firstVisibleItemIndex, homeListState.firstVisibleItemScrollOffset) {
-        if (homeListState.firstVisibleItemIndex == 0 && homeListState.firstVisibleItemScrollOffset == 0) {
-            isTopBarVisible = true
-            isNavMinimized = false
+    // Feature 3: Auto-reset TopBar & BottomNav when reaching top on ANY main tab (Home, Library, Artists, Search)
+    LaunchedEffect(activeScreen, isMainTabScreen, manager.libraryFoldersViewMode, manager.artistsViewMode) {
+        if (!isMainTabScreen) return@LaunchedEffect
+        snapshotFlow {
+            when (activeScreen) {
+                "home" -> homeListState.firstVisibleItemIndex == 0 && homeListState.firstVisibleItemScrollOffset == 0
+                "library" -> if (manager.libraryFoldersViewMode == GridViewMode.LIST) {
+                    libraryListState.firstVisibleItemIndex == 0 && libraryListState.firstVisibleItemScrollOffset == 0
+                } else {
+                    libraryGridState.firstVisibleItemIndex == 0 && libraryGridState.firstVisibleItemScrollOffset == 0
+                }
+                "artists" -> if (manager.artistsViewMode == GridViewMode.LIST) {
+                    artistsListState.firstVisibleItemIndex == 0 && artistsListState.firstVisibleItemScrollOffset == 0
+                } else {
+                    artistsGridState.firstVisibleItemIndex == 0 && artistsGridState.firstVisibleItemScrollOffset == 0
+                }
+                "search" -> searchListState.firstVisibleItemIndex == 0 && searchListState.firstVisibleItemScrollOffset == 0
+                else -> false
+            }
+        }.collect { isAtTop ->
+            if (isAtTop) {
+                isTopBarVisible = true
+                isNavMinimized = false
+            }
         }
     }
 
@@ -728,6 +751,7 @@ fun MelovishRootApp(manager: MusicManager) {
         when {
             showBulkAddToPlaylistDialog -> showBulkAddToPlaylistDialog = false
             showBulkMoreMenu -> showBulkMoreMenu = false
+            showRootQuickQueuesSheet -> showRootQuickQueuesSheet = false
             activeSongForMenu != null -> activeSongForMenu = null
             activeTagEditSong != null -> activeTagEditSong = null
             activeAddToPlaylistSong != null -> activeAddToPlaylistSong = null
@@ -1025,17 +1049,20 @@ fun MelovishRootApp(manager: MusicManager) {
 
                                     FilteredSongsScreen(
                                         title = "Album: $curAlbum",
+                                        collectionKey = "album_$curAlbum",
                                         songs = albumSongs,
                                         manager = manager,
                                         isDark = isDark,
                                         listState = curListState,
                                         gridState = curGridState,
+                                        currentViewMode = manager.filteredSongsViewMode,
+                                        onOpenGridSizeDialog = { showRootGridSizeDialog = true },
                                         onBack = {
                                             clearSongSelection()
                                             selectedAlbum = null
                                         },
                                         onSongMenuClick = { song: Song -> activeSongForMenu = song },
-                                        onSongClick = { song -> handleSmartSongClick(song, albumSongs, "Album: $curAlbum") },
+                                        onSongClick = { song, songs -> handleSmartSongClick(song, songs, "Album: $curAlbum") },
                                         selectedSongIds = selectedSongIds,
                                         onSongLongClick = startSongSelection,
                                         onToggleSongSelection = toggleSongSelection
@@ -1104,18 +1131,21 @@ fun MelovishRootApp(manager: MusicManager) {
 
                                     FilteredSongsScreen(
                                         title = "${curType.emoji} ${curType.title}",
+                                        collectionKey = "smart_${curType.name}",
                                         songs = collectionSongs,
                                         manager = manager,
                                         isDark = isDark,
                                         listState = curListState,
                                         gridState = curGridState,
+                                        currentViewMode = manager.filteredSongsViewMode,
                                         fastScrollSortOrder = fastScrollOrder,
+                                        onOpenGridSizeDialog = { showRootGridSizeDialog = true },
                                         onBack = {
                                             clearSongSelection()
                                             selectedSmartCollection = null
                                         },
                                         onSongMenuClick = { song: Song -> activeSongForMenu = song },
-                                        onSongClick = { song -> handleSmartSongClick(song, collectionSongs, curType.title) },
+                                        onSongClick = { song, songs -> handleSmartSongClick(song, songs, curType.title) },
                                         selectedSongIds = selectedSongIds,
                                         onSongLongClick = startSongSelection,
                                         onToggleSongSelection = toggleSongSelection
@@ -1143,6 +1173,9 @@ fun MelovishRootApp(manager: MusicManager) {
                                                     clearSongSelection()
                                                     if (activeScreen != "settings") previousActiveScreen = activeScreen
                                                     activeScreen = "settings"
+                                                },
+                                                onTitleLongClick = {
+                                                    showRootQuickQueuesSheet = true
                                                 }
                                             )
                                         }
@@ -1196,6 +1229,9 @@ fun MelovishRootApp(manager: MusicManager) {
                                                         onResumeClick = {
                                                             isMiniPlayerDismissed = false
                                                             manager.resumeLastPlayed()
+                                                        },
+                                                        onResumeLongClick = {
+                                                            showRootQuickQueuesSheet = true
                                                         },
                                                         onSongClick = { song, songs -> handleSmartSongClick(song, songs, "All Songs") },
                                                         onSongMenuClick = { song: Song -> activeSongForMenu = song },
@@ -1290,7 +1326,7 @@ fun MelovishRootApp(manager: MusicManager) {
                         )
                     }
 
-                    // 3. Single Persistent MiniPlayerDock (placement-phase offset keeps touch hit-box synced)
+                    // 3. Single Persistent MiniPlayerDock (long-press opens Quick Queues & Last-3 Restore from anywhere)
                     if (showMiniPlayer) {
                         val startPad = when {
                             !showBottomNav -> 14.dp
@@ -1307,6 +1343,7 @@ fun MelovishRootApp(manager: MusicManager) {
                             manager = manager,
                             onClick = { isPlayerExpanded = true },
                             onDismiss = { isMiniPlayerDismissed = true },
+                            onLongClick = { showRootQuickQueuesSheet = true },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
@@ -1317,6 +1354,23 @@ fun MelovishRootApp(manager: MusicManager) {
                         )
                     }
                 }
+            }
+
+            // Feature 10 (Option 4): 4-Second "Queue Replaced • Restore" Floating Liquid Glass Pill
+            if (!isPlayerExpanded && !isAnyRootModalOpen && selectedSongIds.isEmpty()) {
+                val undoBottomPad = when {
+                    showMiniPlayer && showBottomNav -> (150f - (68f * clampedMorph)).dp
+                    showMiniPlayer || showBottomNav -> 82.dp
+                    else -> 20.dp
+                }
+                QueueUndoFloatingPill(
+                    manager = manager,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = undoBottomPad)
+                        .zIndex(30f)
+                )
             }
 
             // Frosted Multi-Select Batch Action Bar (Matches MiniPlayer & BottomNav diffusion scrim)
@@ -1571,6 +1625,15 @@ fun MelovishRootApp(manager: MusicManager) {
                 )
             }
 
+            if (showRootQuickQueuesSheet) {
+                Box(modifier = Modifier.zIndex(999f)) {
+                    QuickQueuesGlobalSheet(
+                        manager = manager,
+                        onDismiss = { showRootQuickQueuesSheet = false }
+                    )
+                }
+            }
+
             if (showBulkAddToPlaylistDialog && selectedSongsList.isNotEmpty()) {
                 Box(modifier = Modifier.zIndex(999f)) {
                     AddMultipleToPlaylistDialog(
@@ -1657,6 +1720,7 @@ fun MelovishRootApp(manager: MusicManager) {
             if (showRootGridSizeDialog) {
                 val currentMode = when {
                     selectedArtist != null -> manager.artistInnerViewMode
+                    selectedAlbum != null || selectedSmartCollection != null -> manager.filteredSongsViewMode
                     selectedFolder != null -> manager.folderInnerViewMode
                     selectedPlaylist != null -> manager.playlistInnerViewMode
                     activeScreen == "library" -> manager.libraryFoldersViewMode
@@ -1671,6 +1735,7 @@ fun MelovishRootApp(manager: MusicManager) {
                         onSelectMode = { newMode ->
                             when {
                                 selectedArtist != null -> manager.updateArtistInnerViewMode(newMode)
+                                selectedAlbum != null || selectedSmartCollection != null -> manager.updateFilteredSongsViewMode(newMode)
                                 selectedFolder != null -> manager.updateFolderInnerViewMode(newMode)
                                 selectedPlaylist != null -> manager.updatePlaylistInnerViewMode(newMode)
                                 activeScreen == "library" -> manager.updateLibraryFoldersViewMode(newMode)
@@ -2112,6 +2177,7 @@ fun HomeScreen(
     navMorphProgress: Float = 0f,
     onPlaylistClick: (Playlist) -> Unit,
     onResumeClick: () -> Unit,
+    onResumeLongClick: () -> Unit = {},
     onSongClick: (Song, List<Song>) -> Unit,
     onSongMenuClick: (Song) -> Unit,
     onOpenCreatePlaylist: () -> Unit,
@@ -2647,8 +2713,7 @@ fun HomeScreen(
             )
         }
 
-        // Option 1: 56dp Floating Play Button mirrored with Left Orb (12dp bottom, 10dp end when down)
-        // and synced frame-for-frame to MiniPlayerDock's height & edge (78dp bottom, 24dp end when up)
+        // Option 1: 56dp Floating Play Button (long-press opens Quick Queues & Last-3 Restore)
         AnimatedVisibility(
             visible = manager.currentSong == null && !showSkeleton && sortedSongs.isNotEmpty() && !isSelectionMode,
             enter = scaleIn(initialScale = 0.7f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(150)),
@@ -2667,10 +2732,7 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .size(56.dp)
-                    .bounceClick(scaleDown = 0.90f) {
-                        manager.triggerHapticFeedback(true)
-                        onResumeClick()
-                    }
+                    .pressScale(scaleDown = 0.90f)
                     .shadow(
                         elevation = 10.dp,
                         shape = CircleShape,
@@ -2678,7 +2740,17 @@ fun HomeScreen(
                     )
                     .clip(CircleShape)
                     .background(manager.accentColor)
-                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    .combinedClickable(
+                        onClick = {
+                            manager.triggerHapticFeedback(true)
+                            onResumeClick()
+                        },
+                        onLongClick = {
+                            manager.triggerHapticFeedback(true)
+                            onResumeLongClick()
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(
@@ -3066,7 +3138,7 @@ fun LibraryScreen(
 }
 // --- END OF PART 1 (Append Part 2 directly below this line) ---
 // =========================================================================
-// 📌 PLAYLIST DETAIL SCREEN (Synchronous Sort + Fast View Mode Morph)
+// 📌 PLAYLIST DETAIL SCREEN (Synchronous Sort + In-Screen Search + View Morph)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3092,8 +3164,16 @@ fun PlaylistDetailScreen(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val isSelectionMode = selectedSongIds.isNotEmpty()
     var showSortMenu by remember { mutableStateOf(false) }
+    var isSearchFieldVisible by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    BackHandler(enabled = !isSelectionMode && isSearchFieldVisible) {
+        isSearchFieldVisible = false
+        searchQuery = ""
+    }
 
     val innerSort = manager.playlistInnerSortOrder
     val sortedSongs: ImmutableList<Song> = remember(playlist.songIds, manager.libraryVersion, innerSort) {
@@ -3113,6 +3193,30 @@ fun PlaylistDetailScreen(
         }.toImmutableList()
     }
 
+    val filteredSearchSongs: ImmutableList<Song> by produceState(
+        initialValue = sortedSongs,
+        sortedSongs,
+        searchQuery
+    ) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            value = sortedSongs
+        } else {
+            delay(60L)
+            val snap = sortedSongs
+            value = withContext(Dispatchers.Default) {
+                snap.filter {
+                    it.title.contains(q, ignoreCase = true) ||
+                        it.artist.contains(q, ignoreCase = true) ||
+                        it.album.contains(q, ignoreCase = true)
+                }.toImmutableList()
+            }
+        }
+    }
+
+    val isActivelyFiltering = searchQuery.isNotBlank()
+    val displayedSongs: ImmutableList<Song> = if (!isActivelyFiltering) sortedSongs else filteredSearchSongs
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -3126,17 +3230,51 @@ fun PlaylistDetailScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     GlassBackButton(isDark = isDark, onClick = onBack)
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column {
-                        Text(playlist.name, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${sortedSongs.size} tracks", fontSize = 12.sp, color = Color(0xFF64748B))
+                        Text(playlist.name, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = if (isActivelyFiltering) {
+                                "${displayedSongs.size} of ${sortedSongs.size} tracks"
+                            } else {
+                                "${sortedSongs.size} tracks"
+                            },
+                            fontSize = 12.sp,
+                            color = if (isActivelyFiltering) accent else Color(0xFF64748B),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
+
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
+                            .bounceClick {
+                                manager.triggerHapticFeedback(false)
+                                isSearchFieldVisible = !isSearchFieldVisible
+                                if (!isSearchFieldVisible) searchQuery = ""
+                            }
+                            .clip(CircleShape)
+                            .background(if (isSearchFieldVisible || searchQuery.isNotEmpty()) accent.copy(alpha = 0.22f) else cardBg)
+                            .border(
+                                1.2.dp,
+                                if (isSearchFieldVisible || searchQuery.isNotEmpty()) accentBorderBrush else glassBorderBrush,
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = "🔍", fontSize = 14.sp)
+                    }
+
+                    Spacer(modifier = Modifier.width(5.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
                             .bounceClick {
                                 manager.triggerHapticFeedback(false)
                                 onOpenAddSongsDialog()
@@ -3146,14 +3284,14 @@ fun PlaylistDetailScreen(
                             .border(1.2.dp, glassBorderBrush, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        AddTrackActionVector(tint = accent, modifier = Modifier.size(18.dp))
+                        AddTrackActionVector(tint = accent, modifier = Modifier.size(17.dp))
                     }
 
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
 
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape)
@@ -3169,15 +3307,15 @@ fun PlaylistDetailScreen(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        GridViewModeVectorIcon(mode = manager.playlistInnerViewMode, tint = accent, modifier = Modifier.size(16.dp))
+                        GridViewModeVectorIcon(mode = manager.playlistInnerViewMode, tint = accent, modifier = Modifier.size(15.dp))
                     }
 
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
 
                     Box {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .bounceClick {
                                     manager.triggerHapticFeedback(false)
                                     showSortMenu = true
@@ -3187,7 +3325,7 @@ fun PlaylistDetailScreen(
                                 .border(1.2.dp, glassBorderBrush, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            SortListVector(tint = accent, modifier = Modifier.size(18.dp))
+                            SortListVector(tint = accent, modifier = Modifier.size(17.dp))
                         }
 
                         GlassmorphicDropdownMenu(
@@ -3216,30 +3354,85 @@ fun PlaylistDetailScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
 
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .bounceClick {
-                                manager.triggerHapticFeedback(true)
-                                manager.shufflePlaylist(playlist)
+                                if (isActivelyFiltering) {
+                                    if (displayedSongs.isNotEmpty()) {
+                                        manager.triggerHapticFeedback(true)
+                                        manager.playShuffled(displayedSongs, playlist.name)
+                                    }
+                                } else {
+                                    manager.triggerHapticFeedback(true)
+                                    manager.shufflePlaylist(playlist)
+                                }
                             }
                             .clip(CircleShape)
                             .background(cardBg)
                             .border(1.2.dp, glassBorderBrush, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        ShuffleActionVector(tint = accent, modifier = Modifier.size(20.dp))
+                        ShuffleActionVector(tint = accent, modifier = Modifier.size(19.dp))
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            AnimatedVisibility(
+                visible = isSearchFieldVisible,
+                enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(160)),
+                exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(130))
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search in ${playlist.name}...", color = Color(0xFF64748B), fontSize = 13.5.sp) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = textColor,
+                        unfocusedTextColor = textColor,
+                        focusedContainerColor = cardBg,
+                        unfocusedContainerColor = cardBg,
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = manager.getCurrentBorderColor(),
+                        cursorColor = accent
+                    ),
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            Text(
+                                text = "✕",
+                                color = Color(0xFF64748B),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .bounceClick {
+                                        manager.triggerHapticFeedback(false)
+                                        searchQuery = ""
+                                    }
+                                    .padding(8.dp)
+                            )
+                        }
+                    },
+                    singleLine = true
+                )
+            }
 
-            if (sortedSongs.isEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (displayedSongs.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Playlist is empty. Tap '+' to search and add tracks.", color = Color(0xFF64748B))
+                    Text(
+                        text = if (isActivelyFiltering) {
+                            "No tracks match \"${searchQuery.trim()}\"."
+                        } else {
+                            "Playlist is empty. Tap '+' to search and add tracks."
+                        },
+                        color = Color(0xFF64748B),
+                        textAlign = TextAlign.Center
+                    )
                 }
             } else {
                 AnimatedContent(
@@ -3258,7 +3451,7 @@ fun PlaylistDetailScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(
-                                    items = sortedSongs,
+                                    items = displayedSongs,
                                     key = { it.id },
                                     contentType = { "playlist_song_row" }
                                 ) { song ->
@@ -3270,7 +3463,7 @@ fun PlaylistDetailScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song, sortedSongs)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -3288,7 +3481,7 @@ fun PlaylistDetailScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(
-                                    items = sortedSongs,
+                                    items = displayedSongs,
                                     key = { it.id },
                                     contentType = { "playlist_song_card_2" }
                                 ) { song ->
@@ -3300,7 +3493,7 @@ fun PlaylistDetailScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song, sortedSongs)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -3318,7 +3511,7 @@ fun PlaylistDetailScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(
-                                    items = sortedSongs,
+                                    items = displayedSongs,
                                     key = { it.id },
                                     contentType = { "playlist_song_card_3" }
                                 ) { song ->
@@ -3330,7 +3523,7 @@ fun PlaylistDetailScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song, sortedSongs)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -3348,7 +3541,7 @@ fun PlaylistDetailScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(
-                                    items = sortedSongs,
+                                    items = displayedSongs,
                                     key = { it.id },
                                     contentType = { "playlist_song_card_4" }
                                 ) { song ->
@@ -3360,7 +3553,7 @@ fun PlaylistDetailScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song, sortedSongs)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -3378,7 +3571,7 @@ fun PlaylistDetailScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(
-                                    items = sortedSongs,
+                                    items = displayedSongs,
                                     key = { it.id },
                                     contentType = { "playlist_song_card_hero" }
                                 ) { song ->
@@ -3390,7 +3583,7 @@ fun PlaylistDetailScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song, sortedSongs)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -3403,27 +3596,27 @@ fun PlaylistDetailScreen(
             }
         }
 
-        if (sortedSongs.isNotEmpty()) {
+        if (displayedSongs.isNotEmpty()) {
             if (manager.playlistInnerViewMode == GridViewMode.LIST) {
                 MelovishFastScroller(
                     listState = listState,
-                    itemCount = sortedSongs.size,
+                    itemCount = displayedSongs.size,
                     manager = manager,
                     minItemsToShow = 8,
-                    topPadding = 64.dp,
+                    topPadding = if (isSearchFieldVisible) 124.dp else 64.dp,
                     labelForIndex = { idx ->
-                        songFastScrollLabel(sortedSongs[idx], manager.playlistInnerSortOrder)
+                        songFastScrollLabel(displayedSongs[idx], manager.playlistInnerSortOrder)
                     }
                 )
             } else {
                 MelovishFastScroller(
                     gridState = gridState,
-                    itemCount = sortedSongs.size,
+                    itemCount = displayedSongs.size,
                     manager = manager,
                     minItemsToShow = 8,
-                    topPadding = 64.dp,
+                    topPadding = if (isSearchFieldVisible) 124.dp else 64.dp,
                     labelForIndex = { idx ->
-                        songFastScrollLabel(sortedSongs[idx], manager.playlistInnerSortOrder)
+                        songFastScrollLabel(displayedSongs[idx], manager.playlistInnerSortOrder)
                     }
                 )
             }
@@ -3432,7 +3625,7 @@ fun PlaylistDetailScreen(
 }
 
 // =========================================================================
-// 📌 FOLDER SONGS SCREEN (Synchronous Sort + Fast View Mode Morph)
+// 📌 FOLDER SONGS SCREEN (Synchronous Sort + In-Screen Search + View Morph)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3456,8 +3649,16 @@ fun FolderSongsScreen(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val isSelectionMode = selectedSongIds.isNotEmpty()
     var showSortMenu by remember { mutableStateOf(false) }
+    var isSearchFieldVisible by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    BackHandler(enabled = !isSelectionMode && isSearchFieldVisible) {
+        isSearchFieldVisible = false
+        searchQuery = ""
+    }
 
     val innerSort = manager.folderInnerSortOrder
     val sortedSongs: ImmutableList<Song> = remember(folderName, manager.libraryVersion, innerSort) {
@@ -3476,6 +3677,30 @@ fun FolderSongsScreen(
         }.toImmutableList()
     }
 
+    val filteredSearchSongs: ImmutableList<Song> by produceState(
+        initialValue = sortedSongs,
+        sortedSongs,
+        searchQuery
+    ) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            value = sortedSongs
+        } else {
+            delay(60L)
+            val snap = sortedSongs
+            value = withContext(Dispatchers.Default) {
+                snap.filter {
+                    it.title.contains(q, ignoreCase = true) ||
+                        it.artist.contains(q, ignoreCase = true) ||
+                        it.album.contains(q, ignoreCase = true)
+                }.toImmutableList()
+            }
+        }
+    }
+
+    val isActivelyFiltering = searchQuery.isNotBlank()
+    val displayedSongs: ImmutableList<Song> = if (!isActivelyFiltering) sortedSongs else filteredSearchSongs
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -3492,11 +3717,45 @@ fun FolderSongsScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(folderName, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${sortedSongs.size} tracks", fontSize = 12.sp, color = Color(0xFF64748B))
+                        Text(
+                            text = if (isActivelyFiltering) {
+                                "${displayedSongs.size} of ${sortedSongs.size} tracks"
+                            } else {
+                                "${sortedSongs.size} tracks"
+                            },
+                            fontSize = 12.sp,
+                            color = if (isActivelyFiltering) accent else Color(0xFF64748B),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
+                Spacer(modifier = Modifier.width(6.dp))
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .bounceClick {
+                                manager.triggerHapticFeedback(false)
+                                isSearchFieldVisible = !isSearchFieldVisible
+                                if (!isSearchFieldVisible) searchQuery = ""
+                            }
+                            .clip(CircleShape)
+                            .background(if (isSearchFieldVisible || searchQuery.isNotEmpty()) accent.copy(alpha = 0.22f) else cardBg)
+                            .border(
+                                1.2.dp,
+                                if (isSearchFieldVisible || searchQuery.isNotEmpty()) accentBorderBrush else glassBorderBrush,
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = "🔍", fontSize = 15.sp)
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
                     Box(
                         modifier = Modifier
                             .size(36.dp)
@@ -3568,9 +3827,9 @@ fun FolderSongsScreen(
                         modifier = Modifier
                             .size(36.dp)
                             .bounceClick {
-                                if (sortedSongs.isNotEmpty()) {
+                                if (displayedSongs.isNotEmpty()) {
                                     manager.triggerHapticFeedback(true)
-                                    manager.playShuffled(sortedSongs, folderName)
+                                    manager.playShuffled(displayedSongs, folderName)
                                 }
                             }
                             .clip(CircleShape)
@@ -3583,11 +3842,59 @@ fun FolderSongsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            AnimatedVisibility(
+                visible = isSearchFieldVisible,
+                enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(160)),
+                exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(130))
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search in $folderName...", color = Color(0xFF64748B), fontSize = 13.5.sp) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = textColor,
+                        unfocusedTextColor = textColor,
+                        focusedContainerColor = cardBg,
+                        unfocusedContainerColor = cardBg,
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = manager.getCurrentBorderColor(),
+                        cursorColor = accent
+                    ),
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            Text(
+                                text = "✕",
+                                color = Color(0xFF64748B),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .bounceClick {
+                                        manager.triggerHapticFeedback(false)
+                                        searchQuery = ""
+                                    }
+                                    .padding(8.dp)
+                            )
+                        }
+                    },
+                    singleLine = true
+                )
+            }
 
-            if (sortedSongs.isEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (displayedSongs.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Folder is empty.", color = Color(0xFF64748B))
+                    Text(
+                        text = if (isActivelyFiltering) {
+                            "No tracks match \"${searchQuery.trim()}\"."
+                        } else {
+                            "Folder is empty."
+                        },
+                        color = Color(0xFF64748B),
+                        textAlign = TextAlign.Center
+                    )
                 }
             } else {
                 AnimatedContent(
@@ -3606,7 +3913,7 @@ fun FolderSongsScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(
-                                    items = sortedSongs,
+                                    items = displayedSongs,
                                     key = { it.id },
                                     contentType = { "folder_inner_row" }
                                 ) { song ->
@@ -3618,7 +3925,7 @@ fun FolderSongsScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song, sortedSongs)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -3636,7 +3943,7 @@ fun FolderSongsScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(
-                                    items = sortedSongs,
+                                    items = displayedSongs,
                                     key = { it.id },
                                     contentType = { "folder_inner_card_2" }
                                 ) { song ->
@@ -3648,7 +3955,7 @@ fun FolderSongsScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song, sortedSongs)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -3666,7 +3973,7 @@ fun FolderSongsScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(
-                                    items = sortedSongs,
+                                    items = displayedSongs,
                                     key = { it.id },
                                     contentType = { "folder_inner_card_3" }
                                 ) { song ->
@@ -3678,7 +3985,7 @@ fun FolderSongsScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song, sortedSongs)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -3696,7 +4003,7 @@ fun FolderSongsScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(
-                                    items = sortedSongs,
+                                    items = displayedSongs,
                                     key = { it.id },
                                     contentType = { "folder_inner_card_4" }
                                 ) { song ->
@@ -3708,7 +4015,7 @@ fun FolderSongsScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song, sortedSongs)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -3726,7 +4033,7 @@ fun FolderSongsScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(
-                                    items = sortedSongs,
+                                    items = displayedSongs,
                                     key = { it.id },
                                     contentType = { "folder_inner_card_hero" }
                                 ) { song ->
@@ -3738,7 +4045,7 @@ fun FolderSongsScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song, sortedSongs)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -3751,27 +4058,27 @@ fun FolderSongsScreen(
             }
         }
 
-        if (sortedSongs.isNotEmpty()) {
+        if (displayedSongs.isNotEmpty()) {
             if (manager.folderInnerViewMode == GridViewMode.LIST) {
                 MelovishFastScroller(
                     listState = listState,
-                    itemCount = sortedSongs.size,
+                    itemCount = displayedSongs.size,
                     manager = manager,
                     minItemsToShow = 8,
-                    topPadding = 64.dp,
+                    topPadding = if (isSearchFieldVisible) 124.dp else 64.dp,
                     labelForIndex = { idx ->
-                        songFastScrollLabel(sortedSongs[idx], manager.folderInnerSortOrder)
+                        songFastScrollLabel(displayedSongs[idx], manager.folderInnerSortOrder)
                     }
                 )
             } else {
                 MelovishFastScroller(
                     gridState = gridState,
-                    itemCount = sortedSongs.size,
+                    itemCount = displayedSongs.size,
                     manager = manager,
                     minItemsToShow = 8,
-                    topPadding = 64.dp,
+                    topPadding = if (isSearchFieldVisible) 124.dp else 64.dp,
                     labelForIndex = { idx ->
-                        songFastScrollLabel(sortedSongs[idx], manager.folderInnerSortOrder)
+                        songFastScrollLabel(displayedSongs[idx], manager.folderInnerSortOrder)
                     }
                 )
             }
@@ -5950,23 +6257,26 @@ fun PlaylistAddSearchDialog(
 }
 
 // =========================================================================
-// 📌 FILTERED SONGS SCREEN (Smart Collections & Albums + Shuffle + Fast Scroller)
+// 📌 FILTERED SONGS SCREEN (100% Parity: Search + Smart Default Sort + View Mode)
 // =========================================================================
 
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun FilteredSongsScreen(
     title: String,
+    collectionKey: String = title,
     songs: ImmutableList<Song>,
     manager: MusicManager,
     isDark: Boolean,
     onBack: () -> Unit,
     onSongMenuClick: (Song) -> Unit,
-    onSongClick: (Song) -> Unit = { song -> manager.playSong(song, songs, title) },
+    onSongClick: (Song, List<Song>) -> Unit = { song, list -> manager.playSong(song, list, title) },
     listState: LazyListState,
     gridState: LazyGridState,
-    currentViewMode: GridViewMode = GridViewMode.LIST,
+    currentViewMode: GridViewMode = manager.filteredSongsViewMode,
     fastScrollSortOrder: SongSortOrder = SongSortOrder.A_TO_Z,
+    onOpenGridSizeDialog: () -> Unit = {},
     extraHeaderActions: (@Composable () -> Unit)? = null,
     selectedSongIds: Set<Long> = emptySet(),
     onSongLongClick: (Song) -> Unit = {},
@@ -5976,7 +6286,88 @@ fun FilteredSongsScreen(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val isSelectionMode = selectedSongIds.isNotEmpty()
+
+    var showSortMenu by remember { mutableStateOf(false) }
+    var isSearchFieldVisible by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    BackHandler(enabled = !isSelectionMode && isSearchFieldVisible) {
+        isSearchFieldVisible = false
+        searchQuery = ""
+    }
+
+    val selectedSortKey = manager.getFilteredSortOrder(collectionKey)
+    val sortedSongs: ImmutableList<Song> = remember(songs, selectedSortKey) {
+        if (selectedSortKey == "DEFAULT") {
+            songs
+        } else {
+            val parsed = try {
+                SongSortOrder.valueOf(selectedSortKey)
+            } catch (_: Exception) {
+                null
+            }
+            when (parsed) {
+                SongSortOrder.A_TO_Z -> songs.sortedBy { it.title.lowercase(Locale.getDefault()) }.toImmutableList()
+                SongSortOrder.Z_TO_A -> songs.sortedByDescending { it.title.lowercase(Locale.getDefault()) }.toImmutableList()
+                SongSortOrder.DURATION -> songs.sortedByDescending { it.duration }.toImmutableList()
+                SongSortOrder.FILE_SIZE -> songs.sortedByDescending { it.size }.toImmutableList()
+                SongSortOrder.NEWEST -> songs.sortedByDescending { it.id }.toImmutableList()
+                SongSortOrder.OLDEST -> songs.sortedBy { it.id }.toImmutableList()
+                SongSortOrder.ARTIST -> songs.sortedBy { it.artist.lowercase(Locale.getDefault()) }.toImmutableList()
+                SongSortOrder.MOST_PLAYED -> songs.sortedWith(
+                    compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase(Locale.getDefault()) }
+                ).toImmutableList()
+                null -> songs
+            }
+        }
+    }
+
+    val activeFastScrollOrder = remember(selectedSortKey, fastScrollSortOrder) {
+        if (selectedSortKey == "DEFAULT") {
+            fastScrollSortOrder
+        } else {
+            try {
+                SongSortOrder.valueOf(selectedSortKey)
+            } catch (_: Exception) {
+                fastScrollSortOrder
+            }
+        }
+    }
+
+    var previousSortKey by remember(collectionKey) { mutableStateOf(selectedSortKey) }
+    LaunchedEffect(selectedSortKey) {
+        if (selectedSortKey != previousSortKey) {
+            previousSortKey = selectedSortKey
+            try { listState.scrollToItem(0) } catch (_: Exception) {}
+            try { gridState.scrollToItem(0) } catch (_: Exception) {}
+        }
+    }
+
+    val filteredSearchSongs: ImmutableList<Song> by produceState(
+        initialValue = sortedSongs,
+        sortedSongs,
+        searchQuery
+    ) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            value = sortedSongs
+        } else {
+            delay(60L)
+            val snap = sortedSongs
+            value = withContext(Dispatchers.Default) {
+                snap.filter {
+                    it.title.contains(q, ignoreCase = true) ||
+                        it.artist.contains(q, ignoreCase = true) ||
+                        it.album.contains(q, ignoreCase = true)
+                }.toImmutableList()
+            }
+        }
+    }
+
+    val isActivelyFiltering = searchQuery.isNotBlank()
+    val displayedSongs: ImmutableList<Song> = if (!isActivelyFiltering) sortedSongs else filteredSearchSongs
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -5985,42 +6376,196 @@ fun FilteredSongsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f, fill = false)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     GlassBackButton(isDark = isDark, onClick = onBack)
-                    Spacer(modifier = Modifier.width(14.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${songs.size} tracks", fontSize = 12.sp, color = Color(0xFF64748B))
+                        Text(
+                            text = if (isActivelyFiltering) {
+                                "${displayedSongs.size} of ${sortedSongs.size} tracks"
+                            } else {
+                                "${sortedSongs.size} tracks"
+                            },
+                            fontSize = 12.sp,
+                            color = if (isActivelyFiltering) accent else Color(0xFF64748B),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     if (extraHeaderActions != null) {
                         extraHeaderActions()
+                        Spacer(modifier = Modifier.width(5.dp))
                     }
-                    if (songs.isNotEmpty()) {
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .bounceClick {
+                                manager.triggerHapticFeedback(false)
+                                isSearchFieldVisible = !isSearchFieldVisible
+                                if (!isSearchFieldVisible) searchQuery = ""
+                            }
+                            .clip(CircleShape)
+                            .background(if (isSearchFieldVisible || searchQuery.isNotEmpty()) accent.copy(alpha = 0.22f) else cardBg)
+                            .border(
+                                1.2.dp,
+                                if (isSearchFieldVisible || searchQuery.isNotEmpty()) accentBorderBrush else glassBorderBrush,
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = "🔍", fontSize = 14.sp)
+                    }
+
+                    Spacer(modifier = Modifier.width(5.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, CircleShape)
+                            .combinedClickable(
+                                onClick = {
+                                    manager.triggerHapticFeedback(false)
+                                    manager.cycleNextFilteredSongsViewMode()
+                                },
+                                onLongClick = {
+                                    manager.triggerHapticFeedback(true)
+                                    onOpenGridSizeDialog()
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        GridViewModeVectorIcon(mode = currentViewMode, tint = accent, modifier = Modifier.size(15.dp))
+                    }
+
+                    Spacer(modifier = Modifier.width(5.dp))
+
+                    Box {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .bounceClick {
-                                    manager.triggerHapticFeedback(true)
-                                    manager.playShuffled(songs, title)
+                                    manager.triggerHapticFeedback(false)
+                                    showSortMenu = true
                                 }
                                 .clip(CircleShape)
                                 .background(cardBg)
                                 .border(1.2.dp, glassBorderBrush, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            ShuffleActionVector(tint = accent, modifier = Modifier.size(20.dp))
+                            SortListVector(tint = accent, modifier = Modifier.size(17.dp))
                         }
+
+                        GlassmorphicDropdownMenu(
+                            expanded = showSortMenu,
+                            onDismissRequest = { showSortMenu = false },
+                            manager = manager
+                        ) {
+                            listOf(
+                                Pair("Smart Default", "DEFAULT"),
+                                Pair("A to Z", SongSortOrder.A_TO_Z.name),
+                                Pair("Z to A", SongSortOrder.Z_TO_A.name),
+                                Pair("Duration", SongSortOrder.DURATION.name),
+                                Pair("File Size", SongSortOrder.FILE_SIZE.name),
+                                Pair("Newest First", SongSortOrder.NEWEST.name),
+                                Pair("Most Played", SongSortOrder.MOST_PLAYED.name)
+                            ).forEach { (label, key) ->
+                                GlassDropdownMenuItem(
+                                    text = label,
+                                    isSelected = selectedSortKey == key,
+                                    manager = manager,
+                                    onClick = {
+                                        manager.setFilteredSortOrder(collectionKey, key)
+                                        showSortMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(5.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .bounceClick {
+                                if (displayedSongs.isNotEmpty()) {
+                                    manager.triggerHapticFeedback(true)
+                                    manager.playShuffled(displayedSongs, title)
+                                }
+                            }
+                            .clip(CircleShape)
+                            .background(cardBg)
+                            .border(1.2.dp, glassBorderBrush, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ShuffleActionVector(tint = accent, modifier = Modifier.size(19.dp))
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(14.dp))
 
-            if (songs.isEmpty()) {
+            AnimatedVisibility(
+                visible = isSearchFieldVisible,
+                enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(160)),
+                exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(130))
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search in $title...", color = Color(0xFF64748B), fontSize = 13.5.sp) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = textColor,
+                        unfocusedTextColor = textColor,
+                        focusedContainerColor = cardBg,
+                        unfocusedContainerColor = cardBg,
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = manager.getCurrentBorderColor(),
+                        cursorColor = accent
+                    ),
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            Text(
+                                text = "✕",
+                                color = Color(0xFF64748B),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .bounceClick {
+                                        manager.triggerHapticFeedback(false)
+                                        searchQuery = ""
+                                    }
+                                    .padding(8.dp)
+                            )
+                        }
+                    },
+                    singleLine = true
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (displayedSongs.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No songs found in this category.", color = Color(0xFF64748B), fontSize = 13.sp)
+                    Text(
+                        text = if (isActivelyFiltering) {
+                            "No tracks match \"${searchQuery.trim()}\"."
+                        } else {
+                            "No songs found in this category."
+                        },
+                        color = Color(0xFF64748B),
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
                 }
             } else {
                 AnimatedContent(
@@ -6039,7 +6584,7 @@ fun FilteredSongsScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(
-                                    items = songs,
+                                    items = displayedSongs,
                                     key = { it.id },
                                     contentType = { "filtered_song_row" }
                                 ) { song ->
@@ -6051,7 +6596,7 @@ fun FilteredSongsScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -6068,7 +6613,11 @@ fun FilteredSongsScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(items = songs, key = { it.id }) { song ->
+                                items(
+                                    items = displayedSongs,
+                                    key = { it.id },
+                                    contentType = { "filtered_song_card_2" }
+                                ) { song ->
                                     SquareAlbumOverlayCard(
                                         song = song,
                                         manager = manager,
@@ -6077,7 +6626,7 @@ fun FilteredSongsScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -6094,7 +6643,11 @@ fun FilteredSongsScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(items = songs, key = { it.id }) { song ->
+                                items(
+                                    items = displayedSongs,
+                                    key = { it.id },
+                                    contentType = { "filtered_song_card_3" }
+                                ) { song ->
                                     SquareAlbumOverlayCard(
                                         song = song,
                                         manager = manager,
@@ -6103,7 +6656,7 @@ fun FilteredSongsScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -6120,7 +6673,11 @@ fun FilteredSongsScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(items = songs, key = { it.id }) { song ->
+                                items(
+                                    items = displayedSongs,
+                                    key = { it.id },
+                                    contentType = { "filtered_song_card_4" }
+                                ) { song ->
                                     SquareAlbumOverlayCard(
                                         song = song,
                                         manager = manager,
@@ -6129,7 +6686,7 @@ fun FilteredSongsScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -6146,7 +6703,11 @@ fun FilteredSongsScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(items = songs, key = { it.id }) { song ->
+                                items(
+                                    items = displayedSongs,
+                                    key = { it.id },
+                                    contentType = { "filtered_song_card_hero" }
+                                ) { song ->
                                     HeroAlbumCard(
                                         song = song,
                                         manager = manager,
@@ -6155,7 +6716,7 @@ fun FilteredSongsScreen(
                                         isSelectionMode = isSelectionMode,
                                         onPlay = {
                                             if (isSelectionMode) onToggleSongSelection(song)
-                                            else onSongClick(song)
+                                            else onSongClick(song, displayedSongs)
                                         },
                                         onLongClick = { onSongLongClick(song) },
                                         onMenuClick = { onSongMenuClick(song) }
@@ -6168,27 +6729,27 @@ fun FilteredSongsScreen(
             }
         }
 
-        if (songs.isNotEmpty()) {
+        if (displayedSongs.isNotEmpty()) {
             if (currentViewMode == GridViewMode.LIST) {
                 MelovishFastScroller(
                     listState = listState,
-                    itemCount = songs.size,
+                    itemCount = displayedSongs.size,
                     manager = manager,
                     minItemsToShow = 8,
-                    topPadding = 64.dp,
+                    topPadding = if (isSearchFieldVisible) 124.dp else 64.dp,
                     labelForIndex = { idx ->
-                        songFastScrollLabel(songs[idx], fastScrollSortOrder)
+                        songFastScrollLabel(displayedSongs[idx], activeFastScrollOrder)
                     }
                 )
             } else {
                 MelovishFastScroller(
                     gridState = gridState,
-                    itemCount = songs.size,
+                    itemCount = displayedSongs.size,
                     manager = manager,
                     minItemsToShow = 8,
-                    topPadding = 64.dp,
+                    topPadding = if (isSearchFieldVisible) 124.dp else 64.dp,
                     labelForIndex = { idx ->
-                        songFastScrollLabel(songs[idx], fastScrollSortOrder)
+                        songFastScrollLabel(displayedSongs[idx], activeFastScrollOrder)
                     }
                 )
             }
@@ -6672,9 +7233,15 @@ fun LiveMechanicalGearIcon(isDark: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
-fun TopBar(manager: MusicManager, onProfileClick: () -> Unit, onSettingsClick: () -> Unit) {
+fun TopBar(
+    manager: MusicManager,
+    onProfileClick: () -> Unit,
+    onSettingsClick: () -> Unit,
+    onTitleLongClick: () -> Unit = {}
+) {
     val textColor = manager.getCurrentTextColor()
     val avatarPath = manager.profileImagePath
     val existingAvatarFile by produceState<File?>(initialValue = null, key1 = avatarPath) {
@@ -6717,7 +7284,22 @@ fun TopBar(manager: MusicManager, onProfileClick: () -> Unit, onSettingsClick: (
             }
         }
 
-        Text(text = "Melovish", color = textColor, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp)
+        Text(
+            text = "Melovish",
+            color = textColor,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.5.sp,
+            modifier = Modifier.combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+                onLongClick = {
+                    manager.triggerHapticFeedback(true)
+                    onTitleLongClick()
+                }
+            )
+        )
 
         LiveMechanicalGearIcon(
             isDark = manager.isDarkMode,
