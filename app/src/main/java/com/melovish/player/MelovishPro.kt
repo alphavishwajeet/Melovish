@@ -2257,10 +2257,6 @@ object MelovishMultiQueueManager {
         return true
     }
 
-    /**
-     * Adds songs (from Songs, Playlists, or Folders) directly into any independent queue slot.
-     * Syncs live with MusicManager if the edited slot is currently active.
-     */
     fun addSongsToQueueSlot(
         context: Context,
         manager: MusicManager,
@@ -2353,9 +2349,6 @@ object MelovishMultiQueueManager {
         MelovishWidgetStore.requestAllWidgetsRefresh(context)
     }
 
-    /**
-     * Switches to [slotId] and immediately starts playing [targetSongId] inside that queue.
-     */
     fun playSpecificSongInQueueSmooth(
         context: Context,
         manager: MusicManager,
@@ -3154,7 +3147,6 @@ fun QuickQueuesGlobalSheet(
                                             )
                                         }
 
-                                        // Compact Glass Action Strip: + Add, Rename, Lock, Delete
                                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Box(
                                                 modifier = Modifier
@@ -3229,7 +3221,7 @@ fun QuickQueuesGlobalSheet(
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(if (isExpanded) accent.copy(alpha = 0.14f) else cardBg.copy(alpha = 0.72f))
-                                                .border(1.dp, if (isExpanded) accent.copy(alpha = 0.45f) else glassBorderBrush, RoundedCornerShape(10.dp))
+                                                .border(1.dp, if (isExpanded) accentBorderBrush else glassBorderBrush, RoundedCornerShape(10.dp))
                                                 .clickable {
                                                     manager.triggerHapticFeedback(false)
                                                     expandedQueueSlotId = if (isExpanded) null else slot.id

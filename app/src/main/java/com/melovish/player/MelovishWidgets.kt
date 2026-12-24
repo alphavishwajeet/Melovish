@@ -132,11 +132,11 @@ import kotlin.math.sin
 // =========================================================================
 
 enum class WidgetLuxuryStyle(val label: String, val subtitle: String) {
-    LIQUID_PRISM("Liquid Prism", "Curved glass slab, prismatic rim & orb bar"),
-    LIQUID_PILL("Liquid Pill", "Sleek refractive bar with compact controls"),
-    CERAMIC_WAVE("Ceramic Wave", "Pearlescent frost, waveform & glowing heart"),
-    POSTER_DOCK("Poster Dock", "Hero album poster above frosted deck"),
-    STUDIO_SPLIT("Studio Split", "Edge-to-edge split art & console strip")
+    LIQUID_PRISM("Liquid Prism", "Prismatic rim & glass orb"),
+    LIQUID_PILL("Liquid Pill", "Sleek refractive control bar"),
+    CERAMIC_WAVE("Ceramic Wave", "Soft frost & live waveform"),
+    POSTER_DOCK("Poster Dock", "Hero cover & glass deck"),
+    STUDIO_SPLIT("Studio Split", "Split art & studio console")
 }
 
 enum class WidgetGlassMaterial(val label: String) {
@@ -255,14 +255,6 @@ internal object MelovishGlassPlateRenderer {
         }
     }
 
-    /**
-     * Renders a physical optical glass plate with:
-     * - Adjustable frost & transparency (0%–100%)
-     * - 360° directional specular bounce sheen
-     * - Album-art / accent ambient bokeh orbs that shift with light angle
-     * - Chromatic prismatic edge dispersion along the curved bevel
-     * - Subtle etched frosted diffusion texture
-     */
     fun renderGlassPlate(
         widthPx: Int,
         heightPx: Int,
@@ -343,7 +335,7 @@ internal object MelovishGlassPlateRenderer {
         }
         canvas.drawRoundRect(rect, radius, radius, bgPaint)
 
-        // 2. Angle-reactive ambient bokeh orbs (simulates light refracting through album-tinted glass)
+        // 2. Angle-reactive ambient bokeh orbs
         val orbAlpha1 = when {
             tintMode == WidgetTintMode.PURE_GLASS -> 0.14f
             material == WidgetGlassMaterial.CERAMIC_LIGHT -> 0.22f
@@ -408,7 +400,7 @@ internal object MelovishGlassPlateRenderer {
         }
         canvas.drawRoundRect(rect, radius, radius, sheenPaint)
 
-        // 4. Subtle frosted etched diffusion micro-grain (adds tactile frosted glass feel)
+        // 4. Subtle frosted etched diffusion micro-grain
         if (material == WidgetGlassMaterial.FROSTED_ICE || frost > 0.32f) {
             val grainAlpha = ((if (material == WidgetGlassMaterial.FROSTED_ICE) 0.065f else 0.032f) * frost)
                 .coerceIn(0.01f, 0.08f)
@@ -426,15 +418,15 @@ internal object MelovishGlassPlateRenderer {
             }
         }
 
-        // 5. Inner curved caustic edge glow (signature Liquid Glass depth near edges)
+        // 5. Inner curved caustic prismatic edge glow
         if (sheen > 0.08f) {
             val prismAlpha = (sheen * (if (dark) 0.42f else 0.30f)).coerceIn(0.05f, 0.48f)
             val sweepColors = intArrayOf(
-                withAlpha(0xFF7DD3FC.toInt(), prismAlpha),       // Ice Cyan dispersion
+                withAlpha(0xFF7DD3FC.toInt(), prismAlpha),
                 withAlpha(AndroidColor.WHITE, prismAlpha * 1.15f),
-                withAlpha(0xFFFDBA74.toInt(), prismAlpha * 0.90f), // Warm Amber dispersion
+                withAlpha(0xFFFDBA74.toInt(), prismAlpha * 0.90f),
                 withAlpha(AndroidColor.TRANSPARENT, 0f),
-                withAlpha(0xFFC084FC.toInt(), prismAlpha * 0.85f), // Soft Violet dispersion
+                withAlpha(0xFFC084FC.toInt(), prismAlpha * 0.85f),
                 withAlpha(AndroidColor.WHITE, prismAlpha * 0.80f),
                 withAlpha(0xFF7DD3FC.toInt(), prismAlpha)
             )
@@ -443,7 +435,7 @@ internal object MelovishGlassPlateRenderer {
             sweep.setLocalMatrix(rotMatrix)
 
             val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
+                this.style = Paint.Style.STROKE
                 strokeWidth = 6.5f
                 shader = sweep
             }
@@ -453,11 +445,11 @@ internal object MelovishGlassPlateRenderer {
 
         canvas.restore()
 
-        // 6. Razor-sharp directional bevel rim (bright highlight facing light source, subtle catch-light opposite)
+        // 6. Razor-sharp directional bevel rim
         val rimHighlightAlpha = (0.55f + sheen * 0.35f).coerceIn(0.45f, 0.92f)
         val rimShadowAlpha = if (dark) 0.16f else 0.32f
         val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             strokeWidth = 2.2f
             shader = LinearGradient(
                 w * (0.5f - cosA * 0.55f),
@@ -479,9 +471,6 @@ internal object MelovishGlassPlateRenderer {
         return bmp
     }
 
-    /**
-     * Renders a crisp vector transport/action icon bitmap (zero fuzzy Unicode emojis).
-     */
     fun renderVectorIcon(
         glyph: WidgetVectorGlyph,
         tintArgb: Int,
@@ -512,7 +501,7 @@ internal object MelovishGlassPlateRenderer {
         if (bgCircleArgb != null) {
             val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = bgCircleArgb
-                style = Paint.Style.FILL
+                this.style = Paint.Style.FILL
             }
             c.drawCircle(cx, cy, btnR, bp)
         }
@@ -520,7 +509,7 @@ internal object MelovishGlassPlateRenderer {
         if (ringStrokeArgb != null) {
             val rp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = ringStrokeArgb
-                style = Paint.Style.STROKE
+                this.style = Paint.Style.STROKE
                 strokeWidth = s * 0.038f
             }
             c.drawCircle(cx, cy, btnR, rp)
@@ -528,11 +517,11 @@ internal object MelovishGlassPlateRenderer {
 
         val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = tintArgb
-            style = Paint.Style.FILL
+            this.style = Paint.Style.FILL
         }
         val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = tintArgb
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             strokeWidth = s * 0.085f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
@@ -689,11 +678,8 @@ internal object MelovishGlassPlateRenderer {
         return bmp
     }
 
-    /**
-     * Renders high-DPI progress / waveform / glass-orb scrubber bar for Glance widgets.
-     */
     fun renderProgressBar(
-        style: WidgetProgressStyle,
+        progressStyle: WidgetProgressStyle,
         fraction: Float,
         accentArgb: Int,
         trackArgb: Int,
@@ -709,7 +695,7 @@ internal object MelovishGlassPlateRenderer {
         val frac = fraction.coerceIn(0f, 1f)
         val cy = h * 0.5f
 
-        when (style) {
+        when (progressStyle) {
             WidgetProgressStyle.WAVEFORM_BARS -> {
                 val count = 34
                 val gap = 3.2f
@@ -750,7 +736,7 @@ internal object MelovishGlassPlateRenderer {
                     color = if (isDark) 0xCC0F172A.toInt() else 0xEEFFFFFF.toInt()
                 }
                 val orbRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
+                    this.style = Paint.Style.STROKE
                     strokeWidth = 2.2f
                     color = AndroidColor.WHITE
                 }
@@ -759,7 +745,7 @@ internal object MelovishGlassPlateRenderer {
             }
             WidgetProgressStyle.SLEEK_PILL, WidgetProgressStyle.VOLUME_PILL -> {
                 val padX = 4f
-                val barH = if (style == WidgetProgressStyle.VOLUME_PILL) 7.5f else 6.5f
+                val barH = if (progressStyle == WidgetProgressStyle.VOLUME_PILL) 7.5f else 6.5f
                 val usableW = (w - padX * 2f).coerceAtLeast(10f)
                 val fillEnd = padX + usableW * frac
 
@@ -948,7 +934,6 @@ object MelovishWidgetStore {
         val appCtx = context.applicationContext
         widgetScope.launch {
             try {
-                // Keep last played track, position, artwork, queue & favorites intact; ensure play icon shows ready (paused)
                 prefs(appCtx).edit().putBoolean("snap_playing", false).apply()
                 updateAllGlanceWidgets(appCtx)
             } finally {
@@ -957,10 +942,6 @@ object MelovishWidgetStore {
         }
     }
 
-    /**
-     * Event-driven, coalesced widget refresh.
-     * Snapshots Compose state on caller thread, writes compact art + rich aura palette on Dispatchers.IO.
-     */
     fun syncFromManager(context: Context, manager: MusicManager) {
         val appCtx = context.applicationContext
         val song = manager.currentSong
@@ -1033,7 +1014,6 @@ object MelovishWidgetStore {
                 lastArtSongId = song.id
             }
 
-            // Preserve last played track on disk when currentSong is null (e.g., cold boot before play)
             val editor = prefs(appCtx).edit()
                 .putBoolean("snap_playing", isPlaying)
                 .putBoolean("snap_shuffle", isShuffle)
@@ -1243,7 +1223,6 @@ class MelovishWidgetActionCallback : ActionCallback {
             }
             MelovishWidgetStore.syncFromManager(context, manager)
         } else {
-            // Cold process (after phone reboot or swipe-kill): start MediaPlaybackService directly with zero UI launch
             val serviceAction = when (action) {
                 ACT_PLAY_PAUSE -> MediaPlaybackService.ACTION_TOGGLE_PLAY_PAUSE
                 ACT_NEXT -> MediaPlaybackService.ACTION_NEXT
@@ -1672,7 +1651,6 @@ object MelovishWidgetPresetStore {
                 return true
             }
 
-            // Fallback if saved queue is currently empty or was deleted
             if (manager.currentSong != null) manager.togglePlayPause()
             else manager.resumeLastPlayed()
             return true
@@ -1773,7 +1751,6 @@ class MelovishPresetActionCallback : ActionCallback {
             }
             MelovishWidgetStore.syncFromManager(context, manager)
         } else {
-            // Cold start: persist bound Saved Queue / Folder / Playlist / Favorites target, then boot service silently
             if (preset.sourceType != WidgetSourceType.ACTIVE_QUEUE) {
                 MelovishWidgetPresetStore.savePendingColdSource(context, preset.index)
             }
@@ -1874,8 +1851,8 @@ private fun LuxuryGlanceIcon(
         GlanceImage(
             provider = ImageProvider(bmp),
             contentDescription = glyph.name,
-            contentScale = GlanceContentScale.Fit,
-            modifier = GlanceModifier.fillMaxSize()
+            modifier = GlanceModifier.fillMaxSize(),
+            contentScale = GlanceContentScale.Fit
         )
     }
 }
@@ -1906,15 +1883,15 @@ private fun LuxuryArtTile(
             GlanceImage(
                 provider = ImageProvider(artBitmap),
                 contentDescription = "Album Art",
-                contentScale = GlanceContentScale.Crop,
-                modifier = GlanceModifier.fillMaxSize().cornerRadius(corner)
+                modifier = GlanceModifier.fillMaxSize().cornerRadius(corner),
+                contentScale = GlanceContentScale.Crop
             )
         } else {
             GlanceImage(
                 provider = ImageProvider(R.drawable.app_logo),
                 contentDescription = "Melovish",
-                contentScale = GlanceContentScale.Crop,
-                modifier = GlanceModifier.fillMaxSize().cornerRadius(corner)
+                modifier = GlanceModifier.fillMaxSize().cornerRadius(corner),
+                contentScale = GlanceContentScale.Crop
             )
         }
     }
@@ -2023,8 +2000,8 @@ private fun MelovishLuxuryWidgetRoot(
         GlanceImage(
             provider = ImageProvider(glassPlate),
             contentDescription = null,
-            contentScale = GlanceContentScale.FillBounds,
-            modifier = GlanceModifier.fillMaxSize().cornerRadius(cornerDp)
+            modifier = GlanceModifier.fillMaxSize().cornerRadius(cornerDp),
+            contentScale = GlanceContentScale.FillBounds
         )
 
         when (effectiveStyle) {
@@ -2084,7 +2061,7 @@ private fun MelovishLuxuryWidgetRoot(
                         if (cfg.showProgressBar && !isUltraCompactH) {
                             GlanceSpacer(GlanceModifier.height(5.dp))
                             val barBmp = MelovishGlassPlateRenderer.renderProgressBar(
-                                style = WidgetProgressStyle.GLASS_ORB,
+                                progressStyle = WidgetProgressStyle.GLASS_ORB,
                                 fraction = snap.progressFraction,
                                 accentArgb = accentArgb,
                                 trackArgb = colors.trackBgArgb,
@@ -2092,7 +2069,12 @@ private fun MelovishLuxuryWidgetRoot(
                                 widthPx = 220,
                                 heightPx = 18
                             )
-                            GlanceImage(ImageProvider(barBmp), null, GlanceContentScale.FillBounds, GlanceModifier.fillMaxWidth().height(12.dp))
+                            GlanceImage(
+                                provider = ImageProvider(barBmp),
+                                contentDescription = null,
+                                modifier = GlanceModifier.fillMaxWidth().height(12.dp),
+                                contentScale = GlanceContentScale.FillBounds
+                            )
                         }
 
                         if (!isUltraCompactH) {
@@ -2176,7 +2158,7 @@ private fun MelovishLuxuryWidgetRoot(
                             if (cfg.showProgressBar) {
                                 GlanceSpacer(GlanceModifier.height(6.dp))
                                 val waveBmp = MelovishGlassPlateRenderer.renderProgressBar(
-                                    style = WidgetProgressStyle.WAVEFORM_BARS,
+                                    progressStyle = WidgetProgressStyle.WAVEFORM_BARS,
                                     fraction = snap.progressFraction,
                                     accentArgb = accentArgb,
                                     trackArgb = colors.trackBgArgb,
@@ -2185,7 +2167,12 @@ private fun MelovishLuxuryWidgetRoot(
                                     heightPx = 22,
                                     seed = snap.songId
                                 )
-                                GlanceImage(ImageProvider(waveBmp), null, GlanceContentScale.FillBounds, GlanceModifier.fillMaxWidth().height(15.dp))
+                                GlanceImage(
+                                    provider = ImageProvider(waveBmp),
+                                    contentDescription = null,
+                                    modifier = GlanceModifier.fillMaxWidth().height(15.dp),
+                                    contentScale = GlanceContentScale.FillBounds
+                                )
                             }
                         }
 
@@ -2323,7 +2310,7 @@ private fun MelovishLuxuryWidgetRoot(
                     if (cfg.showProgressBar) {
                         GlanceSpacer(GlanceModifier.height(8.dp))
                         val barBmp = MelovishGlassPlateRenderer.renderProgressBar(
-                            style = WidgetProgressStyle.SLEEK_PILL,
+                            progressStyle = WidgetProgressStyle.SLEEK_PILL,
                             fraction = snap.progressFraction,
                             accentArgb = accentArgb,
                             trackArgb = colors.trackBgArgb,
@@ -2331,7 +2318,12 @@ private fun MelovishLuxuryWidgetRoot(
                             widthPx = 240,
                             heightPx = 14
                         )
-                        GlanceImage(ImageProvider(barBmp), null, GlanceContentScale.FillBounds, GlanceModifier.fillMaxWidth().height(8.dp))
+                        GlanceImage(
+                            provider = ImageProvider(barBmp),
+                            contentDescription = null,
+                            modifier = GlanceModifier.fillMaxWidth().height(8.dp),
+                            contentScale = GlanceContentScale.FillBounds
+                        )
                         if (cfg.showTimestamps) {
                             GlanceSpacer(GlanceModifier.height(2.dp))
                             GlanceRow(modifier = GlanceModifier.fillMaxWidth()) {
@@ -2376,7 +2368,7 @@ private fun MelovishLuxuryWidgetRoot(
                             LuxuryGlanceIcon(WidgetVectorGlyph.VOL_DOWN, secondaryTintArgb, 24.dp, colors.pillBg.toArgb(), action = volDownAction)
                             GlanceSpacer(GlanceModifier.width(8.dp))
                             val volBmp = MelovishGlassPlateRenderer.renderProgressBar(
-                                style = WidgetProgressStyle.VOLUME_PILL,
+                                progressStyle = WidgetProgressStyle.VOLUME_PILL,
                                 fraction = snap.volumeFraction,
                                 accentArgb = accentArgb,
                                 trackArgb = colors.trackBgArgb,
@@ -2384,7 +2376,12 @@ private fun MelovishLuxuryWidgetRoot(
                                 widthPx = 180,
                                 heightPx = 14
                             )
-                            GlanceImage(ImageProvider(volBmp), null, GlanceContentScale.FillBounds, GlanceModifier.defaultWeight().height(8.dp))
+                            GlanceImage(
+                                provider = ImageProvider(volBmp),
+                                contentDescription = null,
+                                modifier = GlanceModifier.defaultWeight().height(8.dp),
+                                contentScale = GlanceContentScale.FillBounds
+                            )
                             GlanceSpacer(GlanceModifier.width(8.dp))
                             LuxuryGlanceIcon(WidgetVectorGlyph.VOL_UP, secondaryTintArgb, 24.dp, colors.pillBg.toArgb(), action = volUpAction)
                         }
@@ -2484,7 +2481,7 @@ private fun MelovishLuxuryWidgetRoot(
                         if (cfg.showProgressBar) {
                             GlanceSpacer(GlanceModifier.height(6.dp))
                             val barBmp = MelovishGlassPlateRenderer.renderProgressBar(
-                                style = WidgetProgressStyle.GLASS_ORB,
+                                progressStyle = WidgetProgressStyle.GLASS_ORB,
                                 fraction = snap.progressFraction,
                                 accentArgb = accentArgb,
                                 trackArgb = colors.trackBgArgb,
@@ -2492,7 +2489,12 @@ private fun MelovishLuxuryWidgetRoot(
                                 widthPx = 200,
                                 heightPx = 18
                             )
-                            GlanceImage(ImageProvider(barBmp), null, GlanceContentScale.FillBounds, GlanceModifier.fillMaxWidth().height(12.dp))
+                            GlanceImage(
+                                provider = ImageProvider(barBmp),
+                                contentDescription = null,
+                                modifier = GlanceModifier.fillMaxWidth().height(12.dp),
+                                contentScale = GlanceContentScale.FillBounds
+                            )
                         }
 
                         GlanceSpacer(GlanceModifier.height(6.dp))
@@ -2567,7 +2569,7 @@ private fun MelovishLuxuryWidgetRoot(
                                 GlanceSpacer(GlanceModifier.width(6.dp))
                             }
                             val orbBar = MelovishGlassPlateRenderer.renderProgressBar(
-                                style = WidgetProgressStyle.GLASS_ORB,
+                                progressStyle = WidgetProgressStyle.GLASS_ORB,
                                 fraction = snap.progressFraction,
                                 accentArgb = accentArgb,
                                 trackArgb = colors.trackBgArgb,
@@ -2575,7 +2577,12 @@ private fun MelovishLuxuryWidgetRoot(
                                 widthPx = 210,
                                 heightPx = 22
                             )
-                            GlanceImage(ImageProvider(orbBar), null, GlanceContentScale.FillBounds, GlanceModifier.defaultWeight().height(15.dp))
+                            GlanceImage(
+                                provider = ImageProvider(orbBar),
+                                contentDescription = null,
+                                modifier = GlanceModifier.defaultWeight().height(15.dp),
+                                contentScale = GlanceContentScale.FillBounds
+                            )
                             if (cfg.showTimestamps) {
                                 GlanceSpacer(GlanceModifier.width(6.dp))
                                 GlanceText(formatWidgetTime(snap.durationMs), style = GlanceTextStyle(ColorProvider(colors.textSecondary), 10.sp))
@@ -2825,7 +2832,7 @@ fun WidgetStudioCustomizerScreen(
                 }
             }
 
-            // 2. Real-Time Optical Liquid Glass Preview (Exact Same Renderer as Home Screen)
+            // 2. Real-Time Optical Liquid Glass Preview
             item(key = "studio_live_glass_preview") {
                 val previewH = if (cfg.style == WidgetLuxuryStyle.POSTER_DOCK) 225.dp
                 else if (cfg.style == WidgetLuxuryStyle.LIQUID_PILL) 118.dp
@@ -2951,7 +2958,7 @@ fun WidgetStudioCustomizerScreen(
                                 }
                                 val barBmp = remember(barStyle, colors.accent, colors.isDark) {
                                     MelovishGlassPlateRenderer.renderProgressBar(
-                                        style = barStyle,
+                                        progressStyle = barStyle,
                                         fraction = 0.56f,
                                         accentArgb = colors.accent.toArgb(),
                                         trackArgb = colors.trackBgArgb,
@@ -2997,7 +3004,7 @@ fun WidgetStudioCustomizerScreen(
                 }
             }
 
-            // 3. Independent Playback Source for THIS Preset (Active Queue / Saved Queue / Folder / Playlist / Favorites / All Songs)
+            // 3. Independent Playback Source for THIS Preset
             item(key = "studio_preset_playback_source") {
                 Column(
                     modifier = Modifier
@@ -3058,7 +3065,6 @@ fun WidgetStudioCustomizerScreen(
                         }
                     }
 
-                    // Dynamic Saved Queue & Last-6 Recent Queue Picker when sourceType == SAVED_QUEUE
                     AnimatedVisibility(
                         visible = activePreset.sourceType == WidgetSourceType.SAVED_QUEUE,
                         enter = expandVertically() + fadeIn(),
@@ -3121,7 +3127,6 @@ fun WidgetStudioCustomizerScreen(
                         }
                     }
 
-                    // Dynamic Folder Picker when sourceType == FOLDER
                     AnimatedVisibility(
                         visible = activePreset.sourceType == WidgetSourceType.FOLDER,
                         enter = expandVertically() + fadeIn(),
@@ -3154,7 +3159,6 @@ fun WidgetStudioCustomizerScreen(
                         }
                     }
 
-                    // Dynamic Playlist Picker when sourceType == PLAYLIST
                     AnimatedVisibility(
                         visible = activePreset.sourceType == WidgetSourceType.PLAYLIST,
                         enter = expandVertically() + fadeIn(),
@@ -3240,7 +3244,7 @@ fun WidgetStudioCustomizerScreen(
                 }
             }
 
-            // 5. Optical Glass Physics Sliders (Material, Frost, 360° Light Bounce, Prismatic Sheen, Corner Radius)
+            // 5. Optical Glass Physics Sliders
             item(key = "studio_optical_glass_physics") {
                 Column(
                     modifier = Modifier
