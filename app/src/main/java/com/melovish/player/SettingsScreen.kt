@@ -233,6 +233,7 @@ fun SettingsScreen(
     onBackClick: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    onOpenAutoEq: () -> Unit = {},
     onDarkSubStyleClick: () -> Unit = {},
     onLightSubStyleClick: () -> Unit = {},
     onOpenAccentPicker: () -> Unit = {}
@@ -381,9 +382,6 @@ fun SettingsScreen(
                 }
                 "friend_mode" -> {
                     DualListenScreen(manager = manager, onBack = { activeSubScreen = null })
-                }
-                "auto_eq" -> {
-                    PerDeviceAutoEqScreen(manager = manager, onBack = { activeSubScreen = null })
                 }
                 "widgets_studio" -> {
                     WidgetStudioCustomizerScreen(manager = manager, onBack = { activeSubScreen = null })
@@ -1531,7 +1529,7 @@ fun SettingsScreen(
                                     Button(
                                         onClick = {
                                             manager.triggerHapticFeedback(false)
-                                            activeSubScreen = "auto_eq"
+                                            onOpenAutoEq()
                                         },
                                         modifier = actionButtonModifier,
                                         contentPadding = actionButtonPadding,

@@ -3559,7 +3559,7 @@ private fun QueueSubtitleText(
 }
 
 // Queue Sheet with Hybrid Swipe-to-Dismiss, 120Hz Floating Drag, Swipe Left/Right Actions,
-// Multi-Queue Switcher, Last-3 Restore, Remaining Time, Jump-to-Current Pill, Quick Search & Utilities
+// Multi-Queue Switcher, Last-6 Restore, Remaining Time, Jump-to-Current Pill, Quick Search & Utilities
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -3830,352 +3830,358 @@ fun QueueSheet(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(999f)
-            .background(if (isDark) Color(0x66000000) else Color(0x40000000))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                if (draggingEntryUid == null && !showSavePlaylistModal && !showQuickQueuesModal) onDismiss()
-            },
-        contentAlignment = Alignment.BottomCenter
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.88f)
-                .onSizeChanged { sheetHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                .graphicsLayer { translationY = sheetDragOffsetY.value }
-                .imePadding()
-                .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .nestedScroll(nestedScrollConnection)
-                .clickable(enabled = false) {}
-                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .fillMaxSize()
+                .then(if (showQuickQueuesModal) Modifier.blur(26.dp) else Modifier)
+                .background(if (isDark) Color(0x66000000) else Color(0x40000000))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    if (draggingEntryUid == null && !showSavePlaylistModal && !showQuickQueuesModal) onDismiss()
+                },
+            contentAlignment = Alignment.BottomCenter
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                QueueSheetHeader(
-                    manager = manager,
-                    accent = accent,
-                    isDark = isDark,
-                    trackCount = tempQueue.size,
-                    currentTrackDurationMs = currentTrackDurationMs,
-                    upcomingAfterCurrentMs = upcomingAfterCurrentMs,
-                    hasCurrentTrack = currentSongIndex != -1,
-                    isSearchVisible = isSearchVisible,
-                    showQueueMenu = showQueueMenu,
-                    onToggleSearch = {
-                        manager.triggerHapticFeedback(false)
-                        isSearchVisible = !isSearchVisible
-                        if (!isSearchVisible) searchQuery = ""
-                    },
-                    onShowMenuChange = { showQueueMenu = it },
-                    onOpenQuickQueues = {
-                        manager.triggerHapticFeedback(false)
-                        showQuickQueuesModal = true
-                    },
-                    onShuffleUpcoming = {
-                        manager.triggerHapticFeedback(true)
-                        val count = manager.shuffleUpcomingQueue()
-                        statusBannerText = if (count > 0) "Shuffled $count upcoming tracks" else "Nothing upcoming to shuffle"
-                    },
-                    onOpenSavePlaylist = {
-                        manager.triggerHapticFeedback(false)
-                        savePlaylistName = "Queue (${tempQueue.size})"
-                        showSavePlaylistModal = true
-                    },
-                    onRemoveDuplicates = {
-                        manager.triggerHapticFeedback(false)
-                        val removed = manager.removeDuplicateQueueItems()
-                        statusBannerText = if (removed > 0) "Removed $removed duplicate track(s)" else "No duplicates found"
-                    },
-                    onClearUpcoming = {
-                        manager.triggerHapticFeedback(true)
-                        val cleared = manager.clearUpcomingQueue()
-                        statusBannerText = if (cleared > 0) "Cleared $cleared upcoming track(s)" else "No upcoming tracks to clear"
-                    },
-                    onHeaderDragDelta = { dragAmount ->
-                        if (draggingEntryUid == null) {
-                            scope.launch { sheetDragOffsetY.snapTo((sheetDragOffsetY.value + dragAmount).coerceAtLeast(0f)) }
-                        }
-                    },
-                    onHeaderDragEnd = { lastDelta ->
-                        scope.launch {
-                            if (lastDelta > 16f || sheetDragOffsetY.value > sheetHeightPx * 0.18f) onDismiss()
-                            else sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f))
-                        }
-                    },
-                    onHeaderDragCancel = {
-                        scope.launch { sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f)) }
-                    },
-                    onDismiss = onDismiss
-                )
-
-                // Multi-Queue Switcher Strip (Independent Queues + Lock + Last-3 Restore)
-                MultiQueueSwitcherBar(
-                    manager = manager,
-                    accent = accent,
-                    onOpenQuickQueues = { showQuickQueuesModal = true }
-                )
-
-                AnimatedVisibility(
-                    visible = isSearchVisible,
-                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(140)),
-                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(110))
-                ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Filter queue tracks...", color = Color(0xFF64748B), fontSize = 13.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 10.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = manager.getCurrentTextColor(),
-                            unfocusedTextColor = manager.getCurrentTextColor(),
-                            focusedContainerColor = manager.getCurrentSurfaceColor(),
-                            unfocusedContainerColor = manager.getCurrentSurfaceColor(),
-                            focusedBorderColor = accent,
-                            unfocusedBorderColor = manager.getCurrentBorderColor(),
-                            cursorColor = accent
-                        ),
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                Text(
-                                    text = "✕",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clickable { searchQuery = "" }
-                                        .padding(8.dp)
-                                )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.88f)
+                    .onSizeChanged { sheetHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                    .graphicsLayer { translationY = sheetDragOffsetY.value }
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .background(manager.getCurrentDialogColor())
+                    .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .nestedScroll(nestedScrollConnection)
+                    .clickable(enabled = false) {}
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    QueueSheetHeader(
+                        manager = manager,
+                        accent = accent,
+                        isDark = isDark,
+                        trackCount = tempQueue.size,
+                        currentTrackDurationMs = currentTrackDurationMs,
+                        upcomingAfterCurrentMs = upcomingAfterCurrentMs,
+                        hasCurrentTrack = currentSongIndex != -1,
+                        isSearchVisible = isSearchVisible,
+                        showQueueMenu = showQueueMenu,
+                        onToggleSearch = {
+                            manager.triggerHapticFeedback(false)
+                            isSearchVisible = !isSearchVisible
+                            if (!isSearchVisible) searchQuery = ""
+                        },
+                        onShowMenuChange = { showQueueMenu = it },
+                        onOpenQuickQueues = {
+                            manager.triggerHapticFeedback(false)
+                            showQuickQueuesModal = true
+                        },
+                        onShuffleUpcoming = {
+                            manager.triggerHapticFeedback(true)
+                            val count = manager.shuffleUpcomingQueue()
+                            statusBannerText = if (count > 0) "Shuffled $count upcoming tracks" else "Nothing upcoming to shuffle"
+                        },
+                        onOpenSavePlaylist = {
+                            manager.triggerHapticFeedback(false)
+                            savePlaylistName = "Queue (${tempQueue.size})"
+                            showSavePlaylistModal = true
+                        },
+                        onRemoveDuplicates = {
+                            manager.triggerHapticFeedback(false)
+                            val removed = manager.removeDuplicateQueueItems()
+                            statusBannerText = if (removed > 0) "Removed $removed duplicate track(s)" else "No duplicates found"
+                        },
+                        onClearUpcoming = {
+                            manager.triggerHapticFeedback(true)
+                            val cleared = manager.clearUpcomingQueue()
+                            statusBannerText = if (cleared > 0) "Cleared $cleared upcoming track(s)" else "No upcoming tracks to clear"
+                        },
+                        onHeaderDragDelta = { dragAmount ->
+                            if (draggingEntryUid == null) {
+                                scope.launch { sheetDragOffsetY.snapTo((sheetDragOffsetY.value + dragAmount).coerceAtLeast(0f)) }
                             }
-                        }
+                        },
+                        onHeaderDragEnd = { lastDelta ->
+                            scope.launch {
+                                if (lastDelta > 16f || sheetDragOffsetY.value > sheetHeightPx * 0.18f) onDismiss()
+                                else sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f))
+                            }
+                        },
+                        onHeaderDragCancel = {
+                            scope.launch { sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f)) }
+                        },
+                        onDismiss = onDismiss
                     )
-                }
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .onSizeChanged { containerHeightPx = it.height.toFloat() }
-                        .pointerInput(isSearching) {
-                            if (isSearching) return@pointerInput
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { startOffset ->
-                                    val handleZoneWidthPx = 72.dp.toPx()
-                                    if (startOffset.x < size.width - handleZoneWidthPx) return@detectDragGesturesAfterLongPress
-                                    val touchedItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                                        startOffset.y >= item.offset && startOffset.y <= (item.offset + item.size)
-                                    }
-                                    if (touchedItem != null && touchedItem.index in tempQueue.indices) {
-                                        manager.triggerHapticFeedback(true)
-                                        val entry = tempQueue[touchedItem.index]
-                                        fingerYInList = startOffset.y
-                                        grabOffsetY = (startOffset.y - touchedItem.offset).coerceIn(0f, touchedItem.size.toFloat())
-                                        dragStartIndex = touchedItem.index
-                                        draggingEntryUid = entry.uid
-                                    }
-                                },
-                                onDrag = { change, dragAmount ->
-                                    if (draggingEntryUid != null) {
-                                        change.consume()
-                                        fingerYInList += dragAmount.y
-                                    }
-                                },
-                                onDragEnd = {
-                                    val draggedUid = draggingEntryUid
-                                    val startIdx = dragStartIndex
-                                    draggingEntryUid = null
-                                    dragStartIndex = -1
-                                    if (draggedUid != null) {
-                                        manager.triggerHapticFeedback(true)
-                                        val finalIndex = tempQueue.indexOfFirst { it.uid == draggedUid }
-                                        if (finalIndex != -1 && startIdx in manager.playbackQueue.indices && finalIndex != startIdx) {
-                                            val moved = tempQueue[finalIndex].song
-                                            manager.moveQueueItem(startIdx, finalIndex)
-                                            onItemMoved(moved, finalIndex)
-                                        }
-                                    }
-                                },
-                                onDragCancel = {
-                                    val draggedUid = draggingEntryUid
-                                    val startIdx = dragStartIndex
-                                    draggingEntryUid = null
-                                    dragStartIndex = -1
-                                    if (draggedUid != null) {
-                                        val finalIndex = tempQueue.indexOfFirst { it.uid == draggedUid }
-                                        if (finalIndex != -1 && startIdx in manager.playbackQueue.indices && finalIndex != startIdx) {
-                                            val moved = tempQueue[finalIndex].song
-                                            manager.moveQueueItem(startIdx, finalIndex)
-                                            onItemMoved(moved, finalIndex)
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                ) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 64.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    // Multi-Queue Switcher Strip (Independent Queues + Lock + Last-6 Restore)
+                    MultiQueueSwitcherBar(
+                        manager = manager,
+                        accent = accent,
+                        onOpenQuickQueues = { showQuickQueuesModal = true }
+                    )
+
+                    AnimatedVisibility(
+                        visible = isSearchVisible,
+                        enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(140)),
+                        exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(110))
                     ) {
-                        items(
-                            items = displayedQueue,
-                            key = { entry -> entry.uid },
-                            contentType = { "queue_item_row" }
-                        ) { entry ->
-                            val song = entry.song
-                            QueueTrackRow(
-                                song = song,
-                                manager = manager,
-                                accent = accent,
-                                isCur = song.id == manager.currentSong?.id,
-                                isBeingDragged = draggingEntryUid == entry.uid,
-                                isAnyDragging = draggingEntryUid != null,
-                                isSearching = isSearching,
-                                swipeThresholdPx = swipeThresholdPx,
-                                maxSwipePx = maxSwipePx,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.90f)),
-                                onSwipeRemove = {
-                                    val queueIdx = tempQueue.indexOfFirst { it.uid == entry.uid }
-                                    if (queueIdx != -1) {
-                                        manager.triggerHapticFeedback(true)
-                                        val removed = manager.removeQueueItem(queueIdx)
-                                        if (removed != null) {
-                                            if (queueIdx in tempQueue.indices && tempQueue[queueIdx].uid == entry.uid) {
-                                                tempQueue.removeAt(queueIdx)
-                                            }
-                                            undoRemovedItem = queueIdx to removed
-                                        }
-                                    }
-                                },
-                                onSwipePlayNext = {
-                                    val fromIdx = tempQueue.indexOfFirst { it.uid == entry.uid }
-                                    val curIdxNow = tempQueue.indexOfFirst { it.song.id == manager.currentSong?.id }
-                                    if (fromIdx != -1 && curIdxNow != -1 && fromIdx != curIdxNow) {
-                                        val targetIdx = if (fromIdx < curIdxNow) curIdxNow else (curIdxNow + 1).coerceAtMost(tempQueue.lastIndex)
-                                        if (fromIdx != targetIdx) {
-                                            manager.triggerHapticFeedback(true)
-                                            val moved = tempQueue.removeAt(fromIdx)
-                                            tempQueue.add(targetIdx, moved)
-                                            manager.moveQueueItem(fromIdx, targetIdx)
-                                            statusBannerText = "Playing next: ${song.title}"
-                                        } else {
-                                            statusBannerText = "Already playing next"
-                                        }
-                                    }
-                                },
-                                onClickTrack = {
-                                    manager.triggerHapticFeedback(false)
-                                    manager.playSong(
-                                        song = song,
-                                        queue = manager.playbackQueue.toList(),
-                                        section = manager.currentSectionName,
-                                        preserveShuffleState = true,
-                                        isAlreadyShuffled = manager.isShuffleOn
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Filter queue tracks...", color = Color(0xFF64748B), fontSize = 13.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = manager.getCurrentTextColor(),
+                                unfocusedTextColor = manager.getCurrentTextColor(),
+                                focusedContainerColor = manager.getCurrentSurfaceColor(),
+                                unfocusedContainerColor = manager.getCurrentSurfaceColor(),
+                                focusedBorderColor = accent,
+                                unfocusedBorderColor = manager.getCurrentBorderColor(),
+                                cursorColor = accent
+                            ),
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    Text(
+                                        text = "✕",
+                                        color = Color(0xFF64748B),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clickable { searchQuery = "" }
+                                            .padding(8.dp)
                                     )
-                                    if (isSearching) {
-                                        isSearchVisible = false
-                                        searchQuery = ""
-                                    }
                                 }
-                            )
-                        }
-                    }
-
-                    val activeDragUid = draggingEntryUid
-                    if (activeDragUid != null) {
-                        val draggedSong = tempQueue.find { it.uid == activeDragUid }?.song
-                        if (draggedSong != null) {
-                            val floatingTop = (fingerYInList - grabOffsetY).coerceIn(
-                                -16f,
-                                (containerHeightPx - itemHeightPx + 16f).coerceAtLeast(0f)
-                            )
-                            QueueFloatingDragCard(
-                                song = draggedSong,
-                                manager = manager,
-                                accent = accent,
-                                floatingTopPx = floatingTop
-                            )
-                        }
+                            }
+                        )
                     }
 
                     Box(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
+                            .weight(1f)
                             .fillMaxWidth()
-                            .padding(bottom = 10.dp)
-                            .zIndex(60f),
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        QueueBottomPills(
-                            manager = manager,
-                            accent = accent,
-                            isDark = isDark,
-                            jumpToCurrentDirection = jumpToCurrentDirection,
-                            undoRemovedItem = undoRemovedItem,
-                            statusBannerText = statusBannerText,
-                            onJumpToCurrent = {
-                                manager.triggerHapticFeedback(false)
-                                if (currentSongIndex in tempQueue.indices) {
-                                    scope.launch { listState.animateScrollToItem((currentSongIndex - 1).coerceAtLeast(0)) }
-                                }
-                            },
-                            onUndoRemove = { pair ->
-                                manager.triggerHapticFeedback(true)
-                                manager.insertQueueItem(pair.first, pair.second)
-                                undoRemovedItem = null
+                            .onSizeChanged { containerHeightPx = it.height.toFloat() }
+                            .pointerInput(isSearching) {
+                                if (isSearching) return@pointerInput
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { startOffset ->
+                                        val handleZoneWidthPx = 72.dp.toPx()
+                                        if (startOffset.x < size.width - handleZoneWidthPx) return@detectDragGesturesAfterLongPress
+                                        val touchedItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                            startOffset.y >= item.offset && startOffset.y <= (item.offset + item.size)
+                                        }
+                                        if (touchedItem != null && touchedItem.index in tempQueue.indices) {
+                                            manager.triggerHapticFeedback(true)
+                                            val entry = tempQueue[touchedItem.index]
+                                            fingerYInList = startOffset.y
+                                            grabOffsetY = (startOffset.y - touchedItem.offset).coerceIn(0f, touchedItem.size.toFloat())
+                                            dragStartIndex = touchedItem.index
+                                            draggingEntryUid = entry.uid
+                                        }
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        if (draggingEntryUid != null) {
+                                            change.consume()
+                                            fingerYInList += dragAmount.y
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val draggedUid = draggingEntryUid
+                                        val startIdx = dragStartIndex
+                                        draggingEntryUid = null
+                                        dragStartIndex = -1
+                                        if (draggedUid != null) {
+                                            manager.triggerHapticFeedback(true)
+                                            val finalIndex = tempQueue.indexOfFirst { it.uid == draggedUid }
+                                            if (finalIndex != -1 && startIdx in manager.playbackQueue.indices && finalIndex != startIdx) {
+                                                val moved = tempQueue[finalIndex].song
+                                                manager.moveQueueItem(startIdx, finalIndex)
+                                                onItemMoved(moved, finalIndex)
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        val draggedUid = draggingEntryUid
+                                        val startIdx = dragStartIndex
+                                        draggingEntryUid = null
+                                        dragStartIndex = -1
+                                        if (draggedUid != null) {
+                                            val finalIndex = tempQueue.indexOfFirst { it.uid == draggedUid }
+                                            if (finalIndex != -1 && startIdx in manager.playbackQueue.indices && finalIndex != startIdx) {
+                                                val moved = tempQueue[finalIndex].song
+                                                manager.moveQueueItem(startIdx, finalIndex)
+                                                onItemMoved(moved, finalIndex)
+                                            }
+                                        }
+                                    }
+                                )
                             }
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 64.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(
+                                items = displayedQueue,
+                                key = { entry -> entry.uid },
+                                contentType = { "queue_item_row" }
+                            ) { entry ->
+                                val song = entry.song
+                                QueueTrackRow(
+                                    song = song,
+                                    manager = manager,
+                                    accent = accent,
+                                    isCur = song.id == manager.currentSong?.id,
+                                    isBeingDragged = draggingEntryUid == entry.uid,
+                                    isAnyDragging = draggingEntryUid != null,
+                                    isSearching = isSearching,
+                                    swipeThresholdPx = swipeThresholdPx,
+                                    maxSwipePx = maxSwipePx,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.90f)),
+                                    onSwipeRemove = {
+                                        val queueIdx = tempQueue.indexOfFirst { it.uid == entry.uid }
+                                        if (queueIdx != -1) {
+                                            manager.triggerHapticFeedback(true)
+                                            val removed = manager.removeQueueItem(queueIdx)
+                                            if (removed != null) {
+                                                if (queueIdx in tempQueue.indices && tempQueue[queueIdx].uid == entry.uid) {
+                                                    tempQueue.removeAt(queueIdx)
+                                                }
+                                                undoRemovedItem = queueIdx to removed
+                                            }
+                                        }
+                                    },
+                                    onSwipePlayNext = {
+                                        val fromIdx = tempQueue.indexOfFirst { it.uid == entry.uid }
+                                        val curIdxNow = tempQueue.indexOfFirst { it.song.id == manager.currentSong?.id }
+                                        if (fromIdx != -1 && curIdxNow != -1 && fromIdx != curIdxNow) {
+                                            val targetIdx = if (fromIdx < curIdxNow) curIdxNow else (curIdxNow + 1).coerceAtMost(tempQueue.lastIndex)
+                                            if (fromIdx != targetIdx) {
+                                                manager.triggerHapticFeedback(true)
+                                                val moved = tempQueue.removeAt(fromIdx)
+                                                tempQueue.add(targetIdx, moved)
+                                                manager.moveQueueItem(fromIdx, targetIdx)
+                                                statusBannerText = "Playing next: ${song.title}"
+                                            } else {
+                                                statusBannerText = "Already playing next"
+                                            }
+                                        }
+                                    },
+                                    onClickTrack = {
+                                        manager.triggerHapticFeedback(false)
+                                        manager.playSong(
+                                            song = song,
+                                            queue = manager.playbackQueue.toList(),
+                                            section = manager.currentSectionName,
+                                            preserveShuffleState = true,
+                                            isAlreadyShuffled = manager.isShuffleOn
+                                        )
+                                        if (isSearching) {
+                                            isSearchVisible = false
+                                            searchQuery = ""
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        val activeDragUid = draggingEntryUid
+                        if (activeDragUid != null) {
+                            val draggedSong = tempQueue.find { it.uid == activeDragUid }?.song
+                            if (draggedSong != null) {
+                                val floatingTop = (fingerYInList - grabOffsetY).coerceIn(
+                                    -16f,
+                                    (containerHeightPx - itemHeightPx + 16f).coerceAtLeast(0f)
+                                )
+                                QueueFloatingDragCard(
+                                    song = draggedSong,
+                                    manager = manager,
+                                    accent = accent,
+                                    floatingTopPx = floatingTop
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp)
+                                .zIndex(60f),
+                            contentAlignment = Alignment.BottomCenter
+                        ) {
+                            QueueBottomPills(
+                                manager = manager,
+                                accent = accent,
+                                isDark = isDark,
+                                jumpToCurrentDirection = jumpToCurrentDirection,
+                                undoRemovedItem = undoRemovedItem,
+                                statusBannerText = statusBannerText,
+                                onJumpToCurrent = {
+                                    manager.triggerHapticFeedback(false)
+                                    if (currentSongIndex in tempQueue.indices) {
+                                        scope.launch { listState.animateScrollToItem((currentSongIndex - 1).coerceAtLeast(0)) }
+                                    }
+                                },
+                                onUndoRemove = { pair ->
+                                    manager.triggerHapticFeedback(true)
+                                    manager.insertQueueItem(pair.first, pair.second)
+                                    undoRemovedItem = null
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .pressScale(),
+                        colors = ButtonDefaults.buttonColors(containerColor = manager.getCurrentSurfaceColor()),
+                        border = BorderStroke(1.2.dp, manager.getGlassBorderBrush()),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(
+                            text = "Close",
+                            color = manager.getCurrentTextColor(),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .pressScale(),
-                    colors = ButtonDefaults.buttonColors(containerColor = manager.getCurrentSurfaceColor()),
-                    border = BorderStroke(1.2.dp, manager.getGlassBorderBrush()),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text(
-                        text = "Close",
-                        color = manager.getCurrentTextColor(),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                if (showSavePlaylistModal) {
+                    QueueSavePlaylistModal(
+                        manager = manager,
+                        accent = accent,
+                        playlistName = savePlaylistName,
+                        onNameChange = { savePlaylistName = it },
+                        onDismiss = { showSavePlaylistModal = false },
+                        onConfirmSave = {
+                            val cleanName = savePlaylistName.trim()
+                            if (cleanName.isNotEmpty() && tempQueue.isNotEmpty()) {
+                                manager.triggerHapticFeedback(true)
+                                manager.createPlaylistAndAddSongs(cleanName, tempQueue.map { it.song.id })
+                                showSavePlaylistModal = false
+                                statusBannerText = "Saved \"$cleanName\" (${tempQueue.size} tracks)"
+                            }
+                        }
                     )
                 }
-            }
-
-            if (showSavePlaylistModal) {
-                QueueSavePlaylistModal(
-                    manager = manager,
-                    accent = accent,
-                    playlistName = savePlaylistName,
-                    onNameChange = { savePlaylistName = it },
-                    onDismiss = { showSavePlaylistModal = false },
-                    onConfirmSave = {
-                        val cleanName = savePlaylistName.trim()
-                        if (cleanName.isNotEmpty() && tempQueue.isNotEmpty()) {
-                            manager.triggerHapticFeedback(true)
-                            manager.createPlaylistAndAddSongs(cleanName, tempQueue.map { it.song.id })
-                            showSavePlaylistModal = false
-                            statusBannerText = "Saved \"$cleanName\" (${tempQueue.size} tracks)"
-                        }
-                    }
-                )
             }
         }
 
@@ -4311,7 +4317,7 @@ private fun QueueSheetHeader(
                         manager = manager
                     ) {
                         GlassDropdownMenuItem(
-                            text = "📚 Queues & Last 3 History",
+                            text = "📚 Queues & Last 6 History",
                             isSelected = false,
                             manager = manager,
                             onClick = {

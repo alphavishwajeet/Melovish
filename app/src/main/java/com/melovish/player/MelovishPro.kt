@@ -81,6 +81,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -121,7 +122,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 // =========================================================================
-// 📌 1. PER-DEVICE AUTO-EQ PROFILES (MASTER + PER-DEVICE + AUTO-LEARN)
+// 📌 1. PER-DEVICE AUTO-EQ PROFILES (MASTER + MERGED AUTO-LEARN & PER-DEVICE TOGGLE)
 // =========================================================================
 
 enum class AutoEqDeviceCategory(val icon: String, val label: String) {
@@ -171,7 +172,7 @@ object PerDeviceEqManager {
 
     var isMasterEnabled by mutableStateOf(false)
         private set
-    var isAutoLearnEnabled by mutableStateOf(true)
+    var isAutoLearnEnabled by mutableStateOf(false)
         private set
     var activeDeviceKey by mutableStateOf(PHONE_SPEAKER_KEY)
         private set
@@ -188,7 +189,7 @@ object PerDeviceEqManager {
         val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = p
         isMasterEnabled = p.getBoolean(KEY_MASTER_ENABLED, false)
-        isAutoLearnEnabled = p.getBoolean(KEY_AUTO_LEARN, true)
+        isAutoLearnEnabled = isMasterEnabled
         loadProfilesFromPrefs(p)
         if (profiles.none { it.deviceKey == PHONE_SPEAKER_KEY }) {
             profiles.add(
@@ -213,6 +214,7 @@ object PerDeviceEqManager {
     fun setMasterEnabled(context: Context, manager: MusicManager, enabled: Boolean) {
         init(context)
         isMasterEnabled = enabled
+        isAutoLearnEnabled = enabled
         persistAsync()
         if (enabled) {
             onAudioOutputChanged(context, manager, showToast = true)
@@ -221,7 +223,7 @@ object PerDeviceEqManager {
 
     fun setAutoLearnEnabled(context: Context, enabled: Boolean) {
         init(context)
-        isAutoLearnEnabled = enabled
+        isAutoLearnEnabled = isMasterEnabled && enabled
         persistAsync()
     }
 
@@ -293,8 +295,8 @@ object PerDeviceEqManager {
         val previousKey = activeDeviceKey
         val (newKey, newName, newCategory) = detectCurrentActiveDevice(context, manager)
 
-        // Option B: Auto-Learn — save the outgoing device's live EQ before switching away
-        if (isAutoLearnEnabled && previousKey != newKey && !isApplyingProfile) {
+        // Merged Auto-Learn: save outgoing device's live EQ before switching away when Master is ON
+        if (isMasterEnabled && previousKey != newKey && !isApplyingProfile) {
             learnCurrentSettingsIntoDevice(previousKey, manager)
         }
 
@@ -318,7 +320,7 @@ object PerDeviceEqManager {
             profiles[existingIdx]
         }
 
-        if (isMasterEnabled && profile.isProfileEnabled && (previousKey != newKey || showToast)) {
+        if (isMasterEnabled && (previousKey != newKey || showToast)) {
             applyProfileToManager(context, manager, profile, showToast = showToast && previousKey != newKey)
         }
     }
@@ -328,7 +330,7 @@ object PerDeviceEqManager {
      */
     fun notifyManualEqAdjusted(context: Context, manager: MusicManager) {
         init(context)
-        if (!isAutoLearnEnabled || isApplyingProfile) return
+        if (!isMasterEnabled || isApplyingProfile) return
         learnCurrentSettingsIntoDevice(activeDeviceKey, manager)
     }
 
@@ -337,6 +339,7 @@ object PerDeviceEqManager {
         if (idx == -1) return
         val existing = profiles[idx]
         val updated = existing.copy(
+            isProfileEnabled = manager.isEqEnabled,
             eqEnabled = manager.isEqEnabled,
             useProEq = AudioEffectsManager.isProEqModeActive,
             basicPreset = manager.selectedEqPreset,
@@ -363,7 +366,7 @@ object PerDeviceEqManager {
             displayName = displayName,
             category = category,
             isProfileEnabled = isProfileEnabled,
-            eqEnabled = mgr?.isEqEnabled ?: true,
+            eqEnabled = isProfileEnabled,
             useProEq = AudioEffectsManager.isProEqModeActive,
             basicPreset = mgr?.selectedEqPreset ?: "Original",
             proPreset = AudioEffectsManager.selectedProPreset,
@@ -375,16 +378,17 @@ object PerDeviceEqManager {
 
     fun updateProfile(context: Context, manager: MusicManager, updated: DeviceEqProfile, applyIfActive: Boolean = true) {
         init(context)
-        val idx = profiles.indexOfFirst { it.deviceKey == updated.deviceKey }
+        val normalized = updated.copy(eqEnabled = updated.isProfileEnabled)
+        val idx = profiles.indexOfFirst { it.deviceKey == normalized.deviceKey }
         if (idx != -1) {
-            profiles[idx] = updated
+            profiles[idx] = normalized
         } else {
-            profiles.add(updated)
+            profiles.add(normalized)
         }
         persistAsync()
 
-        if (applyIfActive && isMasterEnabled && updated.isProfileEnabled && updated.deviceKey == activeDeviceKey) {
-            applyProfileToManager(context, manager, updated, showToast = false)
+        if (applyIfActive && isMasterEnabled && normalized.deviceKey == activeDeviceKey) {
+            applyProfileToManager(context, manager, normalized, showToast = false)
         }
     }
 
@@ -417,8 +421,9 @@ object PerDeviceEqManager {
     ) {
         isApplyingProfile = true
         try {
-            manager.toggleEqualizer(profile.eqEnabled)
-            if (profile.eqEnabled) {
+            val shouldEnableEq = profile.isProfileEnabled
+            manager.toggleEqualizer(shouldEnableEq)
+            if (shouldEnableEq) {
                 manager.setProEqModeActive(profile.useProEq)
                 if (profile.useProEq) {
                     if (AudioEffectsManager.pro10BandPresets.containsKey(profile.proPreset)) {
@@ -434,7 +439,7 @@ object PerDeviceEqManager {
                 manager.setVirtualizer(profile.virtualizerPercent)
             }
             if (showToast) {
-                val presetName = if (!profile.eqEnabled) "EQ Off"
+                val presetName = if (!shouldEnableEq) "EQ Off"
                 else if (profile.useProEq) "Pro • ${profile.proPreset}"
                 else profile.basicPreset
                 Toast.makeText(
@@ -451,7 +456,7 @@ object PerDeviceEqManager {
     private fun persistAsync() {
         val p = prefs ?: return
         val masterSnap = isMasterEnabled
-        val learnSnap = isAutoLearnEnabled
+        val learnSnap = isMasterEnabled
         val listSnap = profiles.toList()
         ioScope.launch {
             val arr = serializeProfiles(listSnap)
@@ -472,7 +477,7 @@ object PerDeviceEqManager {
                     put("name", pr.displayName)
                     put("cat", pr.category.name)
                     put("enabled", pr.isProfileEnabled)
-                    put("eqEnabled", pr.eqEnabled)
+                    put("eqEnabled", pr.isProfileEnabled)
                     put("useProEq", pr.useProEq)
                     put("basicPreset", pr.basicPreset)
                     put("proPreset", pr.proPreset)
@@ -497,13 +502,14 @@ object PerDeviceEqManager {
                 } catch (_: Exception) {
                     AutoEqDeviceCategory.BUDS
                 }
+                val mergedEnabled = o.optBoolean("enabled", true) && o.optBoolean("eqEnabled", true)
                 profiles.add(
                     DeviceEqProfile(
                         deviceKey = o.optString("key", ""),
                         displayName = o.optString("name", "Audio Device"),
                         category = cat,
-                        isProfileEnabled = o.optBoolean("enabled", true),
-                        eqEnabled = o.optBoolean("eqEnabled", true),
+                        isProfileEnabled = mergedEnabled,
+                        eqEnabled = mergedEnabled,
                         useProEq = o.optBoolean("useProEq", false),
                         basicPreset = o.optString("basicPreset", "Original"),
                         proPreset = o.optString("proPreset", "Flat"),
@@ -519,7 +525,7 @@ object PerDeviceEqManager {
     fun exportToJson(): JSONObject {
         return JSONObject().apply {
             put(KEY_MASTER_ENABLED, isMasterEnabled)
-            put(KEY_AUTO_LEARN, isAutoLearnEnabled)
+            put(KEY_AUTO_LEARN, isMasterEnabled)
             put(KEY_PROFILES_JSON, serializeProfiles(profiles.toList()))
         }
     }
@@ -527,7 +533,7 @@ object PerDeviceEqManager {
     fun importFromJson(context: Context, obj: JSONObject) {
         init(context)
         isMasterEnabled = obj.optBoolean(KEY_MASTER_ENABLED, isMasterEnabled)
-        isAutoLearnEnabled = obj.optBoolean(KEY_AUTO_LEARN, isAutoLearnEnabled)
+        isAutoLearnEnabled = isMasterEnabled
         val arr = obj.optJSONArray(KEY_PROFILES_JSON)
         if (arr != null && arr.length() > 0) {
             prefs?.edit()?.putString(KEY_PROFILES_JSON, arr.toString())?.apply()
@@ -538,14 +544,14 @@ object PerDeviceEqManager {
 }
 
 // =========================================================================
-// 📌 PER-DEVICE AUTO-EQ SCREEN (SETTINGS -> AUDIO -> ABOVE AUDIO OUTPUT)
+// 📌 PER-DEVICE AUTO-EQ FROSTED BOTTOM DIALOG (FULL-SCREEN + STATUS-BAR BLUR)
 // =========================================================================
 
 @UnstableApi
 @Composable
-fun PerDeviceAutoEqScreen(
+fun PerDeviceAutoEqSheet(
     manager: MusicManager,
-    onBack: () -> Unit
+    onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val isDark = manager.isDarkMode
@@ -570,400 +576,415 @@ fun PerDeviceAutoEqScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        AnimatedSheetContainer(
+            manager = manager,
+            onDismiss = { if (!showAddDeviceDialog) onDismiss() },
+            modifier = if (showAddDeviceDialog) Modifier.blur(26.dp) else Modifier
+        ) { dismissSheet ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.86f)
+                    .navigationBarsPadding()
+                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .background(manager.getCurrentDialogColor())
+                    .border(1.3.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .padding(20.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    GlassBackButton(
-                        isDark = isDark,
-                        onClick = {
-                            manager.triggerHapticFeedback(false)
-                            onBack()
-                        }
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column {
-                        Text("Per-Device Auto-EQ", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-                        Text(
-                            text = "Connected: ${PerDeviceEqManager.activeDeviceCategory.icon} ${PerDeviceEqManager.activeDeviceName}",
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Button(
-                    onClick = {
-                        manager.triggerHapticFeedback(false)
-                        newDeviceName = ""
-                        newDeviceCategory = AutoEqDeviceCategory.BUDS
-                        showAddDeviceDialog = true
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = accent),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.height(36.dp).pressScale()
-                ) {
-                    Text("+ Add", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 130.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // TOP OF PAGE: FULL MASTER SWITCH FOR ALL DEVICES + SMART AUTO-LEARN
-                item(key = "auto_eq_master_card") {
-                    Column(
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(cardBg)
-                            .border(
-                                width = 1.4.dp,
-                                brush = if (PerDeviceEqManager.isMasterEnabled) accentBorderBrush else glassBorderBrush,
-                                shape = RoundedCornerShape(22.dp)
-                            )
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                            .align(Alignment.CenterHorizontally)
+                            .padding(bottom = 10.dp)
+                            .width(42.dp)
+                            .height(4.5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xFF64748B).copy(alpha = 0.45f))
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SettingSwitchRow(
-                            icon = "🎛️",
-                            title = "Auto-EQ Master Switch",
-                            subtitle = "Automatically apply saved EQ & Bass profiles when any audio device connects.",
-                            checked = PerDeviceEqManager.isMasterEnabled,
-                            textColor = textColor,
-                            accentColor = accent
-                        ) { enabled ->
-                            manager.triggerHapticFeedback(true)
-                            PerDeviceEqManager.setMasterEnabled(context, manager, enabled)
-                        }
-
-                        SettingSwitchRow(
-                            icon = "🧠",
-                            title = "Smart Auto-Learn",
-                            subtitle = "Remembers your latest EQ & Bass tweaks for each connected device automatically.",
-                            checked = PerDeviceEqManager.isAutoLearnEnabled,
-                            textColor = textColor,
-                            accentColor = accent
-                        ) { enabled ->
-                            manager.triggerHapticFeedback(false)
-                            PerDeviceEqManager.setAutoLearnEnabled(context, enabled)
-                        }
-                    }
-                }
-
-                item(key = "auto_eq_devices_header") {
-                    Text(
-                        text = "Audio Device Profiles (${PerDeviceEqManager.profiles.size})",
-                        color = textColor,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 4.dp, start = 4.dp)
-                    )
-                }
-
-                items(
-                    items = PerDeviceEqManager.profiles,
-                    key = { it.deviceKey }
-                ) { profile ->
-                    val isActiveNow = profile.deviceKey == PerDeviceEqManager.activeDeviceKey
-                    val isExpanded = expandedDeviceKey == profile.deviceKey
-                    val effectiveActive = PerDeviceEqManager.isMasterEnabled && profile.isProfileEnabled
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(if (isActiveNow) accent.copy(alpha = 0.10f) else cardBg)
-                            .border(
-                                width = if (isActiveNow) 1.5.dp else 1.2.dp,
-                                brush = if (isActiveNow) accentBorderBrush else glassBorderBrush,
-                                shape = RoundedCornerShape(20.dp)
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("Per-Device Auto-EQ", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                            Text(
+                                text = "Connected: ${PerDeviceEqManager.activeDeviceCategory.icon} ${PerDeviceEqManager.activeDeviceName}",
+                                color = accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            .clickable {
+                        }
+
+                        Button(
+                            onClick = {
                                 manager.triggerHapticFeedback(false)
-                                expandedDeviceKey = if (isExpanded) null else profile.deviceKey
-                            }
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                newDeviceName = ""
+                                newDeviceCategory = AutoEqDeviceCategory.BUDS
+                                showAddDeviceDialog = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.height(36.dp).pressScale()
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isActiveNow) accent.copy(alpha = 0.22f) else cardBg)
-                                        .border(1.dp, if (isActiveNow) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp)),
-                                    contentAlignment = Alignment.Center
+                            Text("+ Add", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // TOP OF SHEET: MERGED MASTER + SMART AUTO-LEARN SWITCH
+                        item(key = "auto_eq_master_card") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(cardBg)
+                                    .border(
+                                        width = 1.3.dp,
+                                        brush = if (PerDeviceEqManager.isMasterEnabled) accentBorderBrush else glassBorderBrush,
+                                        shape = RoundedCornerShape(20.dp)
+                                    )
+                                    .padding(16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(profile.category.icon, fontSize = 20.sp)
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("🎛️", fontSize = 22.sp)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
+                                        Text("Auto-EQ Master Switch", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                         Text(
-                                            text = profile.displayName,
-                                            color = textColor,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
+                                            text = "Auto-apply & auto-learn saved EQ & Bass profiles when any audio device connects.",
+                                            color = Color(0xFF64748B),
+                                            fontSize = 11.5.sp
                                         )
-                                        if (isActiveNow) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(accent)
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Text("ACTIVE", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Black)
-                                            }
-                                        }
                                     }
-                                    val summary = when {
-                                        !profile.isProfileEnabled -> "Auto-EQ disabled for this device"
-                                        !profile.eqEnabled -> "EQ Off • Original Audio"
-                                        profile.useProEq -> "Pro 10-Band • ${profile.proPreset} • Bass ${profile.bassBoostPercent}%"
-                                        else -> "Basic 5-Band • ${profile.basicPreset} • Bass ${profile.bassBoostPercent}%"
-                                    }
-                                    Text(
-                                        text = summary,
-                                        color = if (effectiveActive) accent else Color(0xFF64748B),
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
-                            }
-
-                            Spacer(modifier = Modifier.width(8.dp))
-
-                            // Per-Device Master Enable / Disable Toggle
-                            Switch(
-                                checked = profile.isProfileEnabled,
-                                onCheckedChange = { checked ->
-                                    manager.triggerHapticFeedback(false)
-                                    PerDeviceEqManager.updateProfile(
-                                        context = context,
-                                        manager = manager,
-                                        updated = profile.copy(isProfileEnabled = checked),
-                                        applyIfActive = checked
+                                Switch(
+                                    checked = PerDeviceEqManager.isMasterEnabled,
+                                    onCheckedChange = { enabled ->
+                                        manager.triggerHapticFeedback(true)
+                                        PerDeviceEqManager.setMasterEnabled(context, manager, enabled)
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = accent
                                     )
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = accent
                                 )
+                            }
+                        }
+
+                        item(key = "auto_eq_devices_header") {
+                            Text(
+                                text = "Audio Device Profiles (${PerDeviceEqManager.profiles.size})",
+                                color = textColor,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 2.dp, start = 2.dp)
                             )
                         }
 
-                        AnimatedVisibility(
-                            visible = isExpanded,
-                            enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
-                            exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
-                        ) {
+                        items(
+                            items = PerDeviceEqManager.profiles,
+                            key = { it.deviceKey }
+                        ) { profile ->
+                            val isActiveNow = profile.deviceKey == PerDeviceEqManager.activeDeviceKey
+                            val isExpanded = expandedDeviceKey == profile.deviceKey
+                            val effectiveActive = PerDeviceEqManager.isMasterEnabled && profile.isProfileEnabled
+
                             Column(
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(if (isActiveNow) accent.copy(alpha = 0.12f) else cardBg)
+                                    .border(
+                                        width = if (isActiveNow) 1.5.dp else 1.2.dp,
+                                        brush = if (isActiveNow) accentBorderBrush else glassBorderBrush,
+                                        shape = RoundedCornerShape(18.dp)
+                                    )
+                                    .clickable {
+                                        manager.triggerHapticFeedback(false)
+                                        expandedDeviceKey = if (isExpanded) null else profile.deviceKey
+                                    }
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Enable EQ on this device", color = textColor, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                                    Switch(
-                                        checked = profile.eqEnabled,
-                                        onCheckedChange = { eqOn ->
-                                            manager.triggerHapticFeedback(false)
-                                            PerDeviceEqManager.updateProfile(context, manager, profile.copy(eqEnabled = eqOn))
-                                        },
-                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
-                                    )
-                                }
-
-                                if (profile.eqEnabled) {
-                                    LiquidGlassSegmentedBar(
-                                        items = listOf("Basic 5-Band", "Pro Studio 10-Band"),
-                                        selectedIndex = if (profile.useProEq) 1 else 0,
-                                        onItemSelected = { idx ->
-                                            PerDeviceEqManager.updateProfile(context, manager, profile.copy(useProEq = idx == 1))
-                                        },
-                                        manager = manager,
-                                        height = 38.dp,
-                                        cornerRadius = 19.dp,
-                                        fontSize = 11.5.sp
-                                    )
-
-                                    val presetList = if (profile.useProEq) proPresets else basicPresets
-                                    val selectedPreset = if (profile.useProEq) profile.proPreset else profile.basicPreset
-
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        items(presetList, key = { "${profile.deviceKey}_$it" }) { preset ->
-                                            val isSel = selectedPreset == preset
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (isSel) accent else cardBg)
-                                                    .border(
-                                                        1.1.dp,
-                                                        if (isSel) accentBorderBrush else glassBorderBrush,
-                                                        RoundedCornerShape(10.dp)
-                                                    )
-                                                    .clickable {
-                                                        manager.triggerHapticFeedback(false)
-                                                        val updated = if (profile.useProEq) {
-                                                            profile.copy(proPreset = preset)
-                                                        } else {
-                                                            profile.copy(basicPreset = preset)
-                                                        }
-                                                        PerDeviceEqManager.updateProfile(context, manager, updated)
-                                                    }
-                                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                                            ) {
-                                                Text(preset, color = if (isSel) Color.White else textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                            }
-                                        }
-                                    }
-
-                                    Column {
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text("Bass Boost", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                            Text("${profile.bassBoostPercent}%", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        MelovishPillSlider(
-                                            value = profile.bassBoostPercent.toFloat(),
-                                            valueRange = 0f..100f,
-                                            onValueChange = { v ->
-                                                val pct = v.roundToInt().coerceIn(0, 100)
-                                                if (pct != profile.bassBoostPercent) {
-                                                    PerDeviceEqManager.updateProfile(context, manager, profile.copy(bassBoostPercent = pct))
-                                                }
-                                            },
-                                            accent = accent,
-                                            isDark = isDark,
-                                            dotCount = 10
-                                        )
-                                    }
-
-                                    Column {
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text("3D Surround (Virtualizer)", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                            Text("${profile.virtualizerPercent}%", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        MelovishPillSlider(
-                                            value = profile.virtualizerPercent.toFloat(),
-                                            valueRange = 0f..100f,
-                                            onValueChange = { v ->
-                                                val pct = v.roundToInt().coerceIn(0, 100)
-                                                if (pct != profile.virtualizerPercent) {
-                                                    PerDeviceEqManager.updateProfile(context, manager, profile.copy(virtualizerPercent = pct))
-                                                }
-                                            },
-                                            accent = accent,
-                                            isDark = isDark,
-                                            dotCount = 10
-                                        )
-                                    }
-
-                                    if (profile.useProEq) {
-                                        Column {
-                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                Text("Pro Preamp Gain", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                                Text(
-                                                    String.format(Locale.US, "%+.1f dB", profile.proPreampDb),
-                                                    color = accent,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                            MelovishPillSlider(
-                                                value = profile.proPreampDb,
-                                                valueRange = -12f..12f,
-                                                onValueChange = { v ->
-                                                    val db = (v * 2f).roundToInt() / 2f
-                                                    if (db != profile.proPreampDb) {
-                                                        PerDeviceEqManager.updateProfile(context, manager, profile.copy(proPreampDb = db))
-                                                    }
-                                                },
-                                                accent = accent,
-                                                isDark = isDark,
-                                                dotCount = 8
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Button(
-                                        onClick = {
-                                            manager.triggerHapticFeedback(true)
-                                            val snapped = PerDeviceEqManager.snapshotCurrentEqAsProfile(
-                                                deviceKey = profile.deviceKey,
-                                                displayName = profile.displayName,
-                                                category = profile.category,
-                                                isProfileEnabled = profile.isProfileEnabled
-                                            )
-                                            PerDeviceEqManager.updateProfile(context, manager, snapped, applyIfActive = false)
-                                            Toast.makeText(context, "Saved live EQ to ${profile.displayName}", Toast.LENGTH_SHORT).show()
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                                        border = BorderStroke(1.1.dp, glassBorderBrush),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f).height(40.dp).pressScale()
-                                    ) {
-                                        Text("Save Live EQ", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                    }
-
-                                    Button(
-                                        onClick = {
-                                            manager.triggerHapticFeedback(true)
-                                            PerDeviceEqManager.applyProfileToManager(context, manager, profile, showToast = true)
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f).height(40.dp).pressScale()
-                                    ) {
-                                        Text("Apply Now", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                    }
-
-                                    if (profile.deviceKey != "builtin::phone_speaker") {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                         Box(
                                             modifier = Modifier
                                                 .size(40.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(Color(0x1AEF4444))
-                                                .border(1.dp, Color(0x55EF4444), RoundedCornerShape(10.dp))
-                                                .bounceClick {
-                                                    manager.triggerHapticFeedback(true)
-                                                    PerDeviceEqManager.deleteProfile(context, profile.deviceKey)
-                                                },
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (isActiveNow) accent.copy(alpha = 0.22f) else cardBg)
+                                                .border(1.dp, if (isActiveNow) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp)),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text("🗑", fontSize = 15.sp)
+                                            Text(profile.category.icon, fontSize = 19.sp)
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    text = profile.displayName,
+                                                    color = textColor,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (isActiveNow) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(accent)
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text("ACTIVE", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Black)
+                                                    }
+                                                }
+                                            }
+                                            val summary = when {
+                                                !profile.isProfileEnabled -> "EQ Off • Original Audio"
+                                                profile.useProEq -> "Pro 10-Band • ${profile.proPreset} • Bass ${profile.bassBoostPercent}%"
+                                                else -> "Basic 5-Band • ${profile.basicPreset} • Bass ${profile.bassBoostPercent}%"
+                                            }
+                                            Text(
+                                                text = summary,
+                                                color = if (effectiveActive) accent else Color(0xFF64748B),
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                    // Single Merged Per-Device EQ Toggle (ON = Enable EQ on this device, OFF = Disable EQ)
+                                    Switch(
+                                        checked = profile.isProfileEnabled,
+                                        onCheckedChange = { checked ->
+                                            manager.triggerHapticFeedback(false)
+                                            PerDeviceEqManager.updateProfile(
+                                                context = context,
+                                                manager = manager,
+                                                updated = profile.copy(isProfileEnabled = checked, eqEnabled = checked),
+                                                applyIfActive = true
+                                            )
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = accent
+                                        )
+                                    )
+                                }
+
+                                AnimatedVisibility(
+                                    visible = isExpanded,
+                                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        if (profile.isProfileEnabled) {
+                                            LiquidGlassSegmentedBar(
+                                                items = listOf("Basic 5-Band", "Pro Studio 10-Band"),
+                                                selectedIndex = if (profile.useProEq) 1 else 0,
+                                                onItemSelected = { idx ->
+                                                    PerDeviceEqManager.updateProfile(context, manager, profile.copy(useProEq = idx == 1))
+                                                },
+                                                manager = manager,
+                                                height = 38.dp,
+                                                cornerRadius = 19.dp,
+                                                fontSize = 11.5.sp
+                                            )
+
+                                            val presetList = if (profile.useProEq) proPresets else basicPresets
+                                            val selectedPreset = if (profile.useProEq) profile.proPreset else profile.basicPreset
+
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                items(presetList, key = { "${profile.deviceKey}_$it" }) { preset ->
+                                                    val isSel = selectedPreset == preset
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(if (isSel) accent else cardBg)
+                                                            .border(
+                                                                1.1.dp,
+                                                                if (isSel) accentBorderBrush else glassBorderBrush,
+                                                                RoundedCornerShape(10.dp)
+                                                            )
+                                                            .clickable {
+                                                                manager.triggerHapticFeedback(false)
+                                                                val updated = if (profile.useProEq) {
+                                                                    profile.copy(proPreset = preset)
+                                                                } else {
+                                                                    profile.copy(basicPreset = preset)
+                                                                }
+                                                                PerDeviceEqManager.updateProfile(context, manager, updated)
+                                                            }
+                                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                                    ) {
+                                                        Text(preset, color = if (isSel) Color.White else textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+
+                                            Column {
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text("Bass Boost", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text("${profile.bassBoostPercent}%", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                                MelovishPillSlider(
+                                                    value = profile.bassBoostPercent.toFloat(),
+                                                    valueRange = 0f..100f,
+                                                    onValueChange = { v ->
+                                                        val pct = v.roundToInt().coerceIn(0, 100)
+                                                        if (pct != profile.bassBoostPercent) {
+                                                            PerDeviceEqManager.updateProfile(context, manager, profile.copy(bassBoostPercent = pct))
+                                                        }
+                                                    },
+                                                    accent = accent,
+                                                    isDark = isDark,
+                                                    dotCount = 10
+                                                )
+                                            }
+
+                                            Column {
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text("3D Surround (Virtualizer)", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text("${profile.virtualizerPercent}%", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                                MelovishPillSlider(
+                                                    value = profile.virtualizerPercent.toFloat(),
+                                                    valueRange = 0f..100f,
+                                                    onValueChange = { v ->
+                                                        val pct = v.roundToInt().coerceIn(0, 100)
+                                                        if (pct != profile.virtualizerPercent) {
+                                                            PerDeviceEqManager.updateProfile(context, manager, profile.copy(virtualizerPercent = pct))
+                                                        }
+                                                    },
+                                                    accent = accent,
+                                                    isDark = isDark,
+                                                    dotCount = 10
+                                                )
+                                            }
+
+                                            if (profile.useProEq) {
+                                                Column {
+                                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                        Text("Pro Preamp Gain", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                        Text(
+                                                            String.format(Locale.US, "%+.1f dB", profile.proPreampDb),
+                                                            color = accent,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                    MelovishPillSlider(
+                                                        value = profile.proPreampDb,
+                                                        valueRange = -12f..12f,
+                                                        onValueChange = { v ->
+                                                            val db = (v * 2f).roundToInt() / 2f
+                                                            if (db != profile.proPreampDb) {
+                                                                PerDeviceEqManager.updateProfile(context, manager, profile.copy(proPreampDb = db))
+                                                            }
+                                                        },
+                                                        accent = accent,
+                                                        isDark = isDark,
+                                                        dotCount = 8
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    manager.triggerHapticFeedback(true)
+                                                    val snapped = PerDeviceEqManager.snapshotCurrentEqAsProfile(
+                                                        deviceKey = profile.deviceKey,
+                                                        displayName = profile.displayName,
+                                                        category = profile.category,
+                                                        isProfileEnabled = profile.isProfileEnabled
+                                                    )
+                                                    PerDeviceEqManager.updateProfile(context, manager, snapped, applyIfActive = false)
+                                                    Toast.makeText(context, "Saved live EQ to ${profile.displayName}", Toast.LENGTH_SHORT).show()
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                                border = BorderStroke(1.1.dp, glassBorderBrush),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.weight(1f).height(40.dp).pressScale()
+                                            ) {
+                                                Text("Save Live EQ", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+
+                                            Button(
+                                                onClick = {
+                                                    manager.triggerHapticFeedback(true)
+                                                    PerDeviceEqManager.applyProfileToManager(context, manager, profile, showToast = true)
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.weight(1f).height(40.dp).pressScale()
+                                            ) {
+                                                Text("Apply Now", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+
+                                            if (profile.deviceKey != "builtin::phone_speaker") {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(Color(0x1AEF4444))
+                                                        .border(1.dp, Color(0x55EF4444), RoundedCornerShape(10.dp))
+                                                        .bounceClick {
+                                                            manager.triggerHapticFeedback(true)
+                                                            PerDeviceEqManager.deleteProfile(context, profile.deviceKey)
+                                                        },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text("🗑", fontSize = 15.sp)
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = dismissSheet,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
+                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                        border = BorderStroke(1.2.dp, glassBorderBrush),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1048,7 +1069,7 @@ fun PerDeviceAutoEqScreen(
         }
     }
 }
-
+// --- END OF PART 1 (Append Part 2 directly below this line) ---
 // =========================================================================
 // 📌 2. EXPANDED LISTENING STATS (WEEKLY / MONTHLY / YEARLY / ALL-TIME + SHARE CARD)
 // =========================================================================
@@ -2004,7 +2025,7 @@ private fun StatsHeroGlassTile(
 }
 
 // =========================================================================
-// 📌 3. MULTI-QUEUE + LOCK QUEUE + LAST-3 RESTORE + 4-SEC UNDO PILL
+// 📌 3. MULTI-QUEUE + LOCK QUEUE + LAST-6 RESTORE + 4-SEC UNDO PILL
 // =========================================================================
 
 @Immutable
@@ -2083,7 +2104,7 @@ object MelovishMultiQueueManager {
     /**
      * Hook called inside MusicManager.playSong() right before replacing playbackQueue.
      * - Protects 🔒 Locked queues by automatically switching to Main before loading new tracks.
-     * - Archives the replaced queue into the Last-3 Playing Queues ring buffer.
+     * - Archives the replaced queue into the Last-6 Playing Queues ring buffer.
      * - Displays the 4-second Liquid Glass Undo Restore pill.
      */
     fun onBeforeQueueReplaced(
@@ -2107,7 +2128,7 @@ object MelovishMultiQueueManager {
         val oldSongId = manager.currentSong?.id
         val oldPos = manager.currentPosition.coerceAtLeast(0L)
 
-        // 1. Archive replaced queue into Last-3 history
+        // 1. Archive replaced queue into Last-6 history
         val snapshot = RecentQueueSnapshot(
             id = "rec_${System.currentTimeMillis()}",
             label = oldSection,
@@ -2193,7 +2214,7 @@ object MelovishMultiQueueManager {
         if (snapshot.songIds.isEmpty()) return
         recentQueues.removeAll { it.songIds == snapshot.songIds }
         recentQueues.add(0, snapshot)
-        while (recentQueues.size > 3) {
+        while (recentQueues.size > 6) {
             recentQueues.removeAt(recentQueues.lastIndex)
         }
         persistAsync()
@@ -2562,7 +2583,7 @@ fun MultiQueueSwitcherBar(
             }
         }
 
-        // + New & Last-3 Recent Queues Pill
+        // + New & Last-6 Recent Queues Pill
         item(key = "mq_manage_recent_pill") {
             Row(
                 modifier = Modifier
@@ -2591,7 +2612,7 @@ fun MultiQueueSwitcherBar(
 }
 
 // =========================================================================
-// 📌 GLOBAL QUICK QUEUES & LAST-3 RESTORE SHEET (OPTION 4 FROM ANYWHERE)
+// 📌 GLOBAL QUICK QUEUES & LAST-6 RESTORE SHEET (OPTION 4 FROM ANYWHERE)
 // =========================================================================
 
 @UnstableApi
@@ -2643,9 +2664,9 @@ fun QuickQueuesGlobalSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                         Text("Queues & Recent History", color = textColor, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("Switch independent queues or restore your last 3 sessions.", color = Color(0xFF64748B), fontSize = 11.5.sp)
+                        Text("Switch independent queues or restore your last 6 sessions.", color = Color(0xFF64748B), fontSize = 11.5.sp)
                     }
                     Button(
                         onClick = {
@@ -2822,7 +2843,7 @@ fun QuickQueuesGlobalSheet(
 
                     item(key = "qq_recent_hdr") {
                         Text(
-                            text = "🕒 Last 3 Playing Queues",
+                            text = "🕒 Last 6 Playing Queues",
                             color = textColor,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,

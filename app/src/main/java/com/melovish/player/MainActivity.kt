@@ -627,6 +627,9 @@ fun MelovishRootApp(manager: MusicManager) {
     var showRootManagePlaylistsDialog by remember { mutableStateOf(false) }
     var showRootArrangePlaylistsDialog by remember { mutableStateOf(false) }
     var showRootQuickQueuesSheet by remember { mutableStateOf(false) }
+    var showRootAutoEqSheet by remember { mutableStateOf(false) }
+    var showRootStatsSummaryDialog by remember { mutableStateOf(false) }
+    var selectedRootStatsPeriod by remember { mutableStateOf(StatsTimePeriod.WEEKLY) }
     var rootCustomizingFolder by remember { mutableStateOf<String?>(null) }
     var rootCustomizingPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var rootSelectedArtistForActions by remember { mutableStateOf<ArtistItem?>(null) }
@@ -691,7 +694,8 @@ fun MelovishRootApp(manager: MusicManager) {
     }
 
     val isAnyRootModalOpen = showBulkAddToPlaylistDialog || showRootCreatePlaylistDialog || showRootManagePlaylistsDialog ||
-        showRootArrangePlaylistsDialog || showRootQuickQueuesSheet || rootCustomizingFolder != null || rootCustomizingPlaylist != null ||
+        showRootArrangePlaylistsDialog || showRootQuickQueuesSheet || showRootAutoEqSheet || showRootStatsSummaryDialog ||
+        rootCustomizingFolder != null || rootCustomizingPlaylist != null ||
         rootSelectedArtistForActions != null || rootSelectedArtistSongForAction != null ||
         showRootDarkSubStyleDialog || showRootLightSubStyleDialog || rootColorPickerMode != null ||
         showRootCreateArtistDialog || showRootGridSizeDialog || showRootArtistAddSongsDialog ||
@@ -752,6 +756,8 @@ fun MelovishRootApp(manager: MusicManager) {
             showBulkAddToPlaylistDialog -> showBulkAddToPlaylistDialog = false
             showBulkMoreMenu -> showBulkMoreMenu = false
             showRootQuickQueuesSheet -> showRootQuickQueuesSheet = false
+            showRootAutoEqSheet -> showRootAutoEqSheet = false
+            showRootStatsSummaryDialog -> showRootStatsSummaryDialog = false
             activeSongForMenu != null -> activeSongForMenu = null
             activeTagEditSong != null -> activeTagEditSong = null
             activeAddToPlaylistSong != null -> activeAddToPlaylistSong = null
@@ -997,6 +1003,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                         activeScreen = "profile"
                                     },
                                     onOpenEqualizer = { isSettingsEqOpen = true },
+                                    onOpenAutoEq = { showRootAutoEqSheet = true },
                                     onDarkSubStyleClick = { showRootDarkSubStyleDialog = true },
                                     onLightSubStyleClick = { showRootLightSubStyleDialog = true },
                                     onOpenAccentPicker = { rootColorPickerMode = "accent" }
@@ -1007,6 +1014,10 @@ fun MelovishRootApp(manager: MusicManager) {
                                     onBackClick = {
                                         clearSongSelection()
                                         activeScreen = if (previousActiveScreen != "profile") previousActiveScreen else "home"
+                                    },
+                                    onOpenStatsSummary = { period ->
+                                        selectedRootStatsPeriod = period
+                                        showRootStatsSummaryDialog = true
                                     },
                                     onSongMenuClick = { song -> activeSongForMenu = song },
                                     selectedSongIds = selectedSongIds,
@@ -1326,7 +1337,7 @@ fun MelovishRootApp(manager: MusicManager) {
                         )
                     }
 
-                    // 3. Single Persistent MiniPlayerDock (long-press opens Quick Queues & Last-3 Restore from anywhere)
+                    // 3. Single Persistent MiniPlayerDock (long-press opens Quick Queues & Last-6 Restore from anywhere)
                     if (showMiniPlayer) {
                         val startPad = when {
                             !showBottomNav -> 14.dp
@@ -1630,6 +1641,25 @@ fun MelovishRootApp(manager: MusicManager) {
                     QuickQueuesGlobalSheet(
                         manager = manager,
                         onDismiss = { showRootQuickQueuesSheet = false }
+                    )
+                }
+            }
+
+            if (showRootAutoEqSheet) {
+                Box(modifier = Modifier.zIndex(999f)) {
+                    PerDeviceAutoEqSheet(
+                        manager = manager,
+                        onDismiss = { showRootAutoEqSheet = false }
+                    )
+                }
+            }
+
+            if (showRootStatsSummaryDialog) {
+                Box(modifier = Modifier.zIndex(999f)) {
+                    ListeningStatsSummaryDialog(
+                        manager = manager,
+                        initialPeriod = selectedRootStatsPeriod,
+                        onDismiss = { showRootStatsSummaryDialog = false }
                     )
                 }
             }
@@ -2713,7 +2743,7 @@ fun HomeScreen(
             )
         }
 
-        // Option 1: 56dp Floating Play Button (long-press opens Quick Queues & Last-3 Restore)
+        // Option 1: 56dp Floating Play Button (long-press opens Quick Queues & Last-6 Restore)
         AnimatedVisibility(
             visible = manager.currentSong == null && !showSkeleton && sortedSongs.isNotEmpty() && !isSelectionMode,
             enter = scaleIn(initialScale = 0.7f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(150)),

@@ -206,6 +206,7 @@ fun ProfileScreen(
     manager: MusicManager,
     listState: LazyListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() },
     onBackClick: () -> Unit,
+    onOpenStatsSummary: (StatsTimePeriod) -> Unit = {},
     onSongMenuClick: (Song) -> Unit = {},
     selectedSongIds: Set<Long> = emptySet(),
     onSongLongClick: (Song) -> Unit = {},
@@ -233,8 +234,6 @@ fun ProfileScreen(
     var editEmail by remember { mutableStateOf(manager.profileEmail) }
     var pickedImageUri by remember { mutableStateOf<Uri?>(null) }
     var showBigPicturePreview by remember { mutableStateOf(false) }
-    var showStatsSummaryDialog by remember { mutableStateOf(false) }
-    var selectedStatsPeriod by remember { mutableStateOf(StatsTimePeriod.WEEKLY) }
     var viewingAllType by remember { mutableStateOf<String?>(null) }
     var viewingCustomTitle by remember { mutableStateOf<String?>(null) }
     var viewingCustomSongs by remember { mutableStateOf<ImmutableList<Song>>(persistentListOf()) }
@@ -250,14 +249,12 @@ fun ProfileScreen(
     val recentlyAddedSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val customGroupSubListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
-    BackHandler(enabled = !isSelectionMode && (viewingAllType != null || showBigPicturePreview || showStatsSummaryDialog)) {
-        when {
-            showStatsSummaryDialog -> showStatsSummaryDialog = false
-            showBigPicturePreview -> showBigPicturePreview = false
-            else -> {
-                viewingAllType = null
-                viewingCustomTitle = null
-            }
+    BackHandler(enabled = !isSelectionMode && (viewingAllType != null || showBigPicturePreview)) {
+        if (showBigPicturePreview) {
+            showBigPicturePreview = false
+        } else {
+            viewingAllType = null
+            viewingCustomTitle = null
         }
     }
 
@@ -345,7 +342,7 @@ fun ProfileScreen(
     }
 
     val animatedProfileBlur by animateDpAsState(
-        targetValue = if (showBigPicturePreview || showStatsSummaryDialog) 22.dp else 0.dp,
+        targetValue = if (showBigPicturePreview) 22.dp else 0.dp,
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "profileBlurAnim"
     )
@@ -650,7 +647,7 @@ fun ProfileScreen(
                         }
                     }
 
-                    // 2. Listening Stats & Streak Card (Tap to Expand Weekly/Monthly/Yearly/All-Time Frosted Dialog)
+                    // 2. Listening Stats & Streak Card (Opens Root Frosted Summary Dialog with Full-Screen Status-Bar Blur)
                     item(key = "profile_listening_stats", contentType = "stats_card") {
                         Column(
                             modifier = Modifier
@@ -660,8 +657,7 @@ fun ProfileScreen(
                                 .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
-                                    selectedStatsPeriod = StatsTimePeriod.WEEKLY
-                                    showStatsSummaryDialog = true
+                                    onOpenStatsSummary(StatsTimePeriod.WEEKLY)
                                 }
                                 .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -704,8 +700,7 @@ fun ProfileScreen(
                                     borderBrush = glassBorderBrush,
                                     onClick = {
                                         manager.triggerHapticFeedback(false)
-                                        selectedStatsPeriod = StatsTimePeriod.WEEKLY
-                                        showStatsSummaryDialog = true
+                                        onOpenStatsSummary(StatsTimePeriod.WEEKLY)
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -718,8 +713,7 @@ fun ProfileScreen(
                                     borderBrush = glassBorderBrush,
                                     onClick = {
                                         manager.triggerHapticFeedback(false)
-                                        selectedStatsPeriod = StatsTimePeriod.WEEKLY
-                                        showStatsSummaryDialog = true
+                                        onOpenStatsSummary(StatsTimePeriod.WEEKLY)
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -732,8 +726,7 @@ fun ProfileScreen(
                                     borderBrush = glassBorderBrush,
                                     onClick = {
                                         manager.triggerHapticFeedback(false)
-                                        selectedStatsPeriod = StatsTimePeriod.ALL_TIME
-                                        showStatsSummaryDialog = true
+                                        onOpenStatsSummary(StatsTimePeriod.ALL_TIME)
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -754,8 +747,7 @@ fun ProfileScreen(
                                             .pressScale(scaleDown = 0.94f)
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
-                                                selectedStatsPeriod = period
-                                                showStatsSummaryDialog = true
+                                                onOpenStatsSummary(period)
                                             }
                                             .padding(vertical = 7.dp),
                                         contentAlignment = Alignment.Center
@@ -1265,14 +1257,6 @@ fun ProfileScreen(
                     }
                 }
             }
-        }
-
-        if (showStatsSummaryDialog) {
-            ListeningStatsSummaryDialog(
-                manager = manager,
-                initialPeriod = selectedStatsPeriod,
-                onDismiss = { showStatsSummaryDialog = false }
-            )
         }
     }
 }
