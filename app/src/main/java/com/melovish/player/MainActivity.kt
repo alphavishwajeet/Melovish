@@ -25,6 +25,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -702,6 +703,12 @@ fun MelovishRootApp(manager: MusicManager) {
         activePlaylistForAddSearch != null || isSettingsEqOpen || activeSongForMenu != null ||
         activeTagEditSong != null || activeAddToPlaylistSong != null || activeSongInfo != null
 
+    val rootModalBlur by animateDpAsState(
+        targetValue = if (isAnyRootModalOpen) 26.dp else 0.dp,
+        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        label = "rootModalBlurAnim"
+    )
+
     val topBarNestedScrollConnection = remember(isMainTabScreen, isAnyRootModalOpen) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -917,7 +924,7 @@ fun MelovishRootApp(manager: MusicManager) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (isAnyRootModalOpen) Modifier.blur(26.dp) else Modifier)
+                    .then(if (rootModalBlur > 0.5.dp) Modifier.blur(rootModalBlur) else Modifier)
                     .padding(top = statusBarTopPadding)
             ) {
                 Box(modifier = Modifier.weight(1f)) {
@@ -1185,6 +1192,15 @@ fun MelovishRootApp(manager: MusicManager) {
                                                     if (activeScreen != "settings") previousActiveScreen = activeScreen
                                                     activeScreen = "settings"
                                                 },
+                                                onTitleClick = {
+                                                    if (isMiniPlayerDismissed && manager.currentSong != null) {
+                                                        manager.triggerHapticFeedback(false)
+                                                        isMiniPlayerDismissed = false
+                                                        if (!manager.isPlaying) {
+                                                            manager.togglePlayPause()
+                                                        }
+                                                    }
+                                                },
                                                 onTitleLongClick = {
                                                     showRootQuickQueuesSheet = true
                                                 }
@@ -1365,23 +1381,6 @@ fun MelovishRootApp(manager: MusicManager) {
                         )
                     }
                 }
-            }
-
-            // Feature 10 (Option 4): 4-Second "Queue Replaced • Restore" Floating Liquid Glass Pill
-            if (!isPlayerExpanded && !isAnyRootModalOpen && selectedSongIds.isEmpty()) {
-                val undoBottomPad = when {
-                    showMiniPlayer && showBottomNav -> (150f - (68f * clampedMorph)).dp
-                    showMiniPlayer || showBottomNav -> 82.dp
-                    else -> 20.dp
-                }
-                QueueUndoFloatingPill(
-                    manager = manager,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = undoBottomPad)
-                        .zIndex(30f)
-                )
             }
 
             // Frosted Multi-Select Batch Action Bar (Matches MiniPlayer & BottomNav diffusion scrim)
@@ -1594,7 +1593,7 @@ fun MelovishRootApp(manager: MusicManager) {
                 }
             }
 
-            if (!isAnyRootModalOpen) {
+            if (!isAnyRootModalOpen && rootModalBlur <= 0.5.dp) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1640,6 +1639,12 @@ fun MelovishRootApp(manager: MusicManager) {
                 Box(modifier = Modifier.zIndex(999f)) {
                     QuickQueuesGlobalSheet(
                         manager = manager,
+                        isPlayerSurfaceVisible = !isMiniPlayerDismissed || isPlayerExpanded,
+                        onRestoreMiniPlayer = { isMiniPlayerDismissed = false },
+                        onOpenFullPlayer = {
+                            isMiniPlayerDismissed = false
+                            isPlayerExpanded = true
+                        },
                         onDismiss = { showRootQuickQueuesSheet = false }
                     )
                 }
@@ -7270,6 +7275,7 @@ fun TopBar(
     manager: MusicManager,
     onProfileClick: () -> Unit,
     onSettingsClick: () -> Unit,
+    onTitleClick: () -> Unit = {},
     onTitleLongClick: () -> Unit = {}
 ) {
     val textColor = manager.getCurrentTextColor()
@@ -7323,7 +7329,7 @@ fun TopBar(
             modifier = Modifier.combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = {},
+                onClick = { onTitleClick() },
                 onLongClick = {
                     manager.triggerHapticFeedback(true)
                     onTitleLongClick()

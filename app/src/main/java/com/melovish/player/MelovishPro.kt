@@ -22,6 +22,7 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -575,11 +576,17 @@ fun PerDeviceAutoEqSheet(
         expandedDeviceKey = PerDeviceEqManager.activeDeviceKey
     }
 
+    val addDialogBlur by animateDpAsState(
+        targetValue = if (showAddDeviceDialog) 26.dp else 0.dp,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "autoEqAddDialogBlur"
+    )
+
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedSheetContainer(
             manager = manager,
             onDismiss = { if (!showAddDeviceDialog) onDismiss() },
-            modifier = if (showAddDeviceDialog) Modifier.blur(26.dp) else Modifier
+            modifier = if (addDialogBlur > 0.5.dp) Modifier.blur(addDialogBlur) else Modifier
         ) { dismissSheet ->
             Box(
                 modifier = Modifier
@@ -2025,7 +2032,7 @@ private fun StatsHeroGlassTile(
 }
 
 // =========================================================================
-// 📌 3. MULTI-QUEUE + LOCK QUEUE + LAST-6 RESTORE + 4-SEC UNDO PILL
+// 📌 3. MULTI-QUEUE + LOCK QUEUE + LAST-6 RESTORE + S1 SMOOTH HANDOFF
 // =========================================================================
 
 @Immutable
@@ -2069,10 +2076,14 @@ object MelovishMultiQueueManager {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
         if (t !is CancellationException && BuildConfig.DEBUG) t.printStackTrace()
     })
+    private val switchScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, t ->
+        if (t !is CancellationException && BuildConfig.DEBUG) t.printStackTrace()
+    })
 
     private var prefs: SharedPreferences? = null
     private var initialized = false
     private var undoHideJob: Job? = null
+    private var activeSwitchJob: Job? = null
     @Volatile private var isInternalSwitch = false
 
     val queues = mutableStateListOf<NamedQueueSlot>()
@@ -2105,7 +2116,7 @@ object MelovishMultiQueueManager {
      * Hook called inside MusicManager.playSong() right before replacing playbackQueue.
      * - Protects 🔒 Locked queues by automatically switching to Main before loading new tracks.
      * - Archives the replaced queue into the Last-6 Playing Queues ring buffer.
-     * - Displays the 4-second Liquid Glass Undo Restore pill.
+     * - Triggers the 4-second in-MiniPlayer ↺ undo action (Option 1B).
      */
     fun onBeforeQueueReplaced(
         context: Context,
@@ -2149,11 +2160,11 @@ object MelovishMultiQueueManager {
                 positionMs = oldPos,
                 sectionName = oldSection
             )
-            // Switch to an unlocked queue (prefer Main, else create one)
             val unlockedTarget = queues.firstOrNull { it.id == MAIN_QUEUE_ID && !it.isLocked }
                 ?: queues.firstOrNull { !it.isLocked }
                 ?: createNewQueue(context, "Main 2")
             activeQueueId = unlockedTarget.id
+            Toast.makeText(context, "🔒 ${activeSlot.name} locked — switched to ${unlockedTarget.name}", Toast.LENGTH_SHORT).show()
         }
 
         // 3. Update active slot with incoming queue
@@ -2165,7 +2176,7 @@ object MelovishMultiQueueManager {
             sectionName = incomingSection
         )
 
-        // 4. Show 4-second Undo Restore floating pill
+        // 4. Arm 4-second in-MiniPlayer ↺ undo button (Option 1B)
         if (oldIds.size >= 2) {
             showUndoBanner(
                 QueueUndoBannerState(
@@ -2278,94 +2289,220 @@ object MelovishMultiQueueManager {
         persistAsync()
     }
 
+    /**
+     * Option S1: Resolves queue tracks on Dispatchers.Default in parallel with the sheet's 150ms glide exit,
+     * then starts playback smoothly on Main right after the exit completes (zero main-thread stutter).
+     */
+    fun switchToQueueSmooth(
+        context: Context,
+        manager: MusicManager,
+        slotId: String,
+        delayMs: Long = 175L,
+        onReadyOnMain: () -> Unit = {}
+    ) {
+        init(context)
+        val target = queues.find { it.id == slotId } ?: return
+        val appContext = context.applicationContext
+
+        // Snapshot state safely on Main before offloading resolution
+        syncActiveQueueFromManager(appContext, manager)
+        val allSongsSnap = manager.allSongs.toList()
+        val startMs = System.currentTimeMillis()
+
+        activeSwitchJob?.cancel()
+        activeSwitchJob = switchScope.launch {
+            val byId = HashMap<Long, Song>(allSongsSnap.size)
+            for (s in allSongsSnap) byId[s.id] = s
+            val resolvedSongs = ArrayList<Song>(target.songIds.size)
+            for (id in target.songIds) {
+                byId[id]?.let { resolvedSongs.add(it) }
+            }
+
+            val remaining = (delayMs - (System.currentTimeMillis() - startMs)).coerceAtLeast(0L)
+            if (remaining > 0L) delay(remaining)
+
+            withContext(Dispatchers.Main.immediate) {
+                activeQueueId = target.id
+                persistAsync()
+
+                if (resolvedSongs.isEmpty()) {
+                    Toast.makeText(appContext, "Switched to empty queue \"${target.name}\"", Toast.LENGTH_SHORT).show()
+                    return@withContext
+                }
+
+                val resumeSong = resolvedSongs.find { it.id == target.currentSongId } ?: resolvedSongs.first()
+                val resumePos = target.positionMs.coerceIn(0L, (resumeSong.duration - 1000L).coerceAtLeast(0L))
+
+                onReadyOnMain()
+                isInternalSwitch = true
+                try {
+                    manager.playSong(
+                        song = resumeSong,
+                        queue = resolvedSongs,
+                        section = target.sectionName.ifBlank { target.name },
+                        initialPositionMs = resumePos,
+                        preserveShuffleState = false,
+                        isAlreadyShuffled = true
+                    )
+                } finally {
+                    isInternalSwitch = false
+                }
+            }
+        }
+    }
+
     fun switchToQueue(context: Context, manager: MusicManager, slotId: String): Boolean {
         init(context)
-        val target = queues.find { it.id == slotId } ?: return false
-
-        // Save outgoing queue state first
-        syncActiveQueueFromManager(context, manager)
-        activeQueueId = target.id
-        persistAsync()
-
-        val byId = manager.allSongs.associateBy { it.id }
-        val resolvedSongs = target.songIds.mapNotNull { byId[it] }
-        if (resolvedSongs.isEmpty()) {
-            Toast.makeText(context, "Switched to empty queue \"${target.name}\"", Toast.LENGTH_SHORT).show()
-            return false
-        }
-
-        val resumeSong = resolvedSongs.find { it.id == target.currentSongId } ?: resolvedSongs.first()
-        val resumePos = target.positionMs.coerceIn(0L, (resumeSong.duration - 1000L).coerceAtLeast(0L))
-
-        isInternalSwitch = true
-        try {
-            manager.playSong(
-                song = resumeSong,
-                queue = resolvedSongs,
-                section = target.sectionName.ifBlank { target.name },
-                initialPositionMs = resumePos,
-                preserveShuffleState = false,
-                isAlreadyShuffled = true
-            )
-        } finally {
-            isInternalSwitch = false
-        }
-        Toast.makeText(context, "Switched to \"${target.name}\" (${resolvedSongs.size} tracks)", Toast.LENGTH_SHORT).show()
+        if (queues.none { it.id == slotId }) return false
+        switchToQueueSmooth(context, manager, slotId, delayMs = 0L)
         return true
+    }
+
+    /**
+     * Option 2A + S1: Resumes the already-active queue cleanly after dismissing the sheet.
+     * Restores the MiniPlayer and resumes from the exact paused timestamp.
+     */
+    fun resumeActiveQueueSmooth(
+        context: Context,
+        manager: MusicManager,
+        delayMs: Long = 175L,
+        onReadyOnMain: () -> Unit = {}
+    ) {
+        init(context)
+        val appContext = context.applicationContext
+        val activeSlot = getActiveSlot()
+        val hasCurrentSong = manager.currentSong != null
+        val allSongsSnap = if (hasCurrentSong) emptyList() else manager.allSongs.toList()
+        val startMs = System.currentTimeMillis()
+
+        activeSwitchJob?.cancel()
+        activeSwitchJob = switchScope.launch {
+            val resolvedSongs = if (!hasCurrentSong && activeSlot != null && activeSlot.songIds.isNotEmpty()) {
+                val byId = HashMap<Long, Song>(allSongsSnap.size)
+                for (s in allSongsSnap) byId[s.id] = s
+                activeSlot.songIds.mapNotNull { byId[it] }
+            } else {
+                emptyList()
+            }
+
+            val remaining = (delayMs - (System.currentTimeMillis() - startMs)).coerceAtLeast(0L)
+            if (remaining > 0L) delay(remaining)
+
+            withContext(Dispatchers.Main.immediate) {
+                onReadyOnMain()
+                if (manager.currentSong != null) {
+                    if (!manager.isPlaying) {
+                        manager.togglePlayPause()
+                    }
+                } else if (resolvedSongs.isNotEmpty() && activeSlot != null) {
+                    val resumeSong = resolvedSongs.find { it.id == activeSlot.currentSongId } ?: resolvedSongs.first()
+                    val resumePos = activeSlot.positionMs.coerceIn(0L, (resumeSong.duration - 1000L).coerceAtLeast(0L))
+                    isInternalSwitch = true
+                    try {
+                        manager.playSong(
+                            song = resumeSong,
+                            queue = resolvedSongs,
+                            section = activeSlot.sectionName.ifBlank { activeSlot.name },
+                            initialPositionMs = resumePos,
+                            preserveShuffleState = false,
+                            isAlreadyShuffled = true
+                        )
+                    } finally {
+                        isInternalSwitch = false
+                    }
+                } else {
+                    manager.resumeLastPlayed()
+                }
+            }
+        }
+    }
+
+    /**
+     * Option S1: Off-thread track resolution + smooth dismiss-first restore from Last-6 history or MiniPlayer ↺ undo.
+     */
+    fun restoreRecentQueueSmooth(
+        context: Context,
+        manager: MusicManager,
+        snapshotId: String,
+        delayMs: Long = 175L,
+        onReadyOnMain: () -> Unit = {}
+    ) {
+        init(context)
+        val snap = recentQueues.find { it.id == snapshotId } ?: return
+        val appContext = context.applicationContext
+        dismissUndoBanner()
+
+        val allSongsSnap = manager.allSongs.toList()
+        val currentLiveSnap = manager.playbackQueue.toList()
+        val currentLiveSection = manager.currentSectionName.ifBlank { "Previous Queue" }
+        val currentLiveSongId = manager.currentSong?.id
+        val currentLivePos = manager.currentPosition.coerceAtLeast(0L)
+        val startMs = System.currentTimeMillis()
+
+        activeSwitchJob?.cancel()
+        activeSwitchJob = switchScope.launch {
+            val byId = HashMap<Long, Song>(allSongsSnap.size)
+            for (s in allSongsSnap) byId[s.id] = s
+            val resolvedSongs = ArrayList<Song>(snap.songIds.size)
+            for (id in snap.songIds) {
+                byId[id]?.let { resolvedSongs.add(it) }
+            }
+
+            val remaining = (delayMs - (System.currentTimeMillis() - startMs)).coerceAtLeast(0L)
+            if (remaining > 0L) delay(remaining)
+
+            withContext(Dispatchers.Main.immediate) {
+                if (resolvedSongs.isEmpty()) {
+                    Toast.makeText(appContext, "Tracks from this queue are no longer available", Toast.LENGTH_SHORT).show()
+                    return@withContext
+                }
+
+                // Archive outgoing queue so user can toggle back and forth cleanly
+                if (currentLiveSnap.isNotEmpty() && currentLiveSnap.map { it.id } != snap.songIds) {
+                    pushRecentSnapshot(
+                        RecentQueueSnapshot(
+                            id = "rec_${System.currentTimeMillis()}",
+                            label = currentLiveSection,
+                            songIds = currentLiveSnap.take(500).map { it.id }.toImmutableList(),
+                            currentSongId = currentLiveSongId,
+                            positionMs = currentLivePos,
+                            savedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+
+                val resumeSong = resolvedSongs.find { it.id == snap.currentSongId } ?: resolvedSongs.first()
+                val resumePos = snap.positionMs.coerceIn(0L, (resumeSong.duration - 1000L).coerceAtLeast(0L))
+
+                onReadyOnMain()
+                isInternalSwitch = true
+                try {
+                    manager.playSong(
+                        song = resumeSong,
+                        queue = resolvedSongs,
+                        section = snap.label,
+                        initialPositionMs = resumePos,
+                        preserveShuffleState = false,
+                        isAlreadyShuffled = true
+                    )
+                    updateSlotData(
+                        slotId = activeQueueId,
+                        songIds = resolvedSongs.map { it.id }.toImmutableList(),
+                        currentSongId = resumeSong.id,
+                        positionMs = resumePos,
+                        sectionName = snap.label
+                    )
+                } finally {
+                    isInternalSwitch = false
+                }
+            }
+        }
     }
 
     fun restoreRecentQueue(context: Context, manager: MusicManager, snapshotId: String): Boolean {
         init(context)
-        val snap = recentQueues.find { it.id == snapshotId } ?: return false
-        dismissUndoBanner()
-
-        val byId = manager.allSongs.associateBy { it.id }
-        val resolvedSongs = snap.songIds.mapNotNull { byId[it] }
-        if (resolvedSongs.isEmpty()) {
-            Toast.makeText(context, "Tracks from this queue are no longer available", Toast.LENGTH_SHORT).show()
-            return false
-        }
-
-        // Archive current queue before restoring so you can toggle back and forth cleanly
-        val currentLive = manager.playbackQueue.toList()
-        if (currentLive.isNotEmpty() && currentLive.map { it.id } != snap.songIds) {
-            pushRecentSnapshot(
-                RecentQueueSnapshot(
-                    id = "rec_${System.currentTimeMillis()}",
-                    label = manager.currentSectionName.ifBlank { "Previous Queue" },
-                    songIds = currentLive.take(500).map { it.id }.toImmutableList(),
-                    currentSongId = manager.currentSong?.id,
-                    positionMs = manager.currentPosition.coerceAtLeast(0L),
-                    savedAtMs = System.currentTimeMillis()
-                )
-            )
-        }
-
-        val resumeSong = resolvedSongs.find { it.id == snap.currentSongId } ?: resolvedSongs.first()
-        val resumePos = snap.positionMs.coerceIn(0L, (resumeSong.duration - 1000L).coerceAtLeast(0L))
-
-        isInternalSwitch = true
-        try {
-            manager.playSong(
-                song = resumeSong,
-                queue = resolvedSongs,
-                section = snap.label,
-                initialPositionMs = resumePos,
-                preserveShuffleState = false,
-                isAlreadyShuffled = true
-            )
-            updateSlotData(
-                slotId = activeQueueId,
-                songIds = resolvedSongs.map { it.id }.toImmutableList(),
-                currentSongId = resumeSong.id,
-                positionMs = resumePos,
-                sectionName = snap.label
-            )
-        } finally {
-            isInternalSwitch = false
-        }
-
-        Toast.makeText(context, "Restored \"${snap.label}\" (${resolvedSongs.size} tracks)", Toast.LENGTH_SHORT).show()
+        if (recentQueues.none { it.id == snapshotId }) return false
+        restoreRecentQueueSmooth(context, manager, snapshotId, delayMs = 0L)
         return true
     }
 
@@ -2557,7 +2694,7 @@ fun MultiQueueSwitcherBar(
                                 Toast.LENGTH_SHORT
                             ).show()
                         } else {
-                            MelovishMultiQueueManager.switchToQueue(context, manager, slot.id)
+                            MelovishMultiQueueManager.switchToQueueSmooth(context, manager, slot.id, delayMs = 0L)
                         }
                     }
                     .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -2612,13 +2749,16 @@ fun MultiQueueSwitcherBar(
 }
 
 // =========================================================================
-// 📌 GLOBAL QUICK QUEUES & LAST-6 RESTORE SHEET (OPTION 4 FROM ANYWHERE)
+// 📌 GLOBAL QUICK QUEUES & LAST-6 RESTORE SHEET (OPTION 2A + OPTION S1)
 // =========================================================================
 
 @UnstableApi
 @Composable
 fun QuickQueuesGlobalSheet(
     manager: MusicManager,
+    isPlayerSurfaceVisible: Boolean = true,
+    onRestoreMiniPlayer: () -> Unit = {},
+    onOpenFullPlayer: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2631,6 +2771,7 @@ fun QuickQueuesGlobalSheet(
     var isCreating by remember { mutableStateOf(false) }
     var newQueueName by remember { mutableStateOf("") }
     var seedWithCurrent by remember { mutableStateOf(true) }
+    var isActionPending by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         MelovishMultiQueueManager.init(context)
@@ -2758,6 +2899,7 @@ fun QuickQueuesGlobalSheet(
 
                     items(MelovishMultiQueueManager.queues, key = { it.id }) { slot ->
                         val isActive = slot.id == MelovishMultiQueueManager.activeQueueId
+                        val isActivelyPlaying = isActive && manager.isPlaying && isPlayerSurfaceVisible
                         val trackCount = if (isActive) manager.playbackQueue.size else slot.songIds.size
 
                         Row(
@@ -2768,10 +2910,32 @@ fun QuickQueuesGlobalSheet(
                                 .border(1.2.dp, if (isActive) accentBorderBrush else glassBorderBrush, RoundedCornerShape(16.dp))
                                 .pressScale()
                                 .clickable {
+                                    if (isActionPending) return@clickable
+                                    isActionPending = true
                                     manager.triggerHapticFeedback(true)
                                     if (!isActive) {
-                                        MelovishMultiQueueManager.switchToQueue(context, manager, slot.id)
+                                        // Option S1: Dismiss first at 120Hz, resolve off-thread, hand off smoothly
                                         dismissSheet()
+                                        MelovishMultiQueueManager.switchToQueueSmooth(
+                                            context = context,
+                                            manager = manager,
+                                            slotId = slot.id,
+                                            delayMs = 175L,
+                                            onReadyOnMain = onRestoreMiniPlayer
+                                        )
+                                    } else if (!isActivelyPlaying) {
+                                        // Option 2A + S1: Active but paused or MiniPlayer dismissed -> restore MiniPlayer & resume exact spot
+                                        dismissSheet()
+                                        MelovishMultiQueueManager.resumeActiveQueueSmooth(
+                                            context = context,
+                                            manager = manager,
+                                            delayMs = 175L,
+                                            onReadyOnMain = onRestoreMiniPlayer
+                                        )
+                                    } else {
+                                        // Already playing with player visible -> dismiss and open Full Player
+                                        dismissSheet()
+                                        onOpenFullPlayer()
                                     }
                                 }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -2791,15 +2955,29 @@ fun QuickQueuesGlobalSheet(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .background(accent)
+                                                .background(if (isActivelyPlaying) accent else accent.copy(alpha = 0.18f))
+                                                .then(
+                                                    if (!isActivelyPlaying) Modifier.border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                                    else Modifier
+                                                )
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                         ) {
-                                            Text("PLAYING", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Black)
+                                            Text(
+                                                text = if (isActivelyPlaying) "PLAYING" else "ACTIVE",
+                                                color = if (isActivelyPlaying) Color.White else accent,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
                                         }
                                     }
                                 }
+                                val subLine = when {
+                                    isActive && !isActivelyPlaying -> "$trackCount tracks • Tap to resume${if (slot.isLocked) " • 🔒" else ""}"
+                                    slot.isLocked -> "$trackCount tracks • 🔒 Protected"
+                                    else -> "$trackCount tracks"
+                                }
                                 Text(
-                                    text = "$trackCount tracks${if (slot.isLocked) " • 🔒 Protected" else ""}",
+                                    text = subLine,
                                     color = Color(0xFF64748B),
                                     fontSize = 11.5.sp
                                 )
@@ -2880,9 +3058,18 @@ fun QuickQueuesGlobalSheet(
                                     .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
                                     .pressScale()
                                     .clickable {
+                                        if (isActionPending) return@clickable
+                                        isActionPending = true
                                         manager.triggerHapticFeedback(true)
-                                        MelovishMultiQueueManager.restoreRecentQueue(context, manager, snap.id)
+                                        // Option S1: Dismiss first at 120Hz, resolve off-thread, restore smoothly
                                         dismissSheet()
+                                        MelovishMultiQueueManager.restoreRecentQueueSmooth(
+                                            context = context,
+                                            manager = manager,
+                                            snapshotId = snap.id,
+                                            delayMs = 175L,
+                                            onReadyOnMain = onRestoreMiniPlayer
+                                        )
                                     }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2935,7 +3122,7 @@ fun QuickQueuesGlobalSheet(
 }
 
 // =========================================================================
-// 📌 4-SECOND FLOATING "QUEUE REPLACED • RESTORE" LIQUID GLASS PILL
+// 📌 OPTIONAL FLOATING PILL (KEPT FOR COMPATIBILITY; OPTION 1B USES MINIPLAYER ↺)
 // =========================================================================
 
 @UnstableApi
@@ -2992,7 +3179,7 @@ fun QueueUndoFloatingPill(
                         .background(accent)
                         .bounceClick {
                             manager.triggerHapticFeedback(true)
-                            MelovishMultiQueueManager.restoreRecentQueue(context, manager, banner.snapshotId)
+                            MelovishMultiQueueManager.restoreRecentQueueSmooth(context, manager, banner.snapshotId, delayMs = 0L)
                         }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {

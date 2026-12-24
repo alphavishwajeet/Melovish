@@ -20,11 +20,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -3826,6 +3828,12 @@ fun QueueSheet(
         }
     }
 
+    val quickQueuesBlur by animateDpAsState(
+        targetValue = if (showQuickQueuesModal) 26.dp else 0.dp,
+        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        label = "queueSheetQuickQueuesBlur"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -3834,7 +3842,7 @@ fun QueueSheet(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (showQuickQueuesModal) Modifier.blur(26.dp) else Modifier)
+                .then(if (quickQueuesBlur > 0.5.dp) Modifier.blur(quickQueuesBlur) else Modifier)
                 .background(if (isDark) Color(0x66000000) else Color(0x40000000))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -4188,6 +4196,9 @@ fun QueueSheet(
         if (showQuickQueuesModal) {
             QuickQueuesGlobalSheet(
                 manager = manager,
+                isPlayerSurfaceVisible = true,
+                onRestoreMiniPlayer = {},
+                onOpenFullPlayer = { onDismiss() },
                 onDismiss = { showQuickQueuesModal = false }
             )
         }
@@ -5843,7 +5854,7 @@ private fun MiniPlayerProgressLine(
 }
 
 // Mini Player Dock with Frosted Specular Border, Directional Title Slide, Bottom Progress Line,
-// Swipe-to-Skip, Squircle Morph & Long-Press Quick Queues Restore Trigger
+// Swipe-to-Skip, Squircle Morph, Option 1B 4-Second ↺ Undo Icon & Long-Press Quick Queues Restore Trigger
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -5854,9 +5865,11 @@ fun MiniPlayerDock(
     onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val song = manager.currentSong ?: return
     val accent = manager.accentColor
     val isDark = manager.isDarkMode
+    val undoBanner = MelovishMultiQueueManager.undoBannerState
 
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
     LaunchedEffect(song.id) {
@@ -5987,6 +6000,42 @@ fun MiniPlayerDock(
                 }
 
                 Spacer(modifier = Modifier.width(8.dp))
+
+                // Option 1B: Compact 4-second ↺ Undo Queue Restore button inline beside Play/Pause
+                AnimatedVisibility(
+                    visible = undoBanner != null,
+                    enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.72f, animationSpec = MelovishMotion.snappySpring()) + expandHorizontally(expandFrom = Alignment.End),
+                    exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.72f) + shrinkHorizontally(shrinkTowards = Alignment.End)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .bounceClick(scaleDown = 0.88f) {
+                                    val snapId = undoBanner?.snapshotId ?: return@bounceClick
+                                    manager.triggerHapticFeedback(true)
+                                    MelovishMultiQueueManager.restoreRecentQueueSmooth(
+                                        context = context,
+                                        manager = manager,
+                                        snapshotId = snapId,
+                                        delayMs = 0L
+                                    )
+                                }
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = if (isDark) 0.24f else 0.16f))
+                                .border(1.1.dp, accent.copy(alpha = 0.60f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "↺",
+                                color = accent,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                }
 
                 val miniBtnShape = RoundedCornerShape(miniPlayCorner)
                 Box(
