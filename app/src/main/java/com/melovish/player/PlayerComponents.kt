@@ -1,7 +1,10 @@
 package com.melovish.player
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -144,6 +147,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -1420,11 +1424,12 @@ private fun ReactiveAlbumGlowHalo(
     }
 }
 
-// Draw-phase Beat Pulse + Play/Pause Scale Modifier (Zero composition invalidation)
+// Draw-phase Beat Pulse + Play/Pause Scale + 3D Double-Tap Recoil Modifier
 @UnstableApi
 private fun Modifier.reactiveBeatArtScale(
     baseScale: Float,
     isPulseActive: Boolean,
+    tiltYProvider: () -> Float = { 0f },
     compositingOffscreen: Boolean = false
 ): Modifier = composed {
     val beatEnergyState = remember { mutableFloatStateOf(0f) }
@@ -1447,6 +1452,11 @@ private fun Modifier.reactiveBeatArtScale(
         val combined = latestBaseScale * (1f + (beatEnergyState.floatValue * 0.018f))
         scaleX = combined
         scaleY = combined
+        val tilt = tiltYProvider()
+        if (abs(tilt) > 0.01f) {
+            rotationY = tilt
+            cameraDistance = 16f * density
+        }
         if (compositingOffscreen) {
             compositingStrategy = CompositingStrategy.Offscreen
         }
@@ -1712,47 +1722,510 @@ fun ReorderDragHandle(tint: Color, modifier: Modifier = Modifier) {
     }
 }
 
-// Reusable Double-Tap 10s Seek Ripple Overlay for All Player Layouts
-@Composable
-private fun DoubleTapSeekOverlay(
-    leftSeekAlpha: Float,
-    rightSeekAlpha: Float
-) {
-    if (leftSeekAlpha > 0.01f) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.5f)
-                    .background(Color(0x66000000).copy(alpha = 0.45f * leftSeekAlpha)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.graphicsLayer { alpha = leftSeekAlpha }) {
-                    Text("«", fontSize = 36.sp, color = Color.White, fontWeight = FontWeight.Black)
-                    Text("10s", fontSize = 16.sp, color = Color.White, fontWeight = FontWeight.Bold)
+// =========================================================================
+// 📌 GLITCH-FREE ALBUM ART VOLUME + VELOCITY-GATED FLICK GESTURE ENGINE
+// =========================================================================
+
+@UnstableApi
+private fun Modifier.albumArtVolumeAndFlickGesture(
+    enabled: Boolean,
+    context: Context,
+    manager: MusicManager,
+    onVolumeDragStart: (Float) -> Unit,
+    onVolumeFractionChange: (Float) -> Unit,
+    onVolumeDragEnd: () -> Unit,
+    onVolumeDragCancel: () -> Unit,
+    onFlickUp: () -> Unit,
+    onFlickDown: () -> Unit
+): Modifier = composed {
+    if (!enabled) return@composed this
+    val latestOnStart by rememberUpdatedState(onVolumeDragStart)
+    val latestOnChange by rememberUpdatedState(onVolumeFractionChange)
+    val latestOnEnd by rememberUpdatedState(onVolumeDragEnd)
+    val latestOnCancel by rememberUpdatedState(onVolumeDragCancel)
+    val latestOnFlickUp by rememberUpdatedState(onFlickUp)
+    val latestOnFlickDown by rememberUpdatedState(onFlickDown)
+
+    this.pointerInput(enabled) {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val touchSlop = viewConfiguration.touchSlop
+        val flickMinDistPx = 42.dp.toPx()
+        val flickVelocityPx = 950f
+        val fullSweepHeightPx = 225.dp.toPx().coerceAtLeast(1f)
+
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val velocityTracker = VelocityTracker()
+            velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+            val minVol = if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try { audioManager.getStreamMinVolume(AudioManager.STREAM_MUSIC) } catch (_: Exception) { 0 }
+            } else {
+                0
+            }
+            val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+            val volRange = (maxVol - minVol).coerceAtLeast(1)
+            val initialVolStep = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+            val initialFraction = ((initialVolStep - minVol).toFloat() / volRange.toFloat()).coerceIn(0f, 1f)
+
+            var totalDx = 0f
+            var totalDy = 0f
+            var verticalLocked = false
+            var lockTimeMs = 0L
+            var volumeEngaged = false
+            var volumeAnchorY = down.position.y
+            var lastAppliedStep = initialVolStep
+            var lastFraction = initialFraction
+            var cancelledByOther = false
+
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                if (!change.pressed) {
+                    if (verticalLocked && !cancelledByOther) {
+                        val velY = velocityTracker.calculateVelocity().y
+                        val gestureDurationMs = (change.uptimeMillis - down.uptimeMillis).coerceAtLeast(1L)
+
+                        val isFastUpFlick = (velY < -flickVelocityPx && totalDy < -flickMinDistPx) ||
+                            (!volumeEngaged && totalDy < -(flickMinDistPx * 1.15f) && gestureDurationMs < 280L)
+                        val isFastDownFlick = (velY > flickVelocityPx && totalDy > flickMinDistPx) ||
+                            (!volumeEngaged && totalDy > (flickMinDistPx * 1.15f) && gestureDurationMs < 280L)
+
+                        val allowFlick = !volumeEngaged || (gestureDurationMs < 250L && abs(velY) > 1080f)
+
+                        if (allowFlick && isFastUpFlick) {
+                            if (volumeEngaged && lastAppliedStep != initialVolStep) {
+                                try { audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, initialVolStep, 0) } catch (_: Exception) {}
+                            }
+                            if (volumeEngaged) latestOnCancel()
+                            manager.triggerHapticFeedback(false)
+                            latestOnFlickUp()
+                        } else if (allowFlick && isFastDownFlick) {
+                            if (volumeEngaged && lastAppliedStep != initialVolStep) {
+                                try { audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, initialVolStep, 0) } catch (_: Exception) {}
+                            }
+                            if (volumeEngaged) latestOnCancel()
+                            manager.triggerHapticFeedback(false)
+                            latestOnFlickDown()
+                        } else if (volumeEngaged) {
+                            latestOnEnd()
+                        }
+                    }
+                    break
+                }
+
+                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                val delta = change.position - change.previousPosition
+                totalDx += delta.x
+                totalDy += delta.y
+
+                if (!verticalLocked) {
+                    if (change.isConsumed || (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.1f)) {
+                        cancelledByOther = true
+                        break
+                    }
+                    if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.25f) {
+                        verticalLocked = true
+                        lockTimeMs = change.uptimeMillis
+                        volumeAnchorY = change.position.y
+                        change.consume()
+                    }
+                } else {
+                    change.consume()
+                    val heldSinceLockMs = change.uptimeMillis - lockTimeMs
+                    if (!volumeEngaged) {
+                        val instantVelY = abs(velocityTracker.calculateVelocity().y)
+                        val shouldEngageVolume = (heldSinceLockMs >= 95L && instantVelY < 900f) || heldSinceLockMs >= 170L
+                        if (shouldEngageVolume) {
+                            volumeEngaged = true
+                            volumeAnchorY = change.position.y
+                            latestOnStart(initialFraction)
+                        }
+                    }
+                    if (volumeEngaged && audioManager != null) {
+                        val deltaYFromAnchor = volumeAnchorY - change.position.y
+                        val newFraction = (initialFraction + (deltaYFromAnchor / fullSweepHeightPx)).coerceIn(0f, 1f)
+                        if (abs(newFraction - lastFraction) > 0.002f) {
+                            lastFraction = newFraction
+                            latestOnChange(newFraction)
+                        }
+                        val targetStep = (minVol + (newFraction * volRange).roundToInt()).coerceIn(minVol, maxVol)
+                        if (targetStep != lastAppliedStep) {
+                            lastAppliedStep = targetStep
+                            try {
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                            } catch (_: Exception) {}
+                            manager.triggerHapticFeedback(targetStep == minVol || targetStep == maxVol)
+                        }
+                    }
                 }
             }
         }
     }
+}
 
-    if (rightSeekAlpha > 0.01f) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.CenterEnd
+// =========================================================================
+// 📌 OPTION V1: VERTICAL LIQUID GLASS VOLUME PILL HUD (120Hz)
+// =========================================================================
+
+@Composable
+private fun VolumeSpeakerVectorIcon(
+    level: Float,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val strokeW = 1.7.dp.toPx()
+
+        val speakerBody = Path().apply {
+            moveTo(w * 0.10f, h * 0.36f)
+            lineTo(w * 0.28f, h * 0.36f)
+            lineTo(w * 0.50f, h * 0.16f)
+            lineTo(w * 0.50f, h * 0.84f)
+            lineTo(w * 0.28f, h * 0.64f)
+            lineTo(w * 0.10f, h * 0.64f)
+            close()
+        }
+        drawPath(speakerBody, color = tint, style = Fill)
+
+        if (level <= 0.01f) {
+            drawLine(
+                color = Color(0xFFFF5C77),
+                start = Offset(w * 0.62f, h * 0.34f),
+                end = Offset(w * 0.90f, h * 0.66f),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = Color(0xFFFF5C77),
+                start = Offset(w * 0.90f, h * 0.34f),
+                end = Offset(w * 0.62f, h * 0.66f),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round
+            )
+        } else {
+            drawArc(
+                color = tint.copy(alpha = 0.88f),
+                startAngle = -42f,
+                sweepAngle = 84f,
+                useCenter = false,
+                topLeft = Offset(w * 0.44f, h * 0.28f),
+                size = Size(w * 0.28f, h * 0.44f),
+                style = Stroke(width = strokeW, cap = StrokeCap.Round)
+            )
+            if (level > 0.52f) {
+                drawArc(
+                    color = tint,
+                    startAngle = -46f,
+                    sweepAngle = 92f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.50f, h * 0.16f),
+                    size = Size(w * 0.44f, h * 0.68f),
+                    style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                )
+            }
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+private fun AlbumArtVolumeHud(
+    visible: Boolean,
+    volumeFraction: Float,
+    accentColor: Color,
+    glowTint: Color,
+    manager: MusicManager,
+    modifier: Modifier = Modifier
+) {
+    val isDark = manager.isDarkMode
+    val animatedFill by animateFloatAsState(
+        targetValue = volumeFraction.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 920f),
+        label = "volumeLiquidFill"
+    )
+    val percent = (animatedFill * 100f).roundToInt().coerceIn(0, 100)
+    val capsuleShape = RoundedCornerShape(24.dp)
+    val baseScrim = if (isDark) Color(0xBB090E1A) else Color(0xCCFFFFFF)
+    val contentTint = if (isDark) Color.White else Color(0xFF0F172A)
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(150)) +
+            scaleIn(initialScale = 0.84f, animationSpec = MelovishMotion.snappySpring()) +
+            slideInHorizontally(animationSpec = MelovishMotion.snappySpring()) { it / 2 },
+        exit = fadeOut(tween(240, easing = FastOutSlowInEasing)) +
+            scaleOut(targetScale = 0.88f, animationSpec = tween(220)) +
+            slideOutHorizontally(animationSpec = tween(220)) { it / 2 },
+        modifier = modifier.zIndex(30f)
+    ) {
+        Column(
+            modifier = Modifier
+                .width(46.dp)
+                .shadow(16.dp, capsuleShape, spotColor = accentColor.copy(alpha = 0.45f))
+                .clip(capsuleShape)
+                .background(baseScrim)
+                .background(manager.getCurrentDialogColor().copy(alpha = 0.42f))
+                .border(
+                    width = 1.2.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (isDark) 0.55f else 0.92f),
+                            accentColor.copy(alpha = 0.42f)
+                        )
+                    ),
+                    shape = capsuleShape
+                )
+                .padding(vertical = 11.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Text(
+                text = "$percent%",
+                color = accentColor,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
+            )
+
+            Canvas(
+                modifier = Modifier
+                    .width(12.dp)
+                    .height(114.dp)
+            ) {
+                val r = size.width / 2f
+                val grooveColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF0F172A).copy(alpha = 0.12f)
+                drawRoundRect(
+                    color = grooveColor,
+                    cornerRadius = CornerRadius(r, r)
+                )
+
+                val fillH = (size.height * animatedFill).coerceIn(0f, size.height)
+                if (fillH > 1.5f) {
+                    val topY = size.height - fillH
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(glowTint, accentColor),
+                            startY = topY,
+                            endY = size.height
+                        ),
+                        topLeft = Offset(0f, topY),
+                        size = Size(size.width, fillH),
+                        cornerRadius = CornerRadius(r, r)
+                    )
+                    // Subtle luminous liquid meniscus highlight at the top of the bar
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.65f),
+                        radius = (size.width * 0.24f),
+                        center = Offset(size.width / 2f, (topY + r).coerceAtMost(size.height - r))
+                    )
+                }
+            }
+
+            VolumeSpeakerVectorIcon(
+                level = animatedFill,
+                tint = contentTint
+            )
+        }
+    }
+}
+
+// =========================================================================
+// 📌 OPTION D1 + DIRECTIONAL AURORA BEAM: LUXURY DOUBLE-TAP SKIP OVERLAY
+// =========================================================================
+
+@Composable
+private fun LuxuryDoubleTapSkipOverlay(
+    side: Int, // -1 = left (-10s), +1 = right (+10s), 0 = hidden
+    accumulatedSeconds: Int,
+    pulseKey: Int,
+    accentColor: Color,
+    glowTint: Color
+) {
+    val rippleProgress = remember { Animatable(0f) }
+    val chevronWave = remember { Animatable(0f) }
+    var renderedSide by remember { mutableIntStateOf(0) }
+    var renderedSeconds by remember { mutableIntStateOf(10) }
+
+    if (side != 0) {
+        renderedSide = side
+        renderedSeconds = accumulatedSeconds.coerceAtLeast(10)
+    }
+
+    LaunchedEffect(pulseKey) {
+        if (pulseKey > 0 && side != 0) {
+            launch {
+                rippleProgress.snapTo(0f)
+                rippleProgress.animateTo(1f, tween(durationMillis = 460, easing = FastOutSlowInEasing))
+            }
+            launch {
+                chevronWave.snapTo(0f)
+                chevronWave.animateTo(1f, tween(durationMillis = 520, easing = LinearEasing))
+            }
+        }
+    }
+
+    val overlayAlpha by animateFloatAsState(
+        targetValue = if (side != 0) 1f else 0f,
+        animationSpec = tween(durationMillis = if (side != 0) 90 else 280, easing = FastOutSlowInEasing),
+        label = "luxurySkipOverlayAlpha"
+    )
+
+    if (overlayAlpha <= 0.01f || renderedSide == 0) return
+
+    val isRight = renderedSide > 0
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = overlayAlpha }
+    ) {
+        // Layer 1 + 2: Directional Aurora Beam + Liquid Glass Crescent Lens Ripple
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val rp = rippleProgress.value.coerceIn(0f, 1f)
+            val rippleFade = (1f - rp).coerceIn(0f, 1f)
+
+            // Directional Aurora Beam (soft luminous sweep from tapped edge, zero muddy box)
+            val auroraBrush = if (isRight) {
+                Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.32f to Color.Transparent,
+                        0.68f to accentColor.copy(alpha = 0.22f),
+                        0.90f to glowTint.copy(alpha = 0.42f),
+                        1.0f to Color.White.copy(alpha = 0.28f)
+                    )
+                )
+            } else {
+                Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White.copy(alpha = 0.28f),
+                        0.10f to glowTint.copy(alpha = 0.42f),
+                        0.32f to accentColor.copy(alpha = 0.22f),
+                        0.68f to Color.Transparent
+                    )
+                )
+            }
+            drawRect(brush = auroraBrush, size = size)
+
+            // Expanding Liquid Glass Crescent Lens Wave
+            val center = Offset(
+                x = if (isRight) w * 1.12f else -w * 0.12f,
+                y = h * 0.50f
+            )
+            val baseRadius = w * (0.30f + (0.34f * rp))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Black.copy(alpha = 0.24f),
+                        0.68f to accentColor.copy(alpha = 0.18f * (0.45f + 0.55f * rippleFade)),
+                        0.92f to glowTint.copy(alpha = 0.34f * rippleFade),
+                        1.0f to Color.Transparent
+                    ),
+                    center = center,
+                    radius = baseRadius
+                ),
+                radius = baseRadius,
+                center = center
+            )
+
+            // Crisp Specular Glass Rim Arc
+            if (rippleFade > 0.04f) {
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.55f * rippleFade),
+                    radius = baseRadius * 0.96f,
+                    center = center,
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
+            }
+        }
+
+        // Layer 3 + 4: Staggered 120Hz Chevrons + Frosted Glass Counter Pill
+        Column(
+            modifier = Modifier
+                .align(if (isRight) Alignment.CenterEnd else Alignment.CenterStart)
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Staggered 3-Chevron Wave
+            Canvas(
+                modifier = Modifier
+                    .width(54.dp)
+                    .height(22.dp)
+            ) {
+                val cw = size.width
+                val ch = size.height
+                val strokeStyle = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val wave = chevronWave.value
+
+                for (i in 0..2) {
+                    val orderIdx = if (isRight) i else (2 - i)
+                    val localPhase = ((wave * 1.6f) - (orderIdx * 0.28f)).coerceIn(0f, 1f)
+                    val chevronAlpha = (0.30f + (0.70f * sin(localPhase * Math.PI.toFloat()))).coerceIn(0.28f, 1f)
+                    val shiftX = (if (isRight) 1f else -1f) * (localPhase * 3.dp.toPx())
+                    val cx = (cw * (0.20f + i * 0.30f)) + shiftX
+                    val armW = 5.5.dp.toPx()
+                    val armH = ch * 0.36f
+
+                    val chevronPath = Path().apply {
+                        if (isRight) {
+                            moveTo(cx - armW * 0.5f, ch * 0.5f - armH)
+                            lineTo(cx + armW * 0.5f, ch * 0.5f)
+                            lineTo(cx - armW * 0.5f, ch * 0.5f + armH)
+                        } else {
+                            moveTo(cx + armW * 0.5f, ch * 0.5f - armH)
+                            lineTo(cx - armW * 0.5f, ch * 0.5f)
+                            lineTo(cx + armW * 0.5f, ch * 0.5f + armH)
+                        }
+                    }
+                    drawPath(
+                        path = chevronPath,
+                        color = Color.White.copy(alpha = chevronAlpha),
+                        style = strokeStyle
+                    )
+                }
+            }
+
+            // Frosted Glass Stacked Seconds Pill (+10s / +20s / -10s / -20s)
+            val pillShape = RoundedCornerShape(16.dp)
             Box(
                 modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.5f)
-                    .background(Color(0x66000000).copy(alpha = 0.45f * rightSeekAlpha)),
+                    .shadow(10.dp, pillShape, spotColor = accentColor.copy(alpha = 0.55f))
+                    .clip(pillShape)
+                    .background(Color(0x990A0F1E))
+                    .border(
+                        width = 1.1.dp,
+                        brush = Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.65f),
+                                glowTint.copy(alpha = 0.55f)
+                            )
+                        ),
+                        shape = pillShape
+                    )
+                    .padding(horizontal = 13.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.graphicsLayer { alpha = rightSeekAlpha }) {
-                    Text("»", fontSize = 36.sp, color = Color.White, fontWeight = FontWeight.Black)
-                    Text("10s", fontSize = 16.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                AnimatedContent(
+                    targetState = renderedSeconds,
+                    transitionSpec = {
+                        (fadeIn(tween(90)) + scaleIn(initialScale = 0.80f, animationSpec = MelovishMotion.snappySpring())) togetherWith
+                            (fadeOut(tween(70)) + scaleOut(targetScale = 1.15f)) using SizeTransform(clip = false)
+                    },
+                    label = "skipSecondsPop"
+                ) { secs ->
+                    Text(
+                        text = if (isRight) "+${secs}s" else "-${secs}s",
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.3.sp
+                    )
                 }
             }
         }
@@ -1790,7 +2263,8 @@ private fun RetroCassetteReel(
     }
 }
 
-// Full Player Sheet with 7 Layouts, Long-Press Album Art 3D Flip Lyrics, Static 26dp Depth Blur & Tap-Origin Sheets
+// Full Player Sheet with 7 Layouts, Album-Art Volume Gesture + Fast Flicks, Luxury Aurora Skip,
+// Long-Press 3D Flip Lyrics, Static 26dp Depth Blur & Tap-Origin Sheets
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -1800,6 +2274,7 @@ fun FullPlayerSheet(
     onGoToArtist: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val playerScope = rememberCoroutineScope()
     val isDark = manager.isDarkMode
     val userAccent = manager.accentColor
     val monoColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
@@ -1875,33 +2350,57 @@ fun FullPlayerSheet(
         }
     }
 
-    var showSeekLeftAnim by remember { mutableStateOf(false) }
-    var showSeekRightAnim by remember { mutableStateOf(false) }
+    // Luxury D1 + Aurora Beam Double-Tap Skip State (with Rapid-Tap Stacking + 3D Art Recoil)
+    var activeSkipSide by remember { mutableIntStateOf(0) }
+    var activeSkipSeconds by remember { mutableIntStateOf(0) }
+    var skipPulseKey by remember { mutableIntStateOf(0) }
+    val artSkipTiltY = remember { Animatable(0f) }
 
-    val onDoubleTapLeftAction: () -> Unit = {
-        showSeekLeftAnim = true
-        manager.seekTo((manager.currentPosition - 10000L).coerceAtLeast(0L))
-    }
-    val onDoubleTapRightAction: () -> Unit = {
-        showSeekRightAnim = true
-        manager.seekTo((manager.currentPosition + 10000L).coerceAtMost(manager.duration))
-    }
+    val triggerLuxurySkip: (Int) -> Unit = { direction ->
+        manager.triggerHapticFeedback(false)
+        val nextSecs = if (activeSkipSide == direction) (activeSkipSeconds + 10).coerceAtMost(90) else 10
+        activeSkipSide = direction
+        activeSkipSeconds = nextSecs
+        skipPulseKey++
+        val targetMs = (manager.currentPosition + (direction * 10000L)).coerceIn(0L, manager.duration.coerceAtLeast(1L))
+        manager.seekTo(targetMs)
 
-    LaunchedEffect(showSeekLeftAnim) {
-        if (showSeekLeftAnim) {
-            delay(500L)
-            showSeekLeftAnim = false
+        playerScope.launch {
+            artSkipTiltY.stop()
+            artSkipTiltY.animateTo(
+                targetValue = if (direction < 0) -5.5f else 5.5f,
+                animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing)
+            )
+            artSkipTiltY.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.54f, stiffness = 420f)
+            )
         }
     }
-    LaunchedEffect(showSeekRightAnim) {
-        if (showSeekRightAnim) {
-            delay(500L)
-            showSeekRightAnim = false
+
+    val onDoubleTapLeftAction: () -> Unit = { triggerLuxurySkip(-1) }
+    val onDoubleTapRightAction: () -> Unit = { triggerLuxurySkip(1) }
+
+    LaunchedEffect(skipPulseKey) {
+        if (skipPulseKey > 0) {
+            delay(820L)
+            activeSkipSide = 0
+            activeSkipSeconds = 0
         }
     }
 
-    val leftSeekAlpha by animateFloatAsState(if (showSeekLeftAnim) 1f else 0f, tween(if (showSeekLeftAnim) 80 else 350), label = "leftAlpha")
-    val rightSeekAlpha by animateFloatAsState(if (showSeekRightAnim) 1f else 0f, tween(if (showSeekRightAnim) 80 else 350), label = "rightAlpha")
+    // Option V1: Vertical Liquid Glass Volume HUD State
+    var isVolumeHudVisible by remember { mutableStateOf(false) }
+    var isVolumeActivelyDragging by remember { mutableStateOf(false) }
+    var liveVolumeFraction by remember { mutableFloatStateOf(0.5f) }
+    var volumeHudHideToken by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(volumeHudHideToken, isVolumeActivelyDragging) {
+        if (isVolumeHudVisible && !isVolumeActivelyDragging) {
+            delay(750L)
+            isVolumeHudVisible = false
+        }
+    }
 
     val safeIndex = pagerState.settledPage.coerceIn(0, currentQueue.size - 1)
     val activeSong = if (!pagerState.isScrollInProgress && !userInitiatedScroll) {
@@ -1999,16 +2498,72 @@ fun FullPlayerSheet(
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val safeBackdropBitmap = albumArtBitmap?.takeIf { !it.isRecycled }
 
+    val latestIsAnyDialogOpen by rememberUpdatedState(isAnyPlayerDialogOpen)
+    val latestShowQueueSheet by rememberUpdatedState(showQueueSheet)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(animBgTop, animBgBottom)))
+            // Outer release-triggered vertical flick detector (active everywhere beside/outside album art,
+            // including while lyrics are active — lyrics LazyColumn & album-art volume detector consume their own events first)
             .pointerInput(Unit) {
-                detectVerticalDragGestures { _, dragAmount ->
-                    if (dragAmount > 38f && !isAnyPlayerDialogOpen && !showQueueSheet && !isAlbumArtLyricsFlipped) {
-                        onDismiss()
-                    } else if (dragAmount < -38f && !isAnyPlayerDialogOpen && !showQueueSheet && !isAlbumArtLyricsFlipped) {
-                        showQueueSheet = true
+                val touchSlop = viewConfiguration.touchSlop
+                val minFlickDistPx = 38.dp.toPx()
+                val slowSwipeDistPx = 76.dp.toPx()
+                val minFlickVelPx = 720f
+
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var verticalLocked = false
+                    var cancelled = false
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                        if (!change.pressed) {
+                            if (verticalLocked && !cancelled && !latestIsAnyDialogOpen && !latestShowQueueSheet) {
+                                val velY = velocityTracker.calculateVelocity().y
+                                val isUpFlick = (velY < -minFlickVelPx && totalDy < -minFlickDistPx) || totalDy < -slowSwipeDistPx
+                                val isDownFlick = (velY > minFlickVelPx && totalDy > minFlickDistPx) || totalDy > slowSwipeDistPx
+                                if (isUpFlick) {
+                                    manager.triggerHapticFeedback(false)
+                                    showQueueSheet = true
+                                } else if (isDownFlick) {
+                                    manager.triggerHapticFeedback(false)
+                                    onDismiss()
+                                }
+                            }
+                            break
+                        }
+
+                        if (latestIsAnyDialogOpen || latestShowQueueSheet) {
+                            cancelled = true
+                            break
+                        }
+
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        val delta = change.position - change.previousPosition
+                        totalDx += delta.x
+                        totalDy += delta.y
+
+                        if (!verticalLocked) {
+                            if (change.isConsumed || (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.1f)) {
+                                cancelled = true
+                                break
+                            }
+                            if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.25f) {
+                                verticalLocked = true
+                                change.consume()
+                            }
+                        } else {
+                            change.consume()
+                        }
                     }
                 }
             }
@@ -2104,6 +2659,7 @@ fun FullPlayerSheet(
                 val isThisSongPlaying = manager.isPlaying && isCurrentActiveTrack
                 val isPageLyricsFlipped = isAlbumArtLyricsFlipped && isCurrentActiveTrack
                 val isReactivePulseActive = isThisSongPlaying && manager.isReactiveGlowEnabled && !isAnyPlayerDialogOpen && !isPageLyricsFlipped
+                val isAlbumVolumeGestureEnabled = isCurrentActiveTrack && !isPageLyricsFlipped && !isAnyPlayerDialogOpen
 
                 val playPauseArtScale by animateFloatAsState(
                     targetValue = if (isThisSongPlaying || isPageLyricsFlipped) 1.0f else 0.84f,
@@ -2137,6 +2693,30 @@ fun FullPlayerSheet(
                     targetValue = if (isThisSongPlaying) 20.dp else 34.dp,
                     animationSpec = spring(stiffness = 520f, dampingRatio = 0.78f),
                     label = "playPauseSquircleMorph"
+                )
+
+                val artGestureModifier = Modifier.albumArtVolumeAndFlickGesture(
+                    enabled = isAlbumVolumeGestureEnabled,
+                    context = context,
+                    manager = manager,
+                    onVolumeDragStart = { startFrac ->
+                        liveVolumeFraction = startFrac
+                        isVolumeActivelyDragging = true
+                        isVolumeHudVisible = true
+                    },
+                    onVolumeFractionChange = { newFrac ->
+                        liveVolumeFraction = newFrac
+                    },
+                    onVolumeDragEnd = {
+                        isVolumeActivelyDragging = false
+                        volumeHudHideToken++
+                    },
+                    onVolumeDragCancel = {
+                        isVolumeActivelyDragging = false
+                        isVolumeHudVisible = false
+                    },
+                    onFlickUp = { showQueueSheet = true },
+                    onFlickDown = { onDismiss() }
                 )
 
                 val pageModifier = Modifier
@@ -2258,9 +2838,11 @@ fun FullPlayerSheet(
                                         .fillMaxWidth()
                                         .then(if (isPageLyricsFlipped) Modifier.padding(horizontal = 24.dp) else Modifier)
                                         .aspectRatio(artAspectRatio)
+                                        .then(artGestureModifier)
                                         .reactiveBeatArtScale(
                                             baseScale = edgePlayPauseScale,
                                             isPulseActive = isReactivePulseActive,
+                                            tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f },
                                             compositingOffscreen = !isPageLyricsFlipped
                                         )
                                 ) {
@@ -2300,9 +2882,28 @@ fun FullPlayerSheet(
                                             }
                                         }
 
-                                        DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                        if (isCurrentActiveTrack) {
+                                            LuxuryDoubleTapSkipOverlay(
+                                                side = activeSkipSide,
+                                                accumulatedSeconds = activeSkipSeconds,
+                                                pulseKey = skipPulseKey,
+                                                accentColor = userAccent,
+                                                glowTint = glowTint
+                                            )
+                                        }
                                     }
                                 }
+
+                                AlbumArtVolumeHud(
+                                    visible = isVolumeHudVisible && isCurrentActiveTrack && !isPageLyricsFlipped,
+                                    volumeFraction = liveVolumeFraction,
+                                    accentColor = userAccent,
+                                    glowTint = glowTint,
+                                    manager = manager,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 16.dp)
+                                )
                             }
                         }
 
@@ -2370,9 +2971,11 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .fillMaxHeight()
                                         .aspectRatio(1f)
+                                        .then(artGestureModifier)
                                         .reactiveBeatArtScale(
                                             baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
+                                            isPulseActive = isReactivePulseActive,
+                                            tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f }
                                         )
                                         .shadow(if (isThisSongPlaying) 22.dp else 10.dp, vinylShape, spotColor = userAccent)
                                         .background(Color(0xFF12141A))
@@ -2445,8 +3048,27 @@ fun FullPlayerSheet(
                                         }
                                     }
 
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    if (isCurrentActiveTrack) {
+                                        LuxuryDoubleTapSkipOverlay(
+                                            side = activeSkipSide,
+                                            accumulatedSeconds = activeSkipSeconds,
+                                            pulseKey = skipPulseKey,
+                                            accentColor = userAccent,
+                                            glowTint = glowTint
+                                        )
+                                    }
                                 }
+
+                                AlbumArtVolumeHud(
+                                    visible = isVolumeHudVisible && isCurrentActiveTrack && !isPageLyricsFlipped,
+                                    volumeFraction = liveVolumeFraction,
+                                    accentColor = userAccent,
+                                    glowTint = glowTint,
+                                    manager = manager,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 4.dp)
+                                )
                             }
                         }
 
@@ -2515,9 +3137,11 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .fillMaxHeight(0.82f)
                                         .aspectRatio(1f)
+                                        .then(artGestureModifier)
                                         .reactiveBeatArtScale(
                                             baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
+                                            isPulseActive = isReactivePulseActive,
+                                            tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f }
                                         )
                                         .shadow(if (isThisSongPlaying) 18.dp else 8.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
                                         .background(animSurface)
@@ -2534,8 +3158,27 @@ fun FullPlayerSheet(
                                         Text("🎵", fontSize = 86.sp)
                                     }
 
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    if (isCurrentActiveTrack) {
+                                        LuxuryDoubleTapSkipOverlay(
+                                            side = activeSkipSide,
+                                            accumulatedSeconds = activeSkipSeconds,
+                                            pulseKey = skipPulseKey,
+                                            accentColor = userAccent,
+                                            glowTint = glowTint
+                                        )
+                                    }
                                 }
+
+                                AlbumArtVolumeHud(
+                                    visible = isVolumeHudVisible && isCurrentActiveTrack && !isPageLyricsFlipped,
+                                    volumeFraction = liveVolumeFraction,
+                                    accentColor = userAccent,
+                                    glowTint = glowTint,
+                                    manager = manager,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 6.dp)
+                                )
                             }
                         }
 
@@ -2593,9 +3236,11 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .fillMaxHeight(0.92f)
                                         .aspectRatio(1f)
+                                        .then(artGestureModifier)
                                         .reactiveBeatArtScale(
                                             baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
+                                            isPulseActive = isReactivePulseActive,
+                                            tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f }
                                         )
                                         .shadow(24.dp, RoundedCornerShape(28.dp), spotColor = Color.Black)
                                         .background(Color.White.copy(alpha = 0.14f))
@@ -2617,8 +3262,27 @@ fun FullPlayerSheet(
                                     } else {
                                         Text("🎵", fontSize = 96.sp)
                                     }
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    if (isCurrentActiveTrack) {
+                                        LuxuryDoubleTapSkipOverlay(
+                                            side = activeSkipSide,
+                                            accumulatedSeconds = activeSkipSeconds,
+                                            pulseKey = skipPulseKey,
+                                            accentColor = userAccent,
+                                            glowTint = glowTint
+                                        )
+                                    }
                                 }
+
+                                AlbumArtVolumeHud(
+                                    visible = isVolumeHudVisible && isCurrentActiveTrack && !isPageLyricsFlipped,
+                                    volumeFraction = liveVolumeFraction,
+                                    accentColor = userAccent,
+                                    glowTint = glowTint,
+                                    manager = manager,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 6.dp)
+                                )
                             }
                         }
 
@@ -2695,9 +3359,11 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .fillMaxHeight(0.94f)
                                         .aspectRatio(0.92f)
+                                        .then(artGestureModifier)
                                         .reactiveBeatArtScale(
                                             baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
+                                            isPulseActive = isReactivePulseActive,
+                                            tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f }
                                         )
                                         .shadow(if (isThisSongPlaying) 28.dp else 12.dp, RoundedCornerShape(30.dp), spotColor = userAccent)
                                         .background(animSurface)
@@ -2719,8 +3385,27 @@ fun FullPlayerSheet(
                                     } else {
                                         Text("🎵", fontSize = 100.sp)
                                     }
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    if (isCurrentActiveTrack) {
+                                        LuxuryDoubleTapSkipOverlay(
+                                            side = activeSkipSide,
+                                            accumulatedSeconds = activeSkipSeconds,
+                                            pulseKey = skipPulseKey,
+                                            accentColor = userAccent,
+                                            glowTint = glowTint
+                                        )
+                                    }
                                 }
+
+                                AlbumArtVolumeHud(
+                                    visible = isVolumeHudVisible && isCurrentActiveTrack && !isPageLyricsFlipped,
+                                    volumeFraction = liveVolumeFraction,
+                                    accentColor = userAccent,
+                                    glowTint = glowTint,
+                                    manager = manager,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 6.dp)
+                                )
                             }
                         }
 
@@ -2778,9 +3463,11 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(if (isPageLyricsFlipped) 1.0f else 1.42f)
+                                        .then(artGestureModifier)
                                         .reactiveBeatArtScale(
                                             baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
+                                            isPulseActive = isReactivePulseActive,
+                                            tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f }
                                         )
                                         .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
                                         .background(if (isDark) Color(0xCC181B26) else Color(0xDD1E293B))
@@ -2863,9 +3550,28 @@ fun FullPlayerSheet(
                                             )
                                         }
 
-                                        DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                        if (isCurrentActiveTrack) {
+                                            LuxuryDoubleTapSkipOverlay(
+                                                side = activeSkipSide,
+                                                accumulatedSeconds = activeSkipSeconds,
+                                                pulseKey = skipPulseKey,
+                                                accentColor = userAccent,
+                                                glowTint = glowTint
+                                            )
+                                        }
                                     }
                                 }
+
+                                AlbumArtVolumeHud(
+                                    visible = isVolumeHudVisible && isCurrentActiveTrack && !isPageLyricsFlipped,
+                                    volumeFraction = liveVolumeFraction,
+                                    accentColor = userAccent,
+                                    glowTint = glowTint,
+                                    manager = manager,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 6.dp)
+                                )
                             }
                         }
 
@@ -2932,9 +3638,11 @@ fun FullPlayerSheet(
                                     modifier = Modifier
                                         .fillMaxHeight()
                                         .aspectRatio(1f)
+                                        .then(artGestureModifier)
                                         .reactiveBeatArtScale(
                                             baseScale = playPauseArtScale,
-                                            isPulseActive = isReactivePulseActive
+                                            isPulseActive = isReactivePulseActive,
+                                            tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f }
                                         )
                                         .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(32.dp), spotColor = userAccent)
                                         .background(animSurface)
@@ -2951,8 +3659,27 @@ fun FullPlayerSheet(
                                         Text("🎵", fontSize = 110.sp)
                                     }
 
-                                    DoubleTapSeekOverlay(leftSeekAlpha = leftSeekAlpha, rightSeekAlpha = rightSeekAlpha)
+                                    if (isCurrentActiveTrack) {
+                                        LuxuryDoubleTapSkipOverlay(
+                                            side = activeSkipSide,
+                                            accumulatedSeconds = activeSkipSeconds,
+                                            pulseKey = skipPulseKey,
+                                            accentColor = userAccent,
+                                            glowTint = glowTint
+                                        )
+                                    }
                                 }
+
+                                AlbumArtVolumeHud(
+                                    visible = isVolumeHudVisible && isCurrentActiveTrack && !isPageLyricsFlipped,
+                                    volumeFraction = liveVolumeFraction,
+                                    accentColor = userAccent,
+                                    glowTint = glowTint,
+                                    manager = manager,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 10.dp)
+                                )
                             }
                         }
                     }
@@ -3513,7 +4240,7 @@ fun FullPlayerSheet(
         if (showAddToPlaylistDialog) AddToPlaylistDialog(manager = manager, song = activeSong, onDismiss = { showAddToPlaylistDialog = false })
     }
 }
-// --- END OF PART 1 (Append Part 2 directly below this line) ---
+// --- END OF PART 1 (Keep your existing Part 2 directly below this line) ---
 private fun formatRemainingQueueTime(totalMs: Long): String {
     val totalSec = (totalMs / 1000L).coerceAtLeast(0L)
     val hrs = totalSec / 3600L
