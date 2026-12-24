@@ -379,7 +379,6 @@ fun AnimatedSheetContainer(
     var sheetHeightPx by remember { mutableFloatStateOf(0f) }
     var isDismissing by remember { mutableStateOf(false) }
 
-    // Prevents accidental sheet dismissal when rapidly scrolling a long list back to the top
     val innerScrollConsumed = remember { booleanArrayOf(false) }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val originX = remember { MelovishTouchOrigin.lastNormX }
@@ -1698,7 +1697,7 @@ private fun SleepTimerDockButton(
 // 📌 UNIFIED 5-BUTTON FULL PLAYER DOCK VECTOR ICONS (24dp, 2.3dp BOLDNESS)
 // =========================================================================
 
-// Option H1: Sculpted Luxury Heart with Persistent Ambient Glow + Fireworks Sparkle Burst + Elastic Double-Beat
+// Option H1: Sculpted Luxury Heart with Always-On Favorites Glow + Fireworks Sparkle Burst + Elastic Double-Beat
 @Composable
 fun HeartIconVector(
     isFavorite: Boolean,
@@ -1717,7 +1716,6 @@ fun HeartIconVector(
 
     LaunchedEffect(songId, isFavorite) {
         if (isFavorite && !previousFav) {
-            // Tactile squish -> elastic pop -> subtle second heartbeat settle
             launch {
                 popScale.snapTo(0.72f)
                 popScale.animateTo(1.38f, spring(dampingRatio = 0.42f, stiffness = 780f))
@@ -1725,7 +1723,6 @@ fun HeartIconVector(
                 popScale.animateTo(1.12f, spring(dampingRatio = 0.48f, stiffness = 620f))
                 popScale.animateTo(1.0f, spring(dampingRatio = 0.68f, stiffness = 480f))
             }
-            // Fireworks shockwave + 8 radial sparkles
             launch {
                 burstProgress.snapTo(0.001f)
                 burstProgress.animateTo(1f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
@@ -1739,45 +1736,42 @@ fun HeartIconVector(
     }
 
     Box(modifier = modifier.size(24.dp), contentAlignment = Alignment.Center) {
-        // Persistent Radiant Glow + Fireworks Sparkle Burst (overflows cleanly without shifting dock layout)
         if (glowAlpha > 0.01f || burstProgress.value > 0.005f) {
-            Canvas(modifier = Modifier.requiredSize(54.dp)) {
+            Canvas(modifier = Modifier.requiredSize(56.dp)) {
                 val c = center
                 val maxR = size.minDimension / 2f
 
-                // 1. Always-on warm crimson-rose radial glow whenever song is in Favorites
+                // Always-on radiant crimson-rose glow whenever this track is in Favorites
                 if (glowAlpha > 0.01f) {
                     drawCircle(
                         brush = Brush.radialGradient(
                             colorStops = arrayOf(
-                                0.0f to Color(0xFFFF2A55).copy(alpha = 0.56f * glowAlpha),
-                                0.48f to Color(0xFFFF4D7D).copy(alpha = 0.28f * glowAlpha),
-                                0.80f to Color(0xFFFF2A55).copy(alpha = 0.08f * glowAlpha),
+                                0.0f to Color(0xFFFF1E4D).copy(alpha = 0.64f * glowAlpha),
+                                0.46f to Color(0xFFFF4D7D).copy(alpha = 0.34f * glowAlpha),
+                                0.78f to Color(0xFFFF2A55).copy(alpha = 0.12f * glowAlpha),
                                 1.0f to Color.Transparent
                             ),
                             center = c,
-                            radius = maxR * 0.92f
+                            radius = maxR * 0.94f
                         ),
-                        radius = maxR * 0.92f,
+                        radius = maxR * 0.94f,
                         center = c
                     )
                 }
 
-                // 2. Fireworks shockwave ring + 8 radial sparkles on like click
+                // Fireworks shockwave ring + 8 radial sparkles on tap
                 val p = burstProgress.value
                 if (p > 0.005f && p < 0.995f) {
                     val fade = (1f - p).coerceIn(0f, 1f)
                     val easeOut = 1f - (1f - p) * (1f - p)
 
-                    // Luminous shockwave halo ring
                     drawCircle(
-                        color = Color(0xFFFF4D7D).copy(alpha = 0.65f * fade),
+                        color = Color(0xFFFF4D7D).copy(alpha = 0.68f * fade),
                         radius = (maxR * 0.36f) + (maxR * 0.56f * easeOut),
                         center = c,
                         style = Stroke(width = (2.4f * fade).dp.toPx().coerceAtLeast(0.6f))
                     )
 
-                    // 8 radial fireworks particles (alternating luminous rose-gold & crimson micro-dots)
                     val sparkleColors = arrayOf(
                         Color(0xFFFF2A55),
                         Color(0xFFFFD166),
@@ -1792,10 +1786,8 @@ fun HeartIconVector(
                         val sx = c.x + (dist * cos(angleRad)).toFloat()
                         val sy = c.y + (dist * sin(angleRad)).toFloat()
                         val dotRadius = ((if (isOuter) 2.5f else 1.8f) * (0.35f + 0.65f * fade)).dp.toPx()
-                        val col = sparkleColors[i % sparkleColors.size].copy(alpha = fade)
-
                         drawCircle(
-                            color = col,
+                            color = sparkleColors[i % sparkleColors.size].copy(alpha = fade),
                             radius = dotRadius,
                             center = Offset(sx, sy)
                         )
@@ -1804,56 +1796,65 @@ fun HeartIconVector(
             }
         }
 
-        // Sculpted 24dp Heart Vector (exact 2.3dp stroke weight when unliked; glossy ruby gradient when liked)
-        Spacer(
+        // Direct reactive Canvas (zero stale drawWithCache capture across HorizontalPager page reuses)
+        Canvas(
             modifier = Modifier
                 .size(24.dp)
                 .graphicsLayer {
                     scaleX = popScale.value
                     scaleY = popScale.value
                 }
-                .drawWithCache {
-                    val w = size.width
-                    val h = size.height
-                    val heartPath = Path().apply {
-                        moveTo(w * 0.50f, h * 0.90f)
-                        cubicTo(w * 0.14f, h * 0.65f, w * 0.04f, h * 0.45f, w * 0.04f, h * 0.30f)
-                        cubicTo(w * 0.04f, h * 0.14f, w * 0.17f, h * 0.06f, w * 0.30f, h * 0.06f)
-                        cubicTo(w * 0.40f, h * 0.06f, w * 0.46f, h * 0.13f, w * 0.50f, h * 0.21f)
-                        cubicTo(w * 0.54f, h * 0.13f, w * 0.60f, h * 0.06f, w * 0.70f, h * 0.06f)
-                        cubicTo(w * 0.83f, h * 0.06f, w * 0.96f, h * 0.14f, w * 0.96f, h * 0.30f)
-                        cubicTo(w * 0.96f, h * 0.45f, w * 0.86f, h * 0.65f, w * 0.50f, h * 0.90f)
-                        close()
-                    }
-                    val shineArc = Path().apply {
-                        moveTo(w * 0.16f, h * 0.31f)
-                        cubicTo(w * 0.16f, h * 0.21f, w * 0.22f, h * 0.16f, w * 0.30f, h * 0.16f)
-                    }
-                    val fillBrush = Brush.linearGradient(
+        ) {
+            val w = size.width
+            val h = size.height
+            val heartPath = Path().apply {
+                moveTo(w * 0.50f, h * 0.90f)
+                cubicTo(w * 0.14f, h * 0.65f, w * 0.04f, h * 0.45f, w * 0.04f, h * 0.30f)
+                cubicTo(w * 0.04f, h * 0.14f, w * 0.17f, h * 0.06f, w * 0.30f, h * 0.06f)
+                cubicTo(w * 0.40f, h * 0.06f, w * 0.46f, h * 0.13f, w * 0.50f, h * 0.21f)
+                cubicTo(w * 0.54f, h * 0.13f, w * 0.60f, h * 0.06f, w * 0.70f, h * 0.06f)
+                cubicTo(w * 0.83f, h * 0.06f, w * 0.96f, h * 0.14f, w * 0.96f, h * 0.30f)
+                cubicTo(w * 0.96f, h * 0.45f, w * 0.86f, h * 0.65f, w * 0.50f, h * 0.90f)
+                close()
+            }
+
+            if (isFavorite) {
+                val shineArc = Path().apply {
+                    moveTo(w * 0.16f, h * 0.31f)
+                    cubicTo(w * 0.16f, h * 0.21f, w * 0.22f, h * 0.16f, w * 0.30f, h * 0.16f)
+                }
+                drawPath(
+                    path = heartPath,
+                    color = Color(0x77FF2A55),
+                    style = Stroke(width = 4.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = heartPath,
+                    brush = Brush.linearGradient(
                         colors = listOf(Color(0xFFFF6B95), Color(0xFFFF1E4D), Color(0xFFD90429)),
                         start = Offset(0f, 0f),
                         end = Offset(w, h)
-                    )
-                    val rimBrush = Brush.verticalGradient(
-                        listOf(Color(0xFFFF9EB8), Color(0xFFFF1744))
-                    )
-                    val outlineStroke = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val bloomStroke = Stroke(width = 4.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val rimStroke = Stroke(width = 1.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val shineStroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
-
-                    onDrawBehind {
-                        if (isFavorite) {
-                            drawPath(heartPath, color = Color(0x66FF2A55), style = bloomStroke)
-                            drawPath(heartPath, brush = fillBrush, style = Fill)
-                            drawPath(heartPath, brush = rimBrush, style = rimStroke)
-                            drawPath(shineArc, color = Color.White.copy(alpha = 0.58f), style = shineStroke)
-                        } else {
-                            drawPath(heartPath, color = defaultTint, style = outlineStroke)
-                        }
-                    }
-                }
-        )
+                    ),
+                    style = Fill
+                )
+                drawPath(
+                    path = heartPath,
+                    brush = Brush.verticalGradient(listOf(Color(0xFFFF9EB8), Color(0xFFFF1744))),
+                    style = Stroke(width = 1.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = shineArc,
+                    color = Color.White.copy(alpha = 0.60f),
+                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                )
+            } else {
+                drawPath(
+                    path = heartPath,
+                    color = defaultTint,
+                    style = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
+        }
     }
 }
 
@@ -1969,12 +1970,10 @@ fun QueueMusicVectorIcon(
             val noteStroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
             onDrawBehind {
-                // 3 crisp rounded queue lines matching the height of Equalizer & Clock
                 drawLine(tint, Offset(w * 0.08f, h * 0.22f), Offset(w * 0.88f, h * 0.22f), strokeW, StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.08f, h * 0.50f), Offset(w * 0.56f, h * 0.50f), strokeW, StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.08f, h * 0.78f), Offset(w * 0.46f, h * 0.78f), strokeW, StrokeCap.Round)
 
-                // Bold musical note stem + curved flag + solid note head
                 drawPath(noteFlag, color = tint, style = noteStroke)
                 drawOval(
                     color = tint,
@@ -2549,7 +2548,7 @@ private fun RetroCassetteReel(
 }
 
 // Full Player Sheet with 7 Layouts, Album-Art Volume Gesture + Fast Flicks, Luxury Aurora Skip,
-// Unified 5-Button Vector Dock, Option H1 Glowing Heart, Long-Press 3D Flip Lyrics & Tap-Origin Sheets
+// Unified 5-Button Vector Dock, Always-Glowing Favorites Heart, Long-Press 3D Flip Lyrics & Zero-Flicker QueueSheet
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -2589,6 +2588,7 @@ fun FullPlayerSheet(
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
+    var queueVisibilityFraction by remember { mutableFloatStateOf(0f) }
     var showEqualizerSheet by remember { mutableStateOf(false) }
     var showTagEditorDialog by remember { mutableStateOf(false) }
     var showLyricsDialog by remember { mutableStateOf(false) }
@@ -2758,9 +2758,8 @@ fun FullPlayerSheet(
     val animOrb2 by animateColorAsState(targetPalette.meshOrb2, tween(450, easing = FastOutSlowInEasing), label = "meshOrb2")
     val animOrb3 by animateColorAsState(targetPalette.meshOrb3, tween(450, easing = FastOutSlowInEasing), label = "meshOrb3")
 
-    BackHandler(enabled = isAlbumArtLyricsFlipped || showQueueSheet || showMenuModal || showSpeedDialog || showSleepDialog || showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog) {
+    BackHandler(enabled = isAlbumArtLyricsFlipped || showMenuModal || showSpeedDialog || showSleepDialog || showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog) {
         when {
-            showQueueSheet -> showQueueSheet = false
             showMenuModal -> showMenuModal = false
             showSpeedDialog -> showSpeedDialog = false
             showSleepDialog -> showSleepDialog = false
@@ -2772,8 +2771,18 @@ fun FullPlayerSheet(
         }
     }
 
-    val isAnyPlayerDialogOpen = showMenuModal || showSpeedDialog || showSleepDialog ||
-        showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog || showQueueSheet
+    val isOtherPlayerDialogOpen = showMenuModal || showSpeedDialog || showSleepDialog ||
+        showEqualizerSheet || showTagEditorDialog || showLyricsDialog || showAddToPlaylistDialog
+    val isAnyPlayerDialogOpen = isOtherPlayerDialogOpen || showQueueSheet
+
+    // Smooth background blur (follows QueueSheet drag 1:1 so dragging to bottom brightens & unblurs seamlessly)
+    val otherDialogBlur by animateDpAsState(
+        targetValue = if (isOtherPlayerDialogOpen) 26.dp else 0.dp,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "playerOtherDialogBlur"
+    )
+    val queueLiveBlur = if (showQueueSheet) (26f * queueVisibilityFraction.coerceIn(0f, 1f)).dp else 0.dp
+    val effectivePlayerBlur = maxOf(otherDialogBlur, queueLiveBlur)
 
     val activeLayout = manager.musicPlayerLayout
     val isGlassLayout = activeLayout == MusicPlayerLayout.GLASS
@@ -2816,6 +2825,7 @@ fun FullPlayerSheet(
                                 val isDownFlick = (velY > minFlickVelPx && totalDy > minFlickDistPx) || totalDy > slowSwipeDistPx
                                 if (isUpFlick) {
                                     manager.triggerHapticFeedback(false)
+                                    queueVisibilityFraction = 0f
                                     showQueueSheet = true
                                 } else if (isDownFlick) {
                                     manager.triggerHapticFeedback(false)
@@ -2882,14 +2892,14 @@ fun FullPlayerSheet(
                 orb1Color = if (isGlassLayout) animOrb1.copy(alpha = 0.24f) else animOrb1,
                 orb2Color = if (isGlassLayout) animOrb2.copy(alpha = 0.20f) else animOrb2,
                 orb3Color = if (isGlassLayout) animOrb3.copy(alpha = 0.18f) else animOrb3,
-                modifier = if (isAnyPlayerDialogOpen) Modifier.blur(26.dp) else Modifier
+                modifier = if (effectivePlayerBlur > 0.5.dp) Modifier.blur(effectivePlayerBlur) else Modifier
             )
         }
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (isAnyPlayerDialogOpen) Modifier.blur(26.dp) else Modifier)
+                .then(if (effectivePlayerBlur > 0.5.dp) Modifier.blur(effectivePlayerBlur) else Modifier)
         ) {
             Box(
                 modifier = Modifier
@@ -2996,7 +3006,10 @@ fun FullPlayerSheet(
                         isVolumeActivelyDragging = false
                         isVolumeHudVisible = false
                     },
-                    onFlickUp = { showQueueSheet = true },
+                    onFlickUp = {
+                        queueVisibilityFraction = 0f
+                        showQueueSheet = true
+                    },
                     onFlickDown = { onDismiss() }
                 )
 
@@ -4354,16 +4367,8 @@ fun FullPlayerSheet(
                                 }
                             )
 
-                            // Live reactive Favorites check — guarantees heart always glows whenever this song is in Favorites
-                            val isTrackFavorite by remember(pageSong.id) {
-                                derivedStateOf {
-                                    @Suppress("UNUSED_VARIABLE")
-                                    val libVer = manager.libraryVersion
-                                    val libMatch = manager.allSongs.find { it.id == pageSong.id }
-                                    val curMatch = manager.currentSong?.takeIf { it.id == pageSong.id }
-                                    libMatch?.isFavorite ?: curMatch?.isFavorite ?: pageSong.isFavorite
-                                }
-                            }
+                            // O(1) reactive read from MusicManager's single favorites source of truth
+                            val isTrackFavorite = manager.isSongFavorite(pageSong.id)
 
                             Box(
                                 modifier = Modifier
@@ -4390,6 +4395,7 @@ fun FullPlayerSheet(
                                     .size(40.dp)
                                     .bounceClick {
                                         manager.triggerHapticFeedback(false)
+                                        queueVisibilityFraction = 0f
                                         showQueueSheet = true
                                     },
                                 contentAlignment = Alignment.Center
@@ -4516,12 +4522,8 @@ fun FullPlayerSheet(
         if (showSpeedDialog) MagneticSpeedDialog(manager = manager, onDismiss = { showSpeedDialog = false })
         if (showSleepDialog) SleepTimerDialog(manager = manager, onDismiss = { showSleepDialog = false })
 
-        AnimatedVisibility(
-            visible = showQueueSheet,
-            enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.spatialSpring()),
-            exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(180, easing = FastOutSlowInEasing)),
-            modifier = Modifier.fillMaxSize().zIndex(999f)
-        ) {
+        // Mounted directly like all other bottom sheets (self-animated spring enter, 1:1 drag fade & glide-out, zero dark flicker)
+        if (showQueueSheet) {
             QueueSheet(
                 manager = manager,
                 bgTop = animBgTop,
@@ -4531,11 +4533,17 @@ fun FullPlayerSheet(
                 subTextColor = animTextSecondary,
                 accent = userAccent,
                 isDark = isDark,
+                onVisibilityFractionChange = { frac ->
+                    queueVisibilityFraction = frac
+                },
                 onReorderStateChange = { active ->
                     isQueueReorderingActive = active
                 },
                 onItemMoved = { _, _ -> },
-                onDismiss = { showQueueSheet = false }
+                onDismiss = {
+                    queueVisibilityFraction = 0f
+                    showQueueSheet = false
+                }
             )
         }
 
@@ -4593,8 +4601,8 @@ private fun QueueSubtitleText(
     )
 }
 
-// Queue Sheet with Hybrid Swipe-to-Dismiss, 120Hz Floating Drag, Swipe Left/Right Actions,
-// Multi-Queue Switcher, Last-6 Restore, Remaining Time, Jump-to-Current Pill, Quick Search & Utilities
+// Queue Sheet with Smooth Finger-Tracking Swipe-to-Dismiss, Proportional Scrim/Blur Brightening (Zero Flicker),
+// 120Hz Floating Drag, Swipe Left/Right Actions, Multi-Queue Switcher, Last-6 Restore & Utilities
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -4607,6 +4615,7 @@ fun QueueSheet(
     subTextColor: Color,
     accent: Color,
     isDark: Boolean,
+    onVisibilityFractionChange: (Float) -> Unit = {},
     onReorderStateChange: (Boolean) -> Unit = {},
     onItemMoved: (Song, Int) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
@@ -4734,9 +4743,84 @@ fun QueueSheet(
         }
     }
 
+    // Unified 120Hz Enter, Drag-Brightening & Zero-Flicker Glide-Out Controller
+    val enterProgress = remember { Animatable(0f) }
     val sheetDragOffsetY = remember { Animatable(0f) }
     var sheetHeightPx by remember { mutableFloatStateOf(1f) }
     var canDismissFromListTop by remember { mutableStateOf(false) }
+    var isDismissing by remember { mutableStateOf(false) }
+
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestOnVisibilityChange by rememberUpdatedState(onVisibilityFractionChange)
+    val targetScrimAlpha = if (isDark) 0.50f else 0.32f
+
+    LaunchedEffect(Unit) {
+        enterProgress.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 580f))
+    }
+
+    // Stream live visibility fraction (0f..1f) back to FullPlayerSheet so blur clears 1:1 with finger drag
+    LaunchedEffect(Unit) {
+        snapshotFlow {
+            val h = sheetHeightPx.coerceAtLeast(1f)
+            val dragFade = (1f - (sheetDragOffsetY.value / h).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+            enterProgress.value.coerceIn(0f, 1f) * dragFade
+        }.collect { frac ->
+            latestOnVisibilityChange(frac)
+        }
+    }
+
+    val requestDismiss: () -> Unit = {
+        if (!isDismissing) {
+            isDismissing = true
+            scope.launch {
+                enterProgress.animateTo(0f, tween(durationMillis = 165, easing = FastOutSlowInEasing))
+                latestOnVisibilityChange(0f)
+                latestOnDismiss()
+            }
+        }
+    }
+
+    val dismissWithGlide: (Float) -> Unit = { velocityY ->
+        if (!isDismissing) {
+            isDismissing = true
+            scope.launch {
+                val targetY = sheetHeightPx.coerceAtLeast(with(density) { 420.dp.toPx() })
+                val remainingPx = (targetY - sheetDragOffsetY.value).coerceAtLeast(0f)
+                val speedFactor = (velocityY / 2800f).coerceIn(0f, 0.55f)
+                val durationMs = ((195f * (1f - speedFactor)) * (remainingPx / targetY).coerceIn(0.30f, 1f))
+                    .roundToInt()
+                    .coerceIn(85, 195)
+                sheetDragOffsetY.animateTo(
+                    targetValue = targetY,
+                    animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing)
+                )
+                latestOnVisibilityChange(0f)
+                latestOnDismiss()
+            }
+        }
+    }
+
+    val settleOrDismiss: (Float) -> Unit = { velocityY ->
+        val h = sheetHeightPx.coerceAtLeast(with(density) { 300.dp.toPx() })
+        val dismissThresholdPx = (h * 0.24f).coerceIn(
+            with(density) { 80.dp.toPx() },
+            with(density) { 200.dp.toPx() }
+        )
+        val shouldClose = (velocityY > 1150f && sheetDragOffsetY.value > with(density) { 24.dp.toPx() }) ||
+            sheetDragOffsetY.value > dismissThresholdPx
+        if (shouldClose) {
+            manager.triggerHapticFeedback(false)
+            dismissWithGlide(velocityY)
+        } else {
+            scope.launch {
+                sheetDragOffsetY.animateTo(0f, spring(stiffness = 620f, dampingRatio = 0.85f))
+            }
+        }
+    }
+
+    BackHandler(enabled = !isDismissing && !showSavePlaylistModal && !showQuickQueuesModal) {
+        requestDismiss()
+    }
 
     LaunchedEffect(listState) {
         snapshotFlow {
@@ -4824,7 +4908,7 @@ fun QueueSheet(
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (draggingEntryUid != null || showSavePlaylistModal || showQuickQueuesModal) return Offset.Zero
+                if (isDismissing || draggingEntryUid != null || showSavePlaylistModal || showQuickQueuesModal) return Offset.Zero
                 val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
                 if (available.y > 0f && atTop && canDismissFromListTop && source == NestedScrollSource.UserInput) {
                     scope.launch { sheetDragOffsetY.snapTo((sheetDragOffsetY.value + available.y).coerceAtLeast(0f)) }
@@ -4840,21 +4924,16 @@ fun QueueSheet(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (sheetDragOffsetY.value > 0f) {
-                    if (available.y > 1400f || sheetDragOffsetY.value > (sheetHeightPx * 0.28f)) {
-                        onDismiss()
-                    } else {
-                        sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f))
-                    }
+                if (!isDismissing && sheetDragOffsetY.value > 0f) {
+                    settleOrDismiss(available.y)
                     return available
                 }
                 return Velocity.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (sheetDragOffsetY.value > 0f) {
-                    if (sheetDragOffsetY.value > (sheetHeightPx * 0.28f)) onDismiss()
-                    else sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f))
+                if (!isDismissing && sheetDragOffsetY.value > 0f) {
+                    settleOrDismiss(available.y)
                 }
                 return Velocity.Zero
             }
@@ -4876,12 +4955,17 @@ fun QueueSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (quickQueuesBlur > 0.5.dp) Modifier.blur(quickQueuesBlur) else Modifier)
-                .background(if (isDark) Color(0x66000000) else Color(0x40000000))
+                .drawBehind {
+                    val h = sheetHeightPx.coerceAtLeast(1f)
+                    val dragFade = (1f - (sheetDragOffsetY.value / h).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                    val effectiveAlpha = targetScrimAlpha * enterProgress.value.coerceIn(0f, 1f) * dragFade
+                    drawRect(Color.Black.copy(alpha = effectiveAlpha))
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {
-                    if (draggingEntryUid == null && !showSavePlaylistModal && !showQuickQueuesModal) onDismiss()
+                    if (draggingEntryUid == null && !showSavePlaylistModal && !showQuickQueuesModal) requestDismiss()
                 },
             contentAlignment = Alignment.BottomCenter
         ) {
@@ -4890,7 +4974,13 @@ fun QueueSheet(
                     .fillMaxWidth()
                     .fillMaxHeight(0.88f)
                     .onSizeChanged { sheetHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                    .graphicsLayer { translationY = sheetDragOffsetY.value }
+                    .graphicsLayer {
+                        val p = enterProgress.value
+                        val inv = 1f - p
+                        val enterTranslate = inv * size.height.coerceAtLeast(360f)
+                        translationY = enterTranslate + sheetDragOffsetY.value
+                        alpha = p.coerceIn(0f, 1f)
+                    }
                     .imePadding()
                     .navigationBarsPadding()
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
@@ -4942,20 +5032,30 @@ fun QueueSheet(
                             statusBannerText = if (cleared > 0) "Cleared $cleared upcoming track(s)" else "No upcoming tracks to clear"
                         },
                         onHeaderDragDelta = { dragAmount ->
-                            if (draggingEntryUid == null) {
+                            if (!isDismissing && draggingEntryUid == null) {
                                 scope.launch { sheetDragOffsetY.snapTo((sheetDragOffsetY.value + dragAmount).coerceAtLeast(0f)) }
                             }
                         },
                         onHeaderDragEnd = { lastDelta ->
-                            scope.launch {
-                                if (lastDelta > 16f || sheetDragOffsetY.value > sheetHeightPx * 0.18f) onDismiss()
-                                else sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f))
+                            if (!isDismissing) {
+                                if (lastDelta > 16f || sheetDragOffsetY.value > sheetHeightPx * 0.22f) {
+                                    manager.triggerHapticFeedback(false)
+                                    dismissWithGlide(lastDelta * 90f)
+                                } else {
+                                    scope.launch {
+                                        sheetDragOffsetY.animateTo(0f, spring(stiffness = 620f, dampingRatio = 0.85f))
+                                    }
+                                }
                             }
                         },
                         onHeaderDragCancel = {
-                            scope.launch { sheetDragOffsetY.animateTo(0f, spring(stiffness = 600f, dampingRatio = 0.85f)) }
+                            if (!isDismissing) {
+                                scope.launch {
+                                    sheetDragOffsetY.animateTo(0f, spring(stiffness = 620f, dampingRatio = 0.85f))
+                                }
+                            }
                         },
-                        onDismiss = onDismiss
+                        onDismiss = requestDismiss
                     )
 
                     // Multi-Queue Switcher Strip (Independent Queues + Lock + Last-6 Restore)
@@ -5187,7 +5287,7 @@ fun QueueSheet(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Button(
-                        onClick = onDismiss,
+                        onClick = requestDismiss,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -5231,7 +5331,7 @@ fun QueueSheet(
                 manager = manager,
                 isPlayerSurfaceVisible = true,
                 onRestoreMiniPlayer = {},
-                onOpenFullPlayer = { onDismiss() },
+                onOpenFullPlayer = { requestDismiss() },
                 onDismiss = { showQuickQueuesModal = false }
             )
         }
@@ -6886,7 +6986,7 @@ private fun MiniPlayerProgressLine(
     }
 }
 
-// Option R1: Dead-Center Custom Vector Undo Button with 4-Second Draining Liquid Countdown Ring & Tap Spin
+// Option R1: Dead-Center Symmetric Custom Vector Undo Button with 4-Second Draining Liquid Countdown Ring & Tap Spin
 @Composable
 private fun MiniPlayerUndoRestoreButton(
     snapshotId: String,
@@ -6934,7 +7034,6 @@ private fun MiniPlayerUndoRestoreButton(
             val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
             val topLeft = Offset(inset, inset)
 
-            // Subtle frosted base rim
             drawArc(
                 color = accent.copy(alpha = if (isDark) 0.24f else 0.18f),
                 startAngle = 0f,
@@ -6945,7 +7044,6 @@ private fun MiniPlayerUndoRestoreButton(
                 style = Stroke(width = ringStroke)
             )
 
-            // Active draining countdown progress arc
             val sweep = (360f * countdown.value).coerceIn(0f, 360f)
             if (sweep > 1f) {
                 drawArc(
@@ -6960,7 +7058,7 @@ private fun MiniPlayerUndoRestoreButton(
             }
         }
 
-        // Mathematically Centered Custom Vector Undo Arrow (zero font-padding offset)
+        // Crisp, Symmetric Counter-Clockwise Replay Vector (exact 12-o'clock horizontal arrowhead + 260° arc)
         Canvas(
             modifier = Modifier
                 .size(18.dp)
@@ -6968,41 +7066,31 @@ private fun MiniPlayerUndoRestoreButton(
         ) {
             val w = size.width
             val h = size.height
+            val r = minOf(w, h) * 0.34f
             val cx = w * 0.50f
-            val cy = h * 0.50f
-            val r = minOf(w, h) * 0.37f
+            val cy = h * 0.55f
             val strokeW = 2.1.dp.toPx()
 
-            // Smooth 280° circular arc starting from top-left (-145°) sweeping clockwise
+            // Smooth 260° circular arc starting right inside the arrowhead base (-80°) clockwise to 9 o'clock (180°)
             drawArc(
                 color = accent,
-                startAngle = -145f,
-                sweepAngle = 280f,
+                startAngle = -80f,
+                sweepAngle = 260f,
                 useCenter = false,
                 topLeft = Offset(cx - r, cy - r),
                 size = Size(r * 2f, r * 2f),
                 style = Stroke(width = strokeW, cap = StrokeCap.Round)
             )
 
-            // Crisp counter-clockwise arrowhead anchored exactly at the -145° tip
-            val tipRad = Math.toRadians(-145.0)
-            val tip = Offset(
-                x = cx + (r * cos(tipRad)).toFloat(),
-                y = cy + (r * sin(tipRad)).toFloat()
-            )
-            val wingLen = r * 0.62f
-            val wing1Rad = Math.toRadians(-18.0)
-            val wing2Rad = Math.toRadians(-98.0)
-            val arrowPath = Path().apply {
-                moveTo(tip.x + (wingLen * cos(wing1Rad)).toFloat(), tip.y + (wingLen * sin(wing1Rad)).toFloat())
-                lineTo(tip.x, tip.y)
-                lineTo(tip.x + (wingLen * cos(wing2Rad)).toFloat(), tip.y + (wingLen * sin(wing2Rad)).toFloat())
+            // Perfectly symmetric horizontal arrowhead pointing left at 12 o'clock
+            val tipY = cy - r
+            val arrowHead = Path().apply {
+                moveTo(cx - r * 0.34f, tipY)
+                lineTo(cx + r * 0.22f, tipY - r * 0.44f)
+                lineTo(cx + r * 0.22f, tipY + r * 0.44f)
+                close()
             }
-            drawPath(
-                path = arrowPath,
-                color = accent,
-                style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
+            drawPath(path = arrowHead, color = accent, style = Fill)
         }
     }
 }
@@ -7159,7 +7247,7 @@ fun MiniPlayerDock(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // Option R1: Dead-Center Vector Undo Button with 4-Second Liquid Countdown Ring
+                // Option R1: Dead-Center Symmetric Vector Undo Button with 4-Second Liquid Countdown Ring
                 AnimatedVisibility(
                     visible = undoBanner != null,
                     enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.72f, animationSpec = MelovishMotion.snappySpring()) + expandHorizontally(expandFrom = Alignment.End),

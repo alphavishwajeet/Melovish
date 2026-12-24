@@ -623,6 +623,13 @@ class MusicManager(val context: Context) {
     val parsedArtistsList = mutableStateListOf<ArtistItem>()
     val filteredSortOrders = mutableStateMapOf<String, String>()
 
+    // Single Reactive Source of Truth for Favorites (O(1) lookup, never wiped by stale queue snapshots)
+    val favoriteSongIdsMap = mutableStateMapOf<Long, Boolean>()
+
+    fun isSongFavorite(songId: Long): Boolean {
+        return favoriteSongIdsMap[songId] == true
+    }
+
     // View Modes
     private fun parseGridViewMode(saved: String?): GridViewMode {
         return try {
@@ -1594,8 +1601,10 @@ class MusicManager(val context: Context) {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (isSwitchingAudioOutput) return
                 val currentUri = mediaItem?.localConfiguration?.uri
-                val song = playbackQueue.find { it.uri == currentUri } ?: allSongs.find { it.uri == currentUri }
-                if (song != null) {
+                val matched = playbackQueue.find { it.uri == currentUri } ?: allSongs.find { it.uri == currentUri }
+                if (matched != null) {
+                    val song = (allSongs.find { it.id == matched.id } ?: matched)
+                        .copy(isFavorite = isSongFavorite(matched.id))
                     if (currentSong?.id != song.id) clearAbLoop()
                     currentSong = song
                     currentPosition = 0L
@@ -2483,11 +2492,15 @@ class MusicManager(val context: Context) {
 
             val arr = JSONArray(cachedJson)
             val list = ArrayList<Song>(arr.length())
+            val cachedFavIds = ArrayList<Long>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val id = o.getLong("id")
+                val isFav = o.optBoolean("isFavorite", false) || prefs.getBoolean("fav_$id", false)
+                if (isFav) cachedFavIds.add(id)
                 list.add(
                     Song(
-                        id = o.getLong("id"),
+                        id = id,
                         title = o.getString("title"),
                         artist = o.getString("artist"),
                         album = o.getString("album"),
@@ -2500,7 +2513,7 @@ class MusicManager(val context: Context) {
                         releaseDate = o.optString("releaseDate", ""),
                         playCount = o.optInt("playCount", 0),
                         lastPlayed = o.optLong("lastPlayed", 0L),
-                        isFavorite = o.optBoolean("isFavorite", false),
+                        isFavorite = isFav,
                         customCoverPath = o.optString("customCoverPath", null).takeIf { !it.isNullOrBlank() },
                         audioFormat = o.optString("audioFormat", "MP3"),
                         sampleRateHz = o.optInt("sampleRateHz", 44100),
@@ -2517,10 +2530,15 @@ class MusicManager(val context: Context) {
                 }
 
                 withContext(Dispatchers.Main.immediate) {
+                    cachedFavIds.forEach { favoriteSongIdsMap[it] = true }
+                    val syncedList = list.map { s ->
+                        val fav = isSongFavorite(s.id)
+                        if (s.isFavorite == fav) s else s.copy(isFavorite = fav)
+                    }
                     allSongs.clear()
-                    allSongs.addAll(list)
+                    allSongs.addAll(syncedList)
                     rawStorageSongs.clear()
-                    rawStorageSongs.addAll(list)
+                    rawStorageSongs.addAll(syncedList)
                     libraryVersion++
                     refreshHistory()
                     parsedArtistsList.clear()
@@ -2626,6 +2644,8 @@ class MusicManager(val context: Context) {
         val hiddenAudioSet = hiddenAudioIds.toHashSet()
         val minMs = minDurationFilterSeconds * 1000L
         val playlistsSnapshot = customPlaylists.toList()
+        val favIdsSnapshot = favoriteSongIdsMap.keys.toHashSet()
+        playlistsSnapshot.find { it.name == "Favorites" }?.songIds?.forEach { favIdsSnapshot.add(it) }
 
         managerScope.launch(Dispatchers.IO) {
             try {
@@ -2690,7 +2710,7 @@ class MusicManager(val context: Context) {
 
                         val playCount = (allPrefsSnapshot["play_count_$id"] as? Int) ?: 0
                         val lastPlayed = (allPrefsSnapshot["last_played_$id"] as? Long) ?: 0L
-                        val isFav = (allPrefsSnapshot["fav_$id"] as? Boolean) ?: false
+                        val isFav = ((allPrefsSnapshot["fav_$id"] as? Boolean) == true) || (id in favIdsSnapshot)
                         val customCover = allPrefsSnapshot["custom_cover_$id"] as? String
 
                         val customTitle = (allPrefsSnapshot["custom_title_$id"] as? String) ?: cleanTitle
@@ -2762,6 +2782,9 @@ class MusicManager(val context: Context) {
                 }
 
                 withContext(Dispatchers.Main.immediate) {
+                    for (s in songList) {
+                        if (s.isFavorite) favoriteSongIdsMap[s.id] = true
+                    }
                     val listHasChanged = allSongs.size != visibleSongs.size ||
                         allSongs.size == 250 ||
                         (allSongs.isNotEmpty() && visibleSongs.isNotEmpty() && allSongs.first().id != visibleSongs.first().id)
@@ -2890,36 +2913,39 @@ class MusicManager(val context: Context) {
             setShuffleEnabled(false, fromTopButton = false)
         }
 
+        val liveSong = (allSongs.find { it.id == song.id } ?: song)
+            .copy(isFavorite = isSongFavorite(song.id))
+
         if (!isAlreadyShuffled) {
             originalSequentialQueue = queue.toList()
         }
 
         val effectiveQueue = if (isShuffleOn && !isAlreadyShuffled && queue.size > 1) {
-            val eligibleRest = filterShuffleCandidates(queue, keepSong = song).filter { it.id != song.id }
-            listOf(song) + eligibleRest.shuffled()
+            val eligibleRest = filterShuffleCandidates(queue, keepSong = liveSong).filter { it.id != liveSong.id }
+            listOf(liveSong) + eligibleRest.shuffled()
         } else {
             queue
         }
 
-        val targetIndex = effectiveQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+        val targetIndex = effectiveQueue.indexOfFirst { it.id == liveSong.id }.coerceAtLeast(0)
 
         val isSameQueue = currentSectionName == section &&
             playbackQueue.size == effectiveQueue.size &&
             player.mediaItemCount == effectiveQueue.size &&
             playbackQueue.indices.all { i -> playbackQueue[i].id == effectiveQueue[i].id }
 
-        // Multi-Queue Lock Protection + Last-3 Archive BEFORE mutating currentSong/currentPosition/playbackQueue
+        // Multi-Queue Lock Protection + Last-6 Archive BEFORE mutating currentSong/currentPosition/playbackQueue
         if (!isSameQueue) {
             MelovishMultiQueueManager.onBeforeQueueReplaced(context, this, effectiveQueue, section)
         }
 
-        if (currentSong?.id != song.id) {
+        if (currentSong?.id != liveSong.id) {
             clearAbLoop()
         }
         consecutivePlaybackErrors = 0
-        currentSong = song
+        currentSong = liveSong
         currentPosition = initialPositionMs
-        duration = song.duration
+        duration = liveSong.duration
         isPlaying = true
         shouldResumeAfterInterruption = false
         callEndMonitorJob?.cancel()
@@ -2930,7 +2956,7 @@ class MusicManager(val context: Context) {
 
         currentSectionName = section
         saveLastQueueState(section, effectiveQueue)
-        saveSongPosition(song.id, initialPositionMs)
+        saveSongPosition(liveSong.id, initialPositionMs)
         if (isWaveformSeekbarEnabled) {
             WaveformCacheEngine.prefetchQueue(context, effectiveQueue, targetIndex)
         }
@@ -2941,7 +2967,7 @@ class MusicManager(val context: Context) {
             if (!player.isPlaying) {
                 player.play()
             }
-            recordSongPlayed(song)
+            recordSongPlayed(liveSong)
             applyVolumeNormalization()
             updateNotification()
             return
@@ -2977,7 +3003,7 @@ class MusicManager(val context: Context) {
                     player.volume = 1.0f
                 }
                 player.play()
-                recordSongPlayed(song)
+                recordSongPlayed(liveSong)
                 applyVolumeNormalization()
                 updateNotification()
             }
@@ -3279,15 +3305,17 @@ class MusicManager(val context: Context) {
         if (player.hasNextMediaItem()) {
             val nextIdx = player.nextMediaItemIndex
             if (nextIdx in playbackQueue.indices) {
-                currentSong = playbackQueue[nextIdx]
+                val nextSong = playbackQueue[nextIdx]
+                currentSong = nextSong.copy(isFavorite = isSongFavorite(nextSong.id))
                 currentPosition = 0L
-                duration = playbackQueue[nextIdx].duration
+                duration = nextSong.duration
             }
             player.seekToNextMediaItem()
         } else if (repeatModeState == Player.REPEAT_MODE_ALL && playbackQueue.isNotEmpty()) {
-            currentSong = playbackQueue.first()
+            val firstSong = playbackQueue.first()
+            currentSong = firstSong.copy(isFavorite = isSongFavorite(firstSong.id))
             currentPosition = 0L
-            duration = playbackQueue.first().duration
+            duration = firstSong.duration
             player.seekTo(0, 0L)
         }
         if (isWaveformSeekbarEnabled) {
@@ -3309,9 +3337,10 @@ class MusicManager(val context: Context) {
             clearAbLoop()
             val prevIdx = player.previousMediaItemIndex
             if (prevIdx in playbackQueue.indices) {
-                currentSong = playbackQueue[prevIdx]
+                val prevSong = playbackQueue[prevIdx]
+                currentSong = prevSong.copy(isFavorite = isSongFavorite(prevSong.id))
                 currentPosition = 0L
-                duration = playbackQueue[prevIdx].duration
+                duration = prevSong.duration
             }
             player.seekToPreviousMediaItem()
         }
@@ -3394,21 +3423,58 @@ class MusicManager(val context: Context) {
         MelovishWidgetStore.syncFromManager(context, this)
     }
 
-    fun toggleFavorite(song: Song) {
-        val updatedFav = !song.isFavorite
-        val updatedSong = song.copy(isFavorite = updatedFav)
+    private fun syncFavoriteStateInMemory(songId: Long, isFav: Boolean) {
+        if (isFav) {
+            favoriteSongIdsMap[songId] = true
+        } else {
+            favoriteSongIdsMap.remove(songId)
+        }
 
-        val songIdx = allSongs.indexOfFirst { it.id == song.id }
-        if (songIdx != -1) allSongs[songIdx] = updatedSong
-        val rawIdx = rawStorageSongs.indexOfFirst { it.id == song.id }
-        if (rawIdx != -1) rawStorageSongs[rawIdx] = updatedSong
+        for (i in allSongs.indices) {
+            if (allSongs[i].id == songId && allSongs[i].isFavorite != isFav) {
+                allSongs[i] = allSongs[i].copy(isFavorite = isFav)
+            }
+        }
+        for (i in rawStorageSongs.indices) {
+            if (rawStorageSongs[i].id == songId && rawStorageSongs[i].isFavorite != isFav) {
+                rawStorageSongs[i] = rawStorageSongs[i].copy(isFavorite = isFav)
+            }
+        }
+        var queueChanged = false
+        for (i in playbackQueue.indices) {
+            if (playbackQueue[i].id == songId && playbackQueue[i].isFavorite != isFav) {
+                playbackQueue[i] = playbackQueue[i].copy(isFavorite = isFav)
+                queueChanged = true
+            }
+        }
+        if (originalSequentialQueue.any { it.id == songId && it.isFavorite != isFav }) {
+            originalSequentialQueue = originalSequentialQueue.map { s ->
+                if (s.id == songId) s.copy(isFavorite = isFav) else s
+            }
+        }
+        var historyChanged = false
+        for (i in historySongs.indices) {
+            if (historySongs[i].id == songId && historySongs[i].isFavorite != isFav) {
+                historySongs[i] = historySongs[i].copy(isFavorite = isFav)
+                historyChanged = true
+            }
+        }
+        if (currentSong?.id == songId && currentSong?.isFavorite != isFav) {
+            currentSong = currentSong?.copy(isFavorite = isFav)
+        }
+
         libraryVersion++
-
-        if (currentSong?.id == song.id) currentSong = updatedSong
+        if (queueChanged) queueVersion++
+        if (historyChanged) historyVersion++
 
         managerScope.launch(Dispatchers.IO) {
-            prefs.edit().putBoolean("fav_${song.id}", updatedFav).apply()
+            prefs.edit().putBoolean("fav_$songId", isFav).apply()
         }
+    }
+
+    fun toggleFavorite(song: Song) {
+        val updatedFav = !isSongFavorite(song.id)
+        syncFavoriteStateInMemory(song.id, updatedFav)
 
         val favIndex = customPlaylists.indexOfFirst { it.name == "Favorites" }
         if (favIndex == -1) {
@@ -3647,17 +3713,24 @@ class MusicManager(val context: Context) {
             songIds = listOf(songId).toImmutableList()
         )
         customPlaylists.add(newPl)
+        if (name == "Favorites") {
+            syncFavoriteStateInMemory(songId, true)
+        }
         savePlaylists()
         return newPl
     }
 
     fun createPlaylistAndAddSongs(name: String, songIds: List<Long>): Playlist {
+        val uniqueIds = songIds.distinct()
         val newPl = Playlist(
             id = System.currentTimeMillis().toString(),
             name = name,
-            songIds = songIds.distinct().toImmutableList()
+            songIds = uniqueIds.toImmutableList()
         )
         customPlaylists.add(newPl)
+        if (name == "Favorites") {
+            uniqueIds.forEach { syncFavoriteStateInMemory(it, true) }
+        }
         savePlaylists()
         return newPl
     }
@@ -3705,6 +3778,9 @@ class MusicManager(val context: Context) {
     }
 
     fun removePlaylist(playlist: Playlist) {
+        if (playlist.name == "Favorites") {
+            playlist.songIds.forEach { syncFavoriteStateInMemory(it, false) }
+        }
         customPlaylists.removeAll { it.id == playlist.id }
         savePlaylists()
     }
@@ -3714,6 +3790,9 @@ class MusicManager(val context: Context) {
         if (index != -1 && songId !in playlist.songIds) {
             val updated = playlist.copy(songIds = (playlist.songIds + songId).toImmutableList())
             customPlaylists[index] = updated
+            if (playlist.name == "Favorites") {
+                syncFavoriteStateInMemory(songId, true)
+            }
             savePlaylists()
         }
     }
@@ -3724,6 +3803,9 @@ class MusicManager(val context: Context) {
             val existing = customPlaylists[index]
             val merged = (existing.songIds + songIds).distinct().toImmutableList()
             customPlaylists[index] = existing.copy(songIds = merged)
+            if (playlist.name == "Favorites") {
+                songIds.forEach { syncFavoriteStateInMemory(it, true) }
+            }
             savePlaylists()
         }
     }
@@ -3733,6 +3815,9 @@ class MusicManager(val context: Context) {
         if (index != -1 && songId in playlist.songIds) {
             val updated = playlist.copy(songIds = (playlist.songIds - songId).toImmutableList())
             customPlaylists[index] = updated
+            if (playlist.name == "Favorites") {
+                syncFavoriteStateInMemory(songId, false)
+            }
             savePlaylists()
         }
     }
@@ -4071,16 +4156,16 @@ class MusicManager(val context: Context) {
     private fun applyUpdatedSongsToLists(updatedMap: Map<Long, Song>) {
         if (updatedMap.isEmpty()) return
         for (i in allSongs.indices) {
-            updatedMap[allSongs[i].id]?.let { allSongs[i] = it }
+            updatedMap[allSongs[i].id]?.let { allSongs[i] = it.copy(isFavorite = isSongFavorite(it.id)) }
         }
         for (i in rawStorageSongs.indices) {
-            updatedMap[rawStorageSongs[i].id]?.let { rawStorageSongs[i] = it }
+            updatedMap[rawStorageSongs[i].id]?.let { rawStorageSongs[i] = it.copy(isFavorite = isSongFavorite(it.id)) }
         }
         for (i in playbackQueue.indices) {
-            updatedMap[playbackQueue[i].id]?.let { playbackQueue[i] = it }
+            updatedMap[playbackQueue[i].id]?.let { playbackQueue[i] = it.copy(isFavorite = isSongFavorite(it.id)) }
         }
         currentSong?.id?.let { cid ->
-            updatedMap[cid]?.let { currentSong = it }
+            updatedMap[cid]?.let { currentSong = it.copy(isFavorite = isSongFavorite(it.id)) }
         }
         libraryVersion++
         queueVersion++
@@ -4273,16 +4358,16 @@ class MusicManager(val context: Context) {
                 .putString("custom_date_${task.song.id}", task.newDate)
                 .apply()
 
-            val updated = task.song.copy(
-                title = task.newTitle,
-                artist = task.newArtist,
-                album = task.newAlbum,
-                releaseDate = task.newDate,
-                path = finalPath,
-                customCoverPath = coverPath
-            )
-
             withContext(Dispatchers.Main.immediate) {
+                val updated = task.song.copy(
+                    title = task.newTitle,
+                    artist = task.newArtist,
+                    album = task.newAlbum,
+                    releaseDate = task.newDate,
+                    path = finalPath,
+                    customCoverPath = coverPath,
+                    isFavorite = isSongFavorite(task.song.id)
+                )
                 val index = allSongs.indexOfFirst { it.id == task.song.id }
                 if (index != -1) allSongs[index] = updated
                 val rawIdx = rawStorageSongs.indexOfFirst { it.id == task.song.id }
@@ -4322,14 +4407,24 @@ class MusicManager(val context: Context) {
     }
 
     private fun recordSongPlayed(song: Song) {
-        val updatedCount = song.playCount + 1
+        val baseSong = allSongs.find { it.id == song.id } ?: song
+        val updatedCount = baseSong.playCount + 1
         val updatedTime = System.currentTimeMillis()
-        val updated = song.copy(playCount = updatedCount, lastPlayed = updatedTime)
+        val liveFav = isSongFavorite(song.id)
+        val updated = baseSong.copy(
+            playCount = updatedCount,
+            lastPlayed = updatedTime,
+            isFavorite = liveFav
+        )
 
         val songIdx = allSongs.indexOfFirst { it.id == song.id }
         if (songIdx != -1) allSongs[songIdx] = updated
         val rawIdx = rawStorageSongs.indexOfFirst { it.id == song.id }
         if (rawIdx != -1) rawStorageSongs[rawIdx] = updated
+        for (i in playbackQueue.indices) {
+            if (playbackQueue[i].id == song.id) playbackQueue[i] = updated
+        }
+        if (currentSong?.id == song.id) currentSong = updated
         libraryVersion++
 
         MelovishExtendedStatsEngine.recordTrackPlay(context, song.id)
@@ -4581,6 +4676,7 @@ class MusicManager(val context: Context) {
 
     private fun removeDeletedSongsFromMemory(deletedSongs: List<Song>) {
         val deletedIds = deletedSongs.map { it.id }.toHashSet()
+        deletedIds.forEach { favoriteSongIdsMap.remove(it) }
         allSongs.removeAll { it.id in deletedIds }
         rawStorageSongs.removeAll { it.id in deletedIds }
         playbackQueue.removeAll { it.id in deletedIds }
@@ -4691,12 +4787,13 @@ class MusicManager(val context: Context) {
 
         val songStatsObj = JSONObject()
         rawStorageSongs.toList().forEach { s ->
-            if (s.playCount > 0 || s.isFavorite) {
+            val isFav = isSongFavorite(s.id) || s.isFavorite
+            if (s.playCount > 0 || isFav) {
                 songStatsObj.put(
                     s.id.toString(),
                     JSONObject().apply {
                         put("playCount", s.playCount)
-                        put("isFavorite", s.isFavorite)
+                        put("isFavorite", isFav)
                     }
                 )
             }
@@ -4806,6 +4903,7 @@ class MusicManager(val context: Context) {
                 }
                 customPlaylists.clear()
                 customPlaylists.addAll(restored)
+                restored.find { it.name == "Favorites" }?.songIds?.forEach { favoriteSongIdsMap[it] = true }
                 savePlaylists()
             }
 
@@ -4855,7 +4953,9 @@ class MusicManager(val context: Context) {
                 val map = HashMap<String, Pair<Int, Boolean>>()
                 stats.keys().forEach { idKey ->
                     val st = stats.getJSONObject(idKey)
-                    map[idKey] = st.optInt("playCount", 0) to st.optBoolean("isFavorite", false)
+                    val fav = st.optBoolean("isFavorite", false)
+                    map[idKey] = st.optInt("playCount", 0) to fav
+                    if (fav) idKey.toLongOrNull()?.let { favoriteSongIdsMap[it] = true }
                 }
                 map
             }
@@ -5132,9 +5232,10 @@ class MusicManager(val context: Context) {
             prefs.getStringSet("shuffle_blacklist_songs", emptySet())?.mapNotNull { it.toLongOrNull() } ?: emptyList()
         )
 
-        // Preload all custom folder colors & filtered sort preferences once (zero SharedPreferences I/O on scroll)
+        // Preload custom folder colors, filtered sorts & saved favorite IDs once (O(1) memory reads)
         folderColors.clear()
         filteredSortOrders.clear()
+        favoriteSongIdsMap.clear()
         try {
             val allEntries = prefs.all
             for ((key, value) in allEntries) {
@@ -5147,6 +5248,10 @@ class MusicManager(val context: Context) {
                     val colKey = key.removePrefix("filtered_sort_")
                     if (colKey.isNotEmpty()) {
                         filteredSortOrders[colKey] = value
+                    }
+                } else if (key.startsWith("fav_") && value == true) {
+                    key.removePrefix("fav_").toLongOrNull()?.let { sid ->
+                        favoriteSongIdsMap[sid] = true
                     }
                 }
             }
@@ -5181,6 +5286,9 @@ class MusicManager(val context: Context) {
                             iconColorHex = iconColorHex
                         )
                     )
+                    if (name == "Favorites") {
+                        songIds.forEach { sid -> favoriteSongIdsMap[sid] = true }
+                    }
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
