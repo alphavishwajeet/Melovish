@@ -15,11 +15,12 @@
         android:maxSdkVersion="29"
         tools:ignore="ScopedStorage" />
 
-    <!-- Foreground Service & Media Session Declarations -->
+    <!-- Foreground Service, Media Session & Widget Reboot Persistence -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Audio Routing, Bluetooth Headsets, Haptics & Ringtone Assignment -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -61,7 +62,7 @@
             </intent-filter>
         </activity>
 
-        <!-- MediaPlaybackService: AndroidX MediaSession Lifeline -->
+        <!-- MediaPlaybackService: AndroidX MediaSession & Cold-Start Widget Lifeline -->
         <service
             android:name=".MediaPlaybackService"
             android:foregroundServiceType="mediaPlayback"
@@ -74,10 +75,23 @@
             </intent-filter>
         </service>
 
-        <!-- Jetpack Glance Frosted Home Screen Widgets -->
+        <!-- Reboot & Package-Update Receiver: Immediately Restores All Placed Glass Widgets -->
+        <receiver
+            android:name=".MelovishWidgetBootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Jetpack Glance Luxury Optical Glass Home Screen Widgets -->
         <receiver
             android:name=".MelovishWidget4x1Receiver"
-            android:label="Melovish 4×1 Glass Pill"
+            android:label="Melovish Liquid Pill (4×1)"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -89,7 +103,7 @@
 
         <receiver
             android:name=".MelovishWidget4x2Receiver"
-            android:label="Melovish 4×2 Album Card"
+            android:label="Melovish Liquid Prism (4×2)"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -101,7 +115,7 @@
 
         <receiver
             android:name=".MelovishWidget4x4Receiver"
-            android:label="Melovish 4×4 Studio Hub"
+            android:label="Melovish Poster Dock (4×4)"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -113,7 +127,7 @@
 
         <receiver
             android:name=".MelovishWidgetCustomReceiver"
-            android:label="Melovish Custom Glass"
+            android:label="Melovish Studio Custom (All 5 Styles)"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

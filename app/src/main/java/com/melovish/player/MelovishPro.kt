@@ -58,6 +58,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,6 +71,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,7 +84,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -545,7 +546,7 @@ object PerDeviceEqManager {
 }
 
 // =========================================================================
-// 📌 PER-DEVICE AUTO-EQ FROSTED BOTTOM DIALOG (FULL-SCREEN + STATUS-BAR BLUR)
+// 📌 PER-DEVICE AUTO-EQ FROSTED BOTTOM DIALOG (LIVE 1:1 NESTED BLUR TRACKING)
 // =========================================================================
 
 @UnstableApi
@@ -567,6 +568,7 @@ fun PerDeviceAutoEqSheet(
     var newDeviceName by remember { mutableStateOf("") }
     var newDeviceCategory by remember { mutableStateOf(AutoEqDeviceCategory.BUDS) }
 
+    val innerBlurTracker = remember { ModalBlurTracker() }
     val basicPresets = remember { manager.standardPresetCurves.keys.toList() }
     val proPresets = remember { AudioEffectsManager.pro10BandPresets.keys.toList() }
 
@@ -576,225 +578,110 @@ fun PerDeviceAutoEqSheet(
         expandedDeviceKey = PerDeviceEqManager.activeDeviceKey
     }
 
-    val addDialogBlur by animateDpAsState(
-        targetValue = if (showAddDeviceDialog) 26.dp else 0.dp,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "autoEqAddDialogBlur"
-    )
-
     Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedSheetContainer(
-            manager = manager,
-            onDismiss = { if (!showAddDeviceDialog) onDismiss() },
-            modifier = if (addDialogBlur > 0.5.dp) Modifier.blur(addDialogBlur) else Modifier
-        ) { dismissSheet ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.86f)
-                    .navigationBarsPadding()
-                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                    .background(manager.getCurrentDialogColor())
-                    .border(1.3.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                    .padding(20.dp)
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .padding(bottom = 10.dp)
-                            .width(42.dp)
-                            .height(4.5.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(Color(0xFF64748B).copy(alpha = 0.45f))
-                    )
+        ModalBlurHostBox(
+            tracker = innerBlurTracker,
+            hasFallbackModal = showAddDeviceDialog,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            AnimatedSheetContainer(
+                manager = manager,
+                onDismiss = { if (!showAddDeviceDialog) onDismiss() }
+            ) { dismissSheet ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.86f)
+                        .navigationBarsPadding()
+                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .background(manager.getCurrentDialogColor())
+                        .border(1.3.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .padding(20.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(bottom = 10.dp)
+                                .width(42.dp)
+                                .height(4.5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color(0xFF64748B).copy(alpha = 0.45f))
+                        )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text("Per-Device Auto-EQ", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-                            Text(
-                                text = "Connected: ${PerDeviceEqManager.activeDeviceCategory.icon} ${PerDeviceEqManager.activeDeviceName}",
-                                color = accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                manager.triggerHapticFeedback(false)
-                                newDeviceName = ""
-                                newDeviceCategory = AutoEqDeviceCategory.BUDS
-                                showAddDeviceDialog = true
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.height(36.dp).pressScale()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("+ Add", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        // TOP OF SHEET: MERGED MASTER + SMART AUTO-LEARN SWITCH
-                        item(key = "auto_eq_master_card") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(cardBg)
-                                    .border(
-                                        width = 1.3.dp,
-                                        brush = if (PerDeviceEqManager.isMasterEnabled) accentBorderBrush else glassBorderBrush,
-                                        shape = RoundedCornerShape(20.dp)
-                                    )
-                                    .padding(16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f).padding(end = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("🎛️", fontSize = 22.sp)
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text("Auto-EQ Master Switch", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                        Text(
-                                            text = "Auto-apply & auto-learn saved EQ & Bass profiles when any audio device connects.",
-                                            color = Color(0xFF64748B),
-                                            fontSize = 11.5.sp
-                                        )
-                                    }
-                                }
-                                Switch(
-                                    checked = PerDeviceEqManager.isMasterEnabled,
-                                    onCheckedChange = { enabled ->
-                                        manager.triggerHapticFeedback(true)
-                                        PerDeviceEqManager.setMasterEnabled(context, manager, enabled)
-                                    },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = accent
-                                    )
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text("Per-Device Auto-EQ", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                                Text(
+                                    text = "Connected: ${PerDeviceEqManager.activeDeviceCategory.icon} ${PerDeviceEqManager.activeDeviceName}",
+                                    color = accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                            }
+
+                            Button(
+                                onClick = {
+                                    manager.triggerHapticFeedback(false)
+                                    newDeviceName = ""
+                                    newDeviceCategory = AutoEqDeviceCategory.BUDS
+                                    showAddDeviceDialog = true
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.height(36.dp).pressScale()
+                            ) {
+                                Text("+ Add", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
 
-                        item(key = "auto_eq_devices_header") {
-                            Text(
-                                text = "Audio Device Profiles (${PerDeviceEqManager.profiles.size})",
-                                color = textColor,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(top = 2.dp, start = 2.dp)
-                            )
-                        }
-
-                        items(
-                            items = PerDeviceEqManager.profiles,
-                            key = { it.deviceKey }
-                        ) { profile ->
-                            val isActiveNow = profile.deviceKey == PerDeviceEqManager.activeDeviceKey
-                            val isExpanded = expandedDeviceKey == profile.deviceKey
-                            val effectiveActive = PerDeviceEqManager.isMasterEnabled && profile.isProfileEnabled
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(if (isActiveNow) accent.copy(alpha = 0.12f) else cardBg)
-                                    .border(
-                                        width = if (isActiveNow) 1.5.dp else 1.2.dp,
-                                        brush = if (isActiveNow) accentBorderBrush else glassBorderBrush,
-                                        shape = RoundedCornerShape(18.dp)
-                                    )
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        expandedDeviceKey = if (isExpanded) null else profile.deviceKey
-                                    }
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item(key = "auto_eq_master_card") {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(cardBg)
+                                        .border(
+                                            width = 1.3.dp,
+                                            brush = if (PerDeviceEqManager.isMasterEnabled) accentBorderBrush else glassBorderBrush,
+                                            shape = RoundedCornerShape(20.dp)
+                                        )
+                                        .padding(16.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (isActiveNow) accent.copy(alpha = 0.22f) else cardBg)
-                                                .border(1.dp, if (isActiveNow) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(profile.category.icon, fontSize = 19.sp)
-                                        }
+                                    Row(
+                                        modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("🎛️", fontSize = 22.sp)
                                         Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(
-                                                    text = profile.displayName,
-                                                    color = textColor,
-                                                    fontSize = 15.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false)
-                                                )
-                                                if (isActiveNow) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(6.dp))
-                                                            .background(accent)
-                                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    ) {
-                                                        Text("ACTIVE", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Black)
-                                                    }
-                                                }
-                                            }
-                                            val summary = when {
-                                                !profile.isProfileEnabled -> "EQ Off • Original Audio"
-                                                profile.useProEq -> "Pro 10-Band • ${profile.proPreset} • Bass ${profile.bassBoostPercent}%"
-                                                else -> "Basic 5-Band • ${profile.basicPreset} • Bass ${profile.bassBoostPercent}%"
-                                            }
+                                        Column {
+                                            Text("Auto-EQ Master Switch", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                             Text(
-                                                text = summary,
-                                                color = if (effectiveActive) accent else Color(0xFF64748B),
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                text = "Auto-apply & auto-learn saved EQ & Bass profiles when any audio device connects.",
+                                                color = Color(0xFF64748B),
+                                                fontSize = 11.5.sp
                                             )
                                         }
                                     }
-
-                                    Spacer(modifier = Modifier.width(8.dp))
-
-                                    // Single Merged Per-Device EQ Toggle (ON = Enable EQ on this device, OFF = Disable EQ)
                                     Switch(
-                                        checked = profile.isProfileEnabled,
-                                        onCheckedChange = { checked ->
-                                            manager.triggerHapticFeedback(false)
-                                            PerDeviceEqManager.updateProfile(
-                                                context = context,
-                                                manager = manager,
-                                                updated = profile.copy(isProfileEnabled = checked, eqEnabled = checked),
-                                                applyIfActive = true
-                                            )
+                                        checked = PerDeviceEqManager.isMasterEnabled,
+                                        onCheckedChange = { enabled ->
+                                            manager.triggerHapticFeedback(true)
+                                            PerDeviceEqManager.setMasterEnabled(context, manager, enabled)
                                         },
                                         colors = SwitchDefaults.colors(
                                             checkedThumbColor = Color.White,
@@ -802,178 +689,290 @@ fun PerDeviceAutoEqSheet(
                                         )
                                     )
                                 }
+                            }
 
-                                AnimatedVisibility(
-                                    visible = isExpanded,
-                                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
-                                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                            item(key = "auto_eq_devices_header") {
+                                Text(
+                                    text = "Audio Device Profiles (${PerDeviceEqManager.profiles.size})",
+                                    color = textColor,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = 2.dp, start = 2.dp)
+                                )
+                            }
+
+                            items(
+                                items = PerDeviceEqManager.profiles,
+                                key = { it.deviceKey }
+                            ) { profile ->
+                                val isActiveNow = profile.deviceKey == PerDeviceEqManager.activeDeviceKey
+                                val isExpanded = expandedDeviceKey == profile.deviceKey
+                                val effectiveActive = PerDeviceEqManager.isMasterEnabled && profile.isProfileEnabled
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(if (isActiveNow) accent.copy(alpha = 0.12f) else cardBg)
+                                        .border(
+                                            width = if (isActiveNow) 1.5.dp else 1.2.dp,
+                                            brush = if (isActiveNow) accentBorderBrush else glassBorderBrush,
+                                            shape = RoundedCornerShape(18.dp)
+                                        )
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            expandedDeviceKey = if (isExpanded) null else profile.deviceKey
+                                        }
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (profile.isProfileEnabled) {
-                                            LiquidGlassSegmentedBar(
-                                                items = listOf("Basic 5-Band", "Pro Studio 10-Band"),
-                                                selectedIndex = if (profile.useProEq) 1 else 0,
-                                                onItemSelected = { idx ->
-                                                    PerDeviceEqManager.updateProfile(context, manager, profile.copy(useProEq = idx == 1))
-                                                },
-                                                manager = manager,
-                                                height = 38.dp,
-                                                cornerRadius = 19.dp,
-                                                fontSize = 11.5.sp
-                                            )
-
-                                            val presetList = if (profile.useProEq) proPresets else basicPresets
-                                            val selectedPreset = if (profile.useProEq) profile.proPreset else profile.basicPreset
-
-                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                items(presetList, key = { "${profile.deviceKey}_$it" }) { preset ->
-                                                    val isSel = selectedPreset == preset
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(10.dp))
-                                                            .background(if (isSel) accent else cardBg)
-                                                            .border(
-                                                                1.1.dp,
-                                                                if (isSel) accentBorderBrush else glassBorderBrush,
-                                                                RoundedCornerShape(10.dp)
-                                                            )
-                                                            .clickable {
-                                                                manager.triggerHapticFeedback(false)
-                                                                val updated = if (profile.useProEq) {
-                                                                    profile.copy(proPreset = preset)
-                                                                } else {
-                                                                    profile.copy(basicPreset = preset)
-                                                                }
-                                                                PerDeviceEqManager.updateProfile(context, manager, updated)
-                                                            }
-                                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                                    ) {
-                                                        Text(preset, color = if (isSel) Color.White else textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(if (isActiveNow) accent.copy(alpha = 0.22f) else cardBg)
+                                                    .border(1.dp, if (isActiveNow) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(profile.category.icon, fontSize = 19.sp)
+                                            }
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Text(
+                                                        text = profile.displayName,
+                                                        color = textColor,
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    if (isActiveNow) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .background(accent)
+                                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        ) {
+                                                            Text("ACTIVE", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Black)
+                                                        }
                                                     }
                                                 }
-                                            }
-
-                                            Column {
-                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                    Text("Bass Boost", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                                    Text("${profile.bassBoostPercent}%", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                val summary = when {
+                                                    !profile.isProfileEnabled -> "EQ Off • Original Audio"
+                                                    profile.useProEq -> "Pro 10-Band • ${profile.proPreset} • Bass ${profile.bassBoostPercent}%"
+                                                    else -> "Basic 5-Band • ${profile.basicPreset} • Bass ${profile.bassBoostPercent}%"
                                                 }
-                                                MelovishPillSlider(
-                                                    value = profile.bassBoostPercent.toFloat(),
-                                                    valueRange = 0f..100f,
-                                                    onValueChange = { v ->
-                                                        val pct = v.roundToInt().coerceIn(0, 100)
-                                                        if (pct != profile.bassBoostPercent) {
-                                                            PerDeviceEqManager.updateProfile(context, manager, profile.copy(bassBoostPercent = pct))
-                                                        }
-                                                    },
-                                                    accent = accent,
-                                                    isDark = isDark,
-                                                    dotCount = 10
+                                                Text(
+                                                    text = summary,
+                                                    color = if (effectiveActive) accent else Color(0xFF64748B),
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
+                                        }
 
-                                            Column {
-                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                    Text("3D Surround (Virtualizer)", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                                    Text("${profile.virtualizerPercent}%", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                                }
-                                                MelovishPillSlider(
-                                                    value = profile.virtualizerPercent.toFloat(),
-                                                    valueRange = 0f..100f,
-                                                    onValueChange = { v ->
-                                                        val pct = v.roundToInt().coerceIn(0, 100)
-                                                        if (pct != profile.virtualizerPercent) {
-                                                            PerDeviceEqManager.updateProfile(context, manager, profile.copy(virtualizerPercent = pct))
-                                                        }
-                                                    },
-                                                    accent = accent,
-                                                    isDark = isDark,
-                                                    dotCount = 10
+                                        Spacer(modifier = Modifier.width(8.dp))
+
+                                        Switch(
+                                            checked = profile.isProfileEnabled,
+                                            onCheckedChange = { checked ->
+                                                manager.triggerHapticFeedback(false)
+                                                PerDeviceEqManager.updateProfile(
+                                                    context = context,
+                                                    manager = manager,
+                                                    updated = profile.copy(isProfileEnabled = checked, eqEnabled = checked),
+                                                    applyIfActive = true
                                                 )
-                                            }
+                                            },
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = Color.White,
+                                                checkedTrackColor = accent
+                                            )
+                                        )
+                                    }
 
-                                            if (profile.useProEq) {
+                                    AnimatedVisibility(
+                                        visible = isExpanded,
+                                        enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                                        exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            if (profile.isProfileEnabled) {
+                                                LiquidGlassSegmentedBar(
+                                                    items = listOf("Basic 5-Band", "Pro Studio 10-Band"),
+                                                    selectedIndex = if (profile.useProEq) 1 else 0,
+                                                    onItemSelected = { idx ->
+                                                        PerDeviceEqManager.updateProfile(context, manager, profile.copy(useProEq = idx == 1))
+                                                    },
+                                                    manager = manager,
+                                                    height = 38.dp,
+                                                    cornerRadius = 19.dp,
+                                                    fontSize = 11.5.sp
+                                                )
+
+                                                val presetList = if (profile.useProEq) proPresets else basicPresets
+                                                val selectedPreset = if (profile.useProEq) profile.proPreset else profile.basicPreset
+
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    items(presetList, key = { "${profile.deviceKey}_$it" }) { preset ->
+                                                        val isSel = selectedPreset == preset
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(if (isSel) accent else cardBg)
+                                                                .border(
+                                                                    1.1.dp,
+                                                                    if (isSel) accentBorderBrush else glassBorderBrush,
+                                                                    RoundedCornerShape(10.dp)
+                                                                )
+                                                                .clickable {
+                                                                    manager.triggerHapticFeedback(false)
+                                                                    val updated = if (profile.useProEq) {
+                                                                        profile.copy(proPreset = preset)
+                                                                    } else {
+                                                                        profile.copy(basicPreset = preset)
+                                                                    }
+                                                                    PerDeviceEqManager.updateProfile(context, manager, updated)
+                                                                }
+                                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                                        ) {
+                                                            Text(preset, color = if (isSel) Color.White else textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                        }
+                                                    }
+                                                }
+
                                                 Column {
                                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                        Text("Pro Preamp Gain", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                                        Text(
-                                                            String.format(Locale.US, "%+.1f dB", profile.proPreampDb),
-                                                            color = accent,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
+                                                        Text("Bass Boost", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                        Text("${profile.bassBoostPercent}%", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                                     }
                                                     MelovishPillSlider(
-                                                        value = profile.proPreampDb,
-                                                        valueRange = -12f..12f,
+                                                        value = profile.bassBoostPercent.toFloat(),
+                                                        valueRange = 0f..100f,
                                                         onValueChange = { v ->
-                                                            val db = (v * 2f).roundToInt() / 2f
-                                                            if (db != profile.proPreampDb) {
-                                                                PerDeviceEqManager.updateProfile(context, manager, profile.copy(proPreampDb = db))
+                                                            val pct = v.roundToInt().coerceIn(0, 100)
+                                                            if (pct != profile.bassBoostPercent) {
+                                                                PerDeviceEqManager.updateProfile(context, manager, profile.copy(bassBoostPercent = pct))
                                                             }
                                                         },
                                                         accent = accent,
                                                         isDark = isDark,
-                                                        dotCount = 8
+                                                        dotCount = 10
                                                     )
                                                 }
-                                            }
-                                        }
 
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Button(
-                                                onClick = {
-                                                    manager.triggerHapticFeedback(true)
-                                                    val snapped = PerDeviceEqManager.snapshotCurrentEqAsProfile(
-                                                        deviceKey = profile.deviceKey,
-                                                        displayName = profile.displayName,
-                                                        category = profile.category,
-                                                        isProfileEnabled = profile.isProfileEnabled
-                                                    )
-                                                    PerDeviceEqManager.updateProfile(context, manager, snapped, applyIfActive = false)
-                                                    Toast.makeText(context, "Saved live EQ to ${profile.displayName}", Toast.LENGTH_SHORT).show()
-                                                },
-                                                colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                                                border = BorderStroke(1.1.dp, glassBorderBrush),
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(1f).height(40.dp).pressScale()
-                                            ) {
-                                                Text("Save Live EQ", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                            }
-
-                                            Button(
-                                                onClick = {
-                                                    manager.triggerHapticFeedback(true)
-                                                    PerDeviceEqManager.applyProfileToManager(context, manager, profile, showToast = true)
-                                                },
-                                                colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(1f).height(40.dp).pressScale()
-                                            ) {
-                                                Text("Apply Now", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                            }
-
-                                            if (profile.deviceKey != "builtin::phone_speaker") {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(40.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(Color(0x1AEF4444))
-                                                        .border(1.dp, Color(0x55EF4444), RoundedCornerShape(10.dp))
-                                                        .bounceClick {
-                                                            manager.triggerHapticFeedback(true)
-                                                            PerDeviceEqManager.deleteProfile(context, profile.deviceKey)
+                                                Column {
+                                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                        Text("3D Surround (Virtualizer)", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                        Text("${profile.virtualizerPercent}%", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                    MelovishPillSlider(
+                                                        value = profile.virtualizerPercent.toFloat(),
+                                                        valueRange = 0f..100f,
+                                                        onValueChange = { v ->
+                                                            val pct = v.roundToInt().coerceIn(0, 100)
+                                                            if (pct != profile.virtualizerPercent) {
+                                                                PerDeviceEqManager.updateProfile(context, manager, profile.copy(virtualizerPercent = pct))
+                                                            }
                                                         },
-                                                    contentAlignment = Alignment.Center
+                                                        accent = accent,
+                                                        isDark = isDark,
+                                                        dotCount = 10
+                                                    )
+                                                }
+
+                                                if (profile.useProEq) {
+                                                    Column {
+                                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                            Text("Pro Preamp Gain", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                            Text(
+                                                                String.format(Locale.US, "%+.1f dB", profile.proPreampDb),
+                                                                color = accent,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                        MelovishPillSlider(
+                                                            value = profile.proPreampDb,
+                                                            valueRange = -12f..12f,
+                                                            onValueChange = { v ->
+                                                                val db = (v * 2f).roundToInt() / 2f
+                                                                if (db != profile.proPreampDb) {
+                                                                    PerDeviceEqManager.updateProfile(context, manager, profile.copy(proPreampDb = db))
+                                                                }
+                                                            },
+                                                            accent = accent,
+                                                            isDark = isDark,
+                                                            dotCount = 8
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        manager.triggerHapticFeedback(true)
+                                                        val snapped = PerDeviceEqManager.snapshotCurrentEqAsProfile(
+                                                            deviceKey = profile.deviceKey,
+                                                            displayName = profile.displayName,
+                                                            category = profile.category,
+                                                            isProfileEnabled = profile.isProfileEnabled
+                                                        )
+                                                        PerDeviceEqManager.updateProfile(context, manager, snapped, applyIfActive = false)
+                                                        Toast.makeText(context, "Saved live EQ to ${profile.displayName}", Toast.LENGTH_SHORT).show()
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                                    border = BorderStroke(1.1.dp, glassBorderBrush),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.weight(1f).height(40.dp).pressScale()
                                                 ) {
-                                                    Text("🗑", fontSize = 15.sp)
+                                                    Text("Save Live EQ", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                                }
+
+                                                Button(
+                                                    onClick = {
+                                                        manager.triggerHapticFeedback(true)
+                                                        PerDeviceEqManager.applyProfileToManager(context, manager, profile, showToast = true)
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.weight(1f).height(40.dp).pressScale()
+                                                ) {
+                                                    Text("Apply Now", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                                }
+
+                                                if (profile.deviceKey != "builtin::phone_speaker") {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(40.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(Color(0x1AEF4444))
+                                                            .border(1.dp, Color(0x55EF4444), RoundedCornerShape(10.dp))
+                                                            .bounceClick {
+                                                                manager.triggerHapticFeedback(true)
+                                                                PerDeviceEqManager.deleteProfile(context, profile.deviceKey)
+                                                            },
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text("🗑", fontSize = 15.sp)
+                                                    }
                                                 }
                                             }
                                         }
@@ -981,94 +980,96 @@ fun PerDeviceAutoEqSheet(
                                 }
                             }
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Button(
-                        onClick = dismissSheet,
-                        modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
-                        colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                        border = BorderStroke(1.2.dp, glassBorderBrush),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text("Close", color = textColor, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = dismissSheet,
+                            modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
+                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                            border = BorderStroke(1.2.dp, glassBorderBrush),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Close", color = textColor, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
         }
 
-        if (showAddDeviceDialog) {
-            AnimatedCenterDialog(manager = manager, onDismiss = { showAddDeviceDialog = false }) { dismissDialog ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth(0.90f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(manager.getCurrentDialogColor())
-                        .border(1.3.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Text("Add Audio Device Profile", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
-                    OutlinedTextField(
-                        value = newDeviceName,
-                        onValueChange = { newDeviceName = it },
-                        placeholder = { Text("e.g., boAt Buds, Car Audio...", color = Color(0xFF64748B)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = textColor,
-                            unfocusedTextColor = textColor,
-                            focusedContainerColor = cardBg,
-                            unfocusedContainerColor = cardBg,
-                            focusedBorderColor = accent,
-                            unfocusedBorderColor = manager.getCurrentBorderColor(),
-                            cursorColor = accent
+        CompositionLocalProvider(LocalModalBlurTracker provides innerBlurTracker) {
+            if (showAddDeviceDialog) {
+                AnimatedCenterDialog(manager = manager, onDismiss = { showAddDeviceDialog = false }) { dismissDialog ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth(0.90f)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(manager.getCurrentDialogColor())
+                            .border(1.3.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text("Add Audio Device Profile", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                        OutlinedTextField(
+                            value = newDeviceName,
+                            onValueChange = { newDeviceName = it },
+                            placeholder = { Text("e.g., boAt Buds, Car Audio...", color = Color(0xFF64748B)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = textColor,
+                                unfocusedTextColor = textColor,
+                                focusedContainerColor = cardBg,
+                                unfocusedContainerColor = cardBg,
+                                focusedBorderColor = accent,
+                                unfocusedBorderColor = manager.getCurrentBorderColor(),
+                                cursorColor = accent
+                            )
                         )
-                    )
-                    LiquidGlassSegmentedBar(
-                        items = listOf("Buds", "Speaker", "Wired"),
-                        selectedIndex = when (newDeviceCategory) {
-                            AutoEqDeviceCategory.SPEAKER -> 1
-                            AutoEqDeviceCategory.WIRED -> 2
-                            else -> 0
-                        },
-                        onItemSelected = { idx ->
-                            newDeviceCategory = when (idx) {
-                                1 -> AutoEqDeviceCategory.SPEAKER
-                                2 -> AutoEqDeviceCategory.WIRED
-                                else -> AutoEqDeviceCategory.BUDS
-                            }
-                        },
-                        manager = manager,
-                        height = 38.dp,
-                        cornerRadius = 19.dp,
-                        fontSize = 12.sp
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = dismissDialog,
-                            modifier = Modifier.weight(1f).height(44.dp).pressScale(),
-                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                            border = BorderStroke(1.2.dp, glassBorderBrush),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
-                        }
-                        Button(
-                            onClick = {
-                                if (newDeviceName.isNotBlank()) {
-                                    manager.triggerHapticFeedback(true)
-                                    val added = PerDeviceEqManager.addManualDeviceProfile(context, newDeviceName, newDeviceCategory)
-                                    expandedDeviceKey = added.deviceKey
-                                    dismissDialog()
+                        LiquidGlassSegmentedBar(
+                            items = listOf("Buds", "Speaker", "Wired"),
+                            selectedIndex = when (newDeviceCategory) {
+                                AutoEqDeviceCategory.SPEAKER -> 1
+                                AutoEqDeviceCategory.WIRED -> 2
+                                else -> 0
+                            },
+                            onItemSelected = { idx ->
+                                newDeviceCategory = when (idx) {
+                                    1 -> AutoEqDeviceCategory.SPEAKER
+                                    2 -> AutoEqDeviceCategory.WIRED
+                                    else -> AutoEqDeviceCategory.BUDS
                                 }
                             },
-                            modifier = Modifier.weight(1f).height(44.dp).pressScale(),
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("Add", color = Color.White, fontWeight = FontWeight.Bold)
+                            manager = manager,
+                            height = 38.dp,
+                            cornerRadius = 19.dp,
+                            fontSize = 12.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = dismissDialog,
+                                modifier = Modifier.weight(1f).height(44.dp).pressScale(),
+                                colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                                border = BorderStroke(1.2.dp, glassBorderBrush),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = {
+                                    if (newDeviceName.isNotBlank()) {
+                                        manager.triggerHapticFeedback(true)
+                                        val added = PerDeviceEqManager.addManualDeviceProfile(context, newDeviceName, newDeviceCategory)
+                                        expandedDeviceKey = added.deviceKey
+                                        dismissDialog()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).height(44.dp).pressScale(),
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Add", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -1292,7 +1293,6 @@ object MelovishExtendedStatsEngine {
             StatsTimePeriod.MONTHLY -> {
                 val cal = Calendar.getInstance()
                 cal.add(Calendar.DAY_OF_YEAR, -29)
-                // Group 30 days into 6 clean 5-day bars
                 for (block in 0 until 6) {
                     var blockSec = 0L
                     val blockLabel = "W${block + 1}"
@@ -1345,7 +1345,6 @@ object MelovishExtendedStatsEngine {
                 for (s in allSongs) {
                     if (s.playCount > 0) periodSongPlays[s.id] = s.playCount
                 }
-                // Show last 6 months trend for All-Time chart
                 val cal = Calendar.getInstance()
                 cal.set(Calendar.DAY_OF_MONTH, 1)
                 cal.add(Calendar.MONTH, -5)
@@ -1357,7 +1356,6 @@ object MelovishExtendedStatsEngine {
             }
         }
 
-        // Graceful fallback to all-time library play counts if period has no fresh play ticks yet
         val effectivePlays = if (periodSongPlays.isNotEmpty()) {
             periodSongPlays
         } else {
@@ -1368,14 +1366,12 @@ object MelovishExtendedStatsEngine {
 
         val totalPlays = effectivePlays.values.sum()
 
-        // Top Track
         val topTrackEntry = effectivePlays.entries
             .filter { songById.containsKey(it.key) }
             .maxByOrNull { it.value }
         val topSong = topTrackEntry?.let { songById[it.key] }
         val topSongPlays = topTrackEntry?.value ?: 0
 
-        // Top Artist
         val artistScores = HashMap<String, Pair<Int, Song?>>()
         if (parsedArtists.isNotEmpty()) {
             for (art in parsedArtists) {
@@ -1396,7 +1392,6 @@ object MelovishExtendedStatsEngine {
         }
         val topArtist = artistScores.entries.maxByOrNull { it.value.first }
 
-        // Top Folder
         val folderScores = HashMap<String, Int>()
         effectivePlays.forEach { (sid, cnt) ->
             val s = songById[sid] ?: return@forEach
@@ -1422,9 +1417,6 @@ object MelovishExtendedStatsEngine {
         )
     }
 
-    /**
-     * Renders a crisp 1080×1350 Liquid Glass Melovish Wrapped PNG card and shares it directly via MediaStore URI.
-     */
     suspend fun renderAndShareStatsCard(
         context: Context,
         summary: ListeningStatsSummary,
@@ -1439,7 +1431,6 @@ object MelovishExtendedStatsEngine {
         try {
             val canvas = AndroidCanvas(bmp)
 
-            // 1. Rich Atmospheric Background Gradient
             val bgTop = if (isDark) 0xFF0A0F1E.toInt() else 0xFFF4F7FB.toInt()
             val bgBot = if (isDark) 0xFF03050B.toInt() else 0xFFE2E8F0.toInt()
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1447,7 +1438,6 @@ object MelovishExtendedStatsEngine {
             }
             canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
 
-            // 2. Soft Accent Glow Orbs
             val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = (accentArgb and 0x00FFFFFF) or 0x44000000
             }
@@ -1455,7 +1445,6 @@ object MelovishExtendedStatsEngine {
             orbPaint.color = (accentArgb and 0x00FFFFFF) or 0x2E000000
             canvas.drawCircle(w * 0.86f, h * 0.80f, 380f, orbPaint)
 
-            // 3. Main Frosted Glass Outer Card
             val cardRect = RectF(64f, 74f, w - 64f, h - 74f)
             val cardFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (isDark) 0xCC0F172A.toInt() else 0xDDFFFFFF.toInt()
@@ -1493,11 +1482,9 @@ object MelovishExtendedStatsEngine {
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
             }
 
-            // Brand + Period Header
             canvas.drawText("MELOVISH WRAPPED • ${summary.period.label.uppercase(Locale.ENGLISH)}", 118f, 166f, pTitle)
             canvas.drawText(profileName.take(26), 118f, 224f, pMed)
 
-            // Big Listening Time Hero + Streak
             val timeStr = ListeningStatsManager.formatDuration(summary.totalListeningSec)
             canvas.drawText(timeStr, 118f, 344f, pBig)
             canvas.drawText(
@@ -1507,7 +1494,6 @@ object MelovishExtendedStatsEngine {
                 pSub
             )
 
-            // Sub-card 1: Top Track with Album Art
             val trackCard = RectF(112f, 450f, w - 112f, 670f)
             val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = subCardColor }
             canvas.drawRoundRect(trackCard, 34f, 34f, subPaint)
@@ -1534,7 +1520,6 @@ object MelovishExtendedStatsEngine {
                 pSub
             )
 
-            // Sub-card 2 & 3: Top Artist & Top Folder side by side
             val leftMini = RectF(112f, 700f, (w / 2f) - 16f, 900f)
             val rightMini = RectF((w / 2f) + 16f, 700f, w - 112f, 900f)
             canvas.drawRoundRect(leftMini, 34f, 34f, subPaint)
@@ -1550,7 +1535,6 @@ object MelovishExtendedStatsEngine {
             canvas.drawText(foldName, (w / 2f) + 48f, 814f, pMed)
             canvas.drawText("${summary.topFolderPlays} plays", (w / 2f) + 48f, 862f, pSub)
 
-            // Activity Mini Bar Chart
             val chartBox = RectF(112f, 932f, w - 112f, 1170f)
             canvas.drawRoundRect(chartBox, 34f, 34f, subPaint)
             val points = summary.chartPoints
@@ -1574,7 +1558,6 @@ object MelovishExtendedStatsEngine {
                 }
             }
 
-            // Footer Stamp
             val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = secondaryText
                 textSize = 26f
@@ -1582,7 +1565,6 @@ object MelovishExtendedStatsEngine {
             }
             canvas.drawText("Listened offline with Melovish Music Player", w / 2f, h - 108f, footerPaint)
 
-            // Save via MediaStore (Zero extra permissions on Android 10+)
             val filename = "Melovish_Stats_${summary.period.label}_${System.currentTimeMillis()}.png"
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, filename)
@@ -1763,7 +1745,6 @@ fun ListeningStatsSummaryDialog(
                             Text("Calculating insights...", color = Color(0xFF64748B))
                         }
                     } else {
-                        // Hero Stats Row
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1790,7 +1771,6 @@ fun ListeningStatsSummaryDialog(
                             )
                         }
 
-                        // Activity Bar Chart
                         if (activeSummary.chartPoints.isNotEmpty()) {
                             Column(
                                 modifier = Modifier
@@ -1827,7 +1807,6 @@ fun ListeningStatsSummaryDialog(
                             }
                         }
 
-                        // Top Track Card
                         if (activeSummary.topSong != null) {
                             Row(
                                 modifier = Modifier
@@ -1884,7 +1863,6 @@ fun ListeningStatsSummaryDialog(
                             }
                         }
 
-                        // Top Artist & Top Folder Row
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1944,7 +1922,6 @@ fun ListeningStatsSummaryDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Option B: 1-Tap Shareable Wrapped PNG Card + Close
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2032,7 +2009,7 @@ private fun StatsHeroGlassTile(
 }
 
 // =========================================================================
-// 📌 3. MULTI-QUEUE + LOCK QUEUE + LAST-6 RESTORE + S1 SMOOTH HANDOFF
+// 📌 3. MULTI-QUEUE ENGINE (RENAME, + ADD SONGS/PLAYLISTS/FOLDERS, LOCK, LAST-6)
 // =========================================================================
 
 @Immutable
@@ -2112,12 +2089,6 @@ object MelovishMultiQueueManager {
 
     fun getActiveSlot(): NamedQueueSlot? = queues.find { it.id == activeQueueId } ?: queues.firstOrNull()
 
-    /**
-     * Hook called inside MusicManager.playSong() right before replacing playbackQueue.
-     * - Protects 🔒 Locked queues by automatically switching to Main before loading new tracks.
-     * - Archives the replaced queue into the Last-6 Playing Queues ring buffer.
-     * - Triggers the 4-second in-MiniPlayer ↺ undo action (Option 1B).
-     */
     fun onBeforeQueueReplaced(
         context: Context,
         manager: MusicManager,
@@ -2139,7 +2110,6 @@ object MelovishMultiQueueManager {
         val oldSongId = manager.currentSong?.id
         val oldPos = manager.currentPosition.coerceAtLeast(0L)
 
-        // 1. Archive replaced queue into Last-6 history
         val snapshot = RecentQueueSnapshot(
             id = "rec_${System.currentTimeMillis()}",
             label = oldSection,
@@ -2150,7 +2120,6 @@ object MelovishMultiQueueManager {
         )
         pushRecentSnapshot(snapshot)
 
-        // 2. Option C: If current queue is LOCKED, preserve it intact & switch active slot to Main!
         val protectedByLock = activeSlot?.isLocked == true
         if (protectedByLock && activeSlot != null) {
             updateSlotData(
@@ -2167,7 +2136,6 @@ object MelovishMultiQueueManager {
             Toast.makeText(context, "🔒 ${activeSlot.name} locked — switched to ${unlockedTarget.name}", Toast.LENGTH_SHORT).show()
         }
 
-        // 3. Update active slot with incoming queue
         updateSlotData(
             slotId = activeQueueId,
             songIds = newIds.take(500).toImmutableList(),
@@ -2176,7 +2144,6 @@ object MelovishMultiQueueManager {
             sectionName = incomingSection
         )
 
-        // 4. Arm 4-second in-MiniPlayer ↺ undo button (Option 1B)
         if (oldIds.size >= 2) {
             showUndoBanner(
                 QueueUndoBannerState(
@@ -2267,7 +2234,103 @@ object MelovishMultiQueueManager {
         )
         queues.add(slot)
         persistAsync()
+        MelovishWidgetStore.requestAllWidgetsRefresh(context)
         return slot
+    }
+
+    fun renameQueue(context: Context, manager: MusicManager, slotId: String, newName: String): Boolean {
+        init(context)
+        val clean = newName.trim()
+        if (clean.isEmpty()) return false
+        val idx = queues.indexOfFirst { it.id == slotId }
+        if (idx == -1) return false
+        queues[idx] = queues[idx].copy(
+            name = clean,
+            sectionName = clean,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        if (activeQueueId == slotId) {
+            manager.currentSectionName = clean
+        }
+        persistAsync()
+        MelovishWidgetStore.syncFromManager(context, manager)
+        return true
+    }
+
+    /**
+     * Adds songs (from Songs, Playlists, or Folders) directly into any independent queue slot.
+     * Syncs live with MusicManager if the edited slot is currently active.
+     */
+    fun addSongsToQueueSlot(
+        context: Context,
+        manager: MusicManager,
+        slotId: String,
+        songs: List<Song>
+    ): Int {
+        init(context)
+        if (songs.isEmpty()) return 0
+        val idx = queues.indexOfFirst { it.id == slotId }
+        if (idx == -1) return 0
+        val slot = queues[idx]
+
+        val existingSet = if (slotId == activeQueueId && manager.playbackQueue.isNotEmpty()) {
+            manager.playbackQueue.map { it.id }.toHashSet()
+        } else {
+            slot.songIds.toHashSet()
+        }
+
+        val toAdd = songs.filter { existingSet.add(it.id) }
+        if (toAdd.isEmpty()) return 0
+
+        if (slotId == activeQueueId && manager.playbackQueue.isNotEmpty()) {
+            manager.addSongsToQueue(toAdd)
+            return toAdd.size
+        }
+
+        val mergedIds = (slot.songIds + toAdd.map { it.id }).distinct().take(500).toImmutableList()
+        queues[idx] = slot.copy(
+            songIds = mergedIds,
+            currentSongId = slot.currentSongId ?: mergedIds.firstOrNull(),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        persistAsync()
+        MelovishWidgetStore.requestAllWidgetsRefresh(context)
+        return toAdd.size
+    }
+
+    fun removeSongFromQueueSlot(
+        context: Context,
+        manager: MusicManager,
+        slotId: String,
+        songId: Long
+    ): Boolean {
+        init(context)
+        val idx = queues.indexOfFirst { it.id == slotId }
+        if (idx == -1) return false
+
+        if (slotId == activeQueueId && manager.playbackQueue.isNotEmpty()) {
+            val qIdx = manager.playbackQueue.indexOfFirst { it.id == songId }
+            if (qIdx != -1) {
+                if (manager.currentSong?.id == songId) {
+                    Toast.makeText(context, "Currently playing track cannot be removed", Toast.LENGTH_SHORT).show()
+                    return false
+                }
+                return manager.removeQueueItem(qIdx) != null
+            }
+        }
+
+        val slot = queues[idx]
+        if (songId !in slot.songIds) return false
+        val updatedIds = slot.songIds.filter { it != songId }.toImmutableList()
+        queues[idx] = slot.copy(
+            songIds = updatedIds,
+            currentSongId = if (slot.currentSongId == songId) updatedIds.firstOrNull() else slot.currentSongId,
+            positionMs = if (slot.currentSongId == songId) 0L else slot.positionMs,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        persistAsync()
+        MelovishWidgetStore.requestAllWidgetsRefresh(context)
+        return true
     }
 
     fun toggleLockQueue(context: Context, slotId: String) {
@@ -2287,12 +2350,79 @@ object MelovishMultiQueueManager {
             activeQueueId = MAIN_QUEUE_ID
         }
         persistAsync()
+        MelovishWidgetStore.requestAllWidgetsRefresh(context)
     }
 
     /**
-     * Option S1: Resolves queue tracks on Dispatchers.Default in parallel with the sheet's 150ms glide exit,
-     * then starts playback smoothly on Main right after the exit completes (zero main-thread stutter).
+     * Switches to [slotId] and immediately starts playing [targetSongId] inside that queue.
      */
+    fun playSpecificSongInQueueSmooth(
+        context: Context,
+        manager: MusicManager,
+        slotId: String,
+        targetSongId: Long,
+        delayMs: Long = 175L,
+        onReadyOnMain: () -> Unit = {}
+    ) {
+        init(context)
+        val target = queues.find { it.id == slotId } ?: return
+        val appContext = context.applicationContext
+
+        if (slotId != activeQueueId) {
+            syncActiveQueueFromManager(appContext, manager)
+        }
+        val allSongsSnap = manager.allSongs.toList()
+        val liveActiveQueueSnap = if (slotId == activeQueueId && manager.playbackQueue.isNotEmpty()) {
+            manager.playbackQueue.toList()
+        } else {
+            emptyList()
+        }
+        val startMs = System.currentTimeMillis()
+
+        activeSwitchJob?.cancel()
+        activeSwitchJob = switchScope.launch {
+            val resolvedSongs = if (liveActiveQueueSnap.isNotEmpty()) {
+                liveActiveQueueSnap
+            } else {
+                val byId = HashMap<Long, Song>(allSongsSnap.size)
+                for (s in allSongsSnap) byId[s.id] = s
+                target.songIds.mapNotNull { byId[it] }
+            }
+
+            val remaining = (delayMs - (System.currentTimeMillis() - startMs)).coerceAtLeast(0L)
+            if (remaining > 0L) delay(remaining)
+
+            withContext(Dispatchers.Main.immediate) {
+                activeQueueId = target.id
+                persistAsync()
+                if (resolvedSongs.isEmpty()) return@withContext
+
+                val chosenSong = resolvedSongs.find { it.id == targetSongId } ?: resolvedSongs.first()
+                onReadyOnMain()
+                isInternalSwitch = true
+                try {
+                    manager.playSong(
+                        song = chosenSong,
+                        queue = resolvedSongs,
+                        section = target.sectionName.ifBlank { target.name },
+                        initialPositionMs = 0L,
+                        preserveShuffleState = false,
+                        isAlreadyShuffled = true
+                    )
+                    updateSlotData(
+                        slotId = target.id,
+                        songIds = resolvedSongs.map { it.id }.toImmutableList(),
+                        currentSongId = chosenSong.id,
+                        positionMs = 0L,
+                        sectionName = target.sectionName.ifBlank { target.name }
+                    )
+                } finally {
+                    isInternalSwitch = false
+                }
+            }
+        }
+    }
+
     fun switchToQueueSmooth(
         context: Context,
         manager: MusicManager,
@@ -2304,7 +2434,6 @@ object MelovishMultiQueueManager {
         val target = queues.find { it.id == slotId } ?: return
         val appContext = context.applicationContext
 
-        // Snapshot state safely on Main before offloading resolution
         syncActiveQueueFromManager(appContext, manager)
         val allSongsSnap = manager.allSongs.toList()
         val startMs = System.currentTimeMillis()
@@ -2326,7 +2455,7 @@ object MelovishMultiQueueManager {
                 persistAsync()
 
                 if (resolvedSongs.isEmpty()) {
-                    Toast.makeText(appContext, "Switched to empty queue \"${target.name}\"", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(appContext, "Switched to empty queue \"${target.name}\" — tap + Add", Toast.LENGTH_SHORT).show()
                     return@withContext
                 }
 
@@ -2358,10 +2487,6 @@ object MelovishMultiQueueManager {
         return true
     }
 
-    /**
-     * Option 2A + S1: Resumes the already-active queue cleanly after dismissing the sheet.
-     * Restores the MiniPlayer and resumes from the exact paused timestamp.
-     */
     fun resumeActiveQueueSmooth(
         context: Context,
         manager: MusicManager,
@@ -2369,7 +2494,6 @@ object MelovishMultiQueueManager {
         onReadyOnMain: () -> Unit = {}
     ) {
         init(context)
-        val appContext = context.applicationContext
         val activeSlot = getActiveSlot()
         val hasCurrentSong = manager.currentSong != null
         val allSongsSnap = if (hasCurrentSong) emptyList() else manager.allSongs.toList()
@@ -2417,9 +2541,6 @@ object MelovishMultiQueueManager {
         }
     }
 
-    /**
-     * Option S1: Off-thread track resolution + smooth dismiss-first restore from Last-6 history or MiniPlayer ↺ undo.
-     */
     fun restoreRecentQueueSmooth(
         context: Context,
         manager: MusicManager,
@@ -2457,7 +2578,6 @@ object MelovishMultiQueueManager {
                     return@withContext
                 }
 
-                // Archive outgoing queue so user can toggle back and forth cleanly
                 if (currentLiveSnap.isNotEmpty() && currentLiveSnap.map { it.id } != snap.songIds) {
                     pushRecentSnapshot(
                         RecentQueueSnapshot(
@@ -2720,7 +2840,6 @@ fun MultiQueueSwitcherBar(
             }
         }
 
-        // + New & Last-6 Recent Queues Pill
         item(key = "mq_manage_recent_pill") {
             Row(
                 modifier = Modifier
@@ -2749,7 +2868,7 @@ fun MultiQueueSwitcherBar(
 }
 
 // =========================================================================
-// 📌 GLOBAL QUICK QUEUES & LAST-6 RESTORE SHEET (OPTION 2A + OPTION S1)
+// 📌 GLOBAL QUICK QUEUES SHEET (RENAME + ADD SONGS/PLAYLISTS/FOLDERS + TRACK PICKER)
 // =========================================================================
 
 @UnstableApi
@@ -2770,23 +2889,748 @@ fun QuickQueuesGlobalSheet(
 
     var isCreating by remember { mutableStateOf(false) }
     var newQueueName by remember { mutableStateOf("") }
-    var seedWithCurrent by remember { mutableStateOf(true) }
+    var seedWithCurrent by remember { mutableStateOf(false) }
     var isActionPending by remember { mutableStateOf(false) }
+
+    var expandedQueueSlotId by remember { mutableStateOf<String?>(null) }
+    var renamingSlot by remember { mutableStateOf<NamedQueueSlot?>(null) }
+    var addContentSlotId by remember { mutableStateOf<String?>(null) }
+
+    val innerBlurTracker = remember { ModalBlurTracker() }
+    val songsById = remember(manager.libraryVersion) { manager.allSongs.associateBy { it.id } }
 
     LaunchedEffect(Unit) {
         MelovishMultiQueueManager.init(context)
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
+        ModalBlurHostBox(
+            tracker = innerBlurTracker,
+            hasFallbackModal = renamingSlot != null || addContentSlotId != null,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            AnimatedSheetContainer(
+                manager = manager,
+                onDismiss = {
+                    if (renamingSlot == null && addContentSlotId == null) onDismiss()
+                }
+            ) { dismissSheet ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.84f)
+                        .imePadding()
+                        .navigationBarsPadding()
+                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .background(manager.getCurrentDialogColor())
+                        .border(1.3.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .padding(20.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(bottom = 10.dp)
+                                .width(42.dp)
+                                .height(4.5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color(0xFF64748B).copy(alpha = 0.45f))
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text("Queues & Recent History", color = textColor, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("Create, rename, add songs/playlists & pick any track to play.", color = Color(0xFF64748B), fontSize = 11.5.sp)
+                            }
+                            Button(
+                                onClick = {
+                                    manager.triggerHapticFeedback(false)
+                                    isCreating = !isCreating
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.height(36.dp).pressScale()
+                            ) {
+                                Text(if (isCreating) "Cancel" else "+ New", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = isCreating,
+                            enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
+                            exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(cardBg)
+                                    .border(1.1.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = newQueueName,
+                                    onValueChange = { newQueueName = it },
+                                    placeholder = { Text("e.g., Workout, Night Chill, Drive...", color = Color(0xFF64748B)) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = textColor,
+                                        unfocusedTextColor = textColor,
+                                        focusedContainerColor = cardBg,
+                                        unfocusedContainerColor = cardBg,
+                                        focusedBorderColor = accent,
+                                        unfocusedBorderColor = manager.getCurrentBorderColor(),
+                                        cursorColor = accent
+                                    )
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text("Clone current queue tracks", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = if (seedWithCurrent) "Copies your current queue" else "Starts empty & opens Songs/Playlists picker",
+                                            color = Color(0xFF64748B),
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                    Switch(
+                                        checked = seedWithCurrent,
+                                        onCheckedChange = { seedWithCurrent = it },
+                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        val clean = newQueueName.trim()
+                                        if (clean.isNotEmpty()) {
+                                            manager.triggerHapticFeedback(true)
+                                            val seed = if (seedWithCurrent) manager.playbackQueue.toList() else emptyList()
+                                            val created = MelovishMultiQueueManager.createNewQueue(context, clean, seed)
+                                            newQueueName = ""
+                                            isCreating = false
+                                            if (!seedWithCurrent) {
+                                                addContentSlotId = created.id
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(42.dp).pressScale()
+                                ) {
+                                    Text(
+                                        text = if (seedWithCurrent) "Create Queue" else "Create & Pick Songs",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            item(key = "qq_active_hdr") {
+                                Text("Independent Queues (${MelovishMultiQueueManager.queues.size})", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            items(MelovishMultiQueueManager.queues, key = { it.id }) { slot ->
+                                val isActive = slot.id == MelovishMultiQueueManager.activeQueueId
+                                val isActivelyPlaying = isActive && manager.isPlaying && isPlayerSurfaceVisible
+                                val isExpanded = expandedQueueSlotId == slot.id
+
+                                val slotSongs = remember(slot.songIds, isActive, manager.queueVersion, manager.libraryVersion) {
+                                    if (isActive && manager.playbackQueue.isNotEmpty()) {
+                                        manager.playbackQueue.toList()
+                                    } else {
+                                        slot.songIds.mapNotNull { songsById[it] }
+                                    }
+                                }
+                                val trackCount = slotSongs.size
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(if (isActive) accent.copy(alpha = 0.14f) else cardBg)
+                                        .border(1.2.dp, if (isActive) accentBorderBrush else glassBorderBrush, RoundedCornerShape(18.dp))
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                if (isActionPending) return@clickable
+                                                if (trackCount == 0) {
+                                                    manager.triggerHapticFeedback(false)
+                                                    addContentSlotId = slot.id
+                                                    return@clickable
+                                                }
+                                                isActionPending = true
+                                                manager.triggerHapticFeedback(true)
+                                                if (!isActive) {
+                                                    dismissSheet()
+                                                    MelovishMultiQueueManager.switchToQueueSmooth(
+                                                        context = context,
+                                                        manager = manager,
+                                                        slotId = slot.id,
+                                                        delayMs = 175L,
+                                                        onReadyOnMain = onRestoreMiniPlayer
+                                                    )
+                                                } else if (!isActivelyPlaying) {
+                                                    dismissSheet()
+                                                    MelovishMultiQueueManager.resumeActiveQueueSmooth(
+                                                        context = context,
+                                                        manager = manager,
+                                                        delayMs = 175L,
+                                                        onReadyOnMain = onRestoreMiniPlayer
+                                                    )
+                                                } else {
+                                                    dismissSheet()
+                                                    onOpenFullPlayer()
+                                                }
+                                            },
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    text = slot.name,
+                                                    color = if (isActive) accent else textColor,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (isActive) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(if (isActivelyPlaying) accent else accent.copy(alpha = 0.18f))
+                                                            .then(
+                                                                if (!isActivelyPlaying) Modifier.border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                                                else Modifier
+                                                            )
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = if (isActivelyPlaying) "PLAYING" else "ACTIVE",
+                                                            color = if (isActivelyPlaying) Color.White else accent,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Black
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            val subLine = when {
+                                                trackCount == 0 -> "Empty queue • Tap to add songs"
+                                                isActive && !isActivelyPlaying -> "$trackCount tracks • Tap to resume${if (slot.isLocked) " • 🔒" else ""}"
+                                                slot.isLocked -> "$trackCount tracks • 🔒 Protected"
+                                                else -> "$trackCount tracks • Tap to switch"
+                                            }
+                                            Text(
+                                                text = subLine,
+                                                color = Color(0xFF64748B),
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        // Compact Glass Action Strip: + Add, Rename, Lock, Delete
+                                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .height(32.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(accent.copy(alpha = 0.20f))
+                                                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                                    .bounceClick {
+                                                        manager.triggerHapticFeedback(false)
+                                                        addContentSlotId = slot.id
+                                                    }
+                                                    .padding(horizontal = 9.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("+ Add", color = accent, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .background(cardBg)
+                                                    .border(1.dp, glassBorderBrush, CircleShape)
+                                                    .bounceClick {
+                                                        manager.triggerHapticFeedback(false)
+                                                        renamingSlot = slot
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("✏️", fontSize = 12.sp)
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (slot.isLocked) accent.copy(alpha = 0.22f) else cardBg)
+                                                    .border(1.dp, if (slot.isLocked) accentBorderBrush else glassBorderBrush, CircleShape)
+                                                    .bounceClick {
+                                                        manager.triggerHapticFeedback(false)
+                                                        MelovishMultiQueueManager.toggleLockQueue(context, slot.id)
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(if (slot.isLocked) "🔒" else "🔓", fontSize = 13.sp)
+                                            }
+
+                                            if (slot.id != MelovishMultiQueueManager.MAIN_QUEUE_ID) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(32.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0x1AEF4444))
+                                                        .border(1.dp, Color(0x55EF4444), CircleShape)
+                                                        .bounceClick {
+                                                            manager.triggerHapticFeedback(true)
+                                                            if (expandedQueueSlotId == slot.id) expandedQueueSlotId = null
+                                                            MelovishMultiQueueManager.deleteQueue(context, slot.id)
+                                                        },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text("🗑", fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Expandable Song Picker Pill inside every non-empty queue card
+                                    if (trackCount > 0) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isExpanded) accent.copy(alpha = 0.14f) else cardBg.copy(alpha = 0.72f))
+                                                .border(1.dp, if (isExpanded) accent.copy(alpha = 0.45f) else glassBorderBrush, RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    expandedQueueSlotId = if (isExpanded) null else slot.id
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (isExpanded) "Hide tracks ($trackCount)" else "Pick any track to play ($trackCount)",
+                                                color = if (isExpanded) accent else textColor.copy(alpha = 0.80f),
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = if (isExpanded) "▴" else "▾",
+                                                color = if (isExpanded) accent else Color(0xFF64748B),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                    }
+
+                                    AnimatedVisibility(
+                                        visible = isExpanded && slotSongs.isNotEmpty(),
+                                        enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(130)),
+                                        exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(100))
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            slotSongs.take(15).forEachIndexed { idx, song ->
+                                                val isThisSongNow = isActive && manager.currentSong?.id == song.id
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(if (isThisSongNow) accent.copy(alpha = 0.22f) else cardBg)
+                                                        .border(
+                                                            1.dp,
+                                                            if (isThisSongNow) accentBorderBrush else glassBorderBrush,
+                                                            RoundedCornerShape(12.dp)
+                                                        )
+                                                        .pressScale()
+                                                        .clickable {
+                                                            if (isActionPending) return@clickable
+                                                            isActionPending = true
+                                                            manager.triggerHapticFeedback(true)
+                                                            dismissSheet()
+                                                            MelovishMultiQueueManager.playSpecificSongInQueueSmooth(
+                                                                context = context,
+                                                                manager = manager,
+                                                                slotId = slot.id,
+                                                                targetSongId = song.id,
+                                                                delayMs = 175L,
+                                                                onReadyOnMain = onRestoreMiniPlayer
+                                                            )
+                                                        }
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = if (isThisSongNow) "▶" else "${idx + 1}.",
+                                                        color = if (isThisSongNow) accent else Color(0xFF64748B),
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        modifier = Modifier.width(24.dp)
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = song.title,
+                                                            color = if (isThisSongNow) accent else textColor,
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = if (isThisSongNow) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = song.artist.ifBlank { "Unknown Artist" },
+                                                            color = Color(0xFF64748B),
+                                                            fontSize = 10.5.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    if (!isThisSongNow) {
+                                                        Text(
+                                                            text = "✕",
+                                                            color = Color(0xFF94A3B8),
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier
+                                                                .bounceClick {
+                                                                    manager.triggerHapticFeedback(false)
+                                                                    MelovishMultiQueueManager.removeSongFromQueueSlot(context, manager, slot.id, song.id)
+                                                                }
+                                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (slotSongs.size > 15) {
+                                                Text(
+                                                    text = "+${slotSongs.size - 15} more tracks inside this queue",
+                                                    color = Color(0xFF64748B),
+                                                    fontSize = 11.sp,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item(key = "qq_recent_hdr") {
+                                Text(
+                                    text = "🕒 Last 6 Playing Queues",
+                                    color = textColor,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = 8.dp)
+                                )
+                            }
+
+                            if (MelovishMultiQueueManager.recentQueues.isEmpty()) {
+                                item(key = "qq_recent_empty") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(cardBg)
+                                            .border(1.1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                            .padding(18.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Previous queues are saved automatically whenever you play a new folder or playlist.",
+                                            color = Color(0xFF64748B),
+                                            fontSize = 12.sp,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(MelovishMultiQueueManager.recentQueues, key = { it.id }) { snap ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(cardBg)
+                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                            .pressScale()
+                                            .clickable {
+                                                if (isActionPending) return@clickable
+                                                isActionPending = true
+                                                manager.triggerHapticFeedback(true)
+                                                dismissSheet()
+                                                MelovishMultiQueueManager.restoreRecentQueueSmooth(
+                                                    context = context,
+                                                    manager = manager,
+                                                    snapshotId = snap.id,
+                                                    delayMs = 175L,
+                                                    onReadyOnMain = onRestoreMiniPlayer
+                                                )
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = snap.label,
+                                                color = textColor,
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${snap.songIds.size} tracks • ${formatRelativeAgo(snap.savedAtMs)} • Resume ${formatTime(snap.positionMs)}",
+                                                color = Color(0xFF64748B),
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(accent)
+                                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("Restore", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = dismissSheet,
+                            modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
+                            colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                            border = BorderStroke(1.2.dp, glassBorderBrush),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Close", color = textColor, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inner Modals (Rename Queue + Add Songs/Playlists/Folders) blur QuickQueuesGlobalSheet 1:1
+        CompositionLocalProvider(LocalModalBlurTracker provides innerBlurTracker) {
+            renamingSlot?.let { targetSlot ->
+                QueueRenameDialog(
+                    manager = manager,
+                    currentName = targetSlot.name,
+                    onConfirm = { newName ->
+                        if (MelovishMultiQueueManager.renameQueue(context, manager, targetSlot.id, newName)) {
+                            Toast.makeText(context, "Renamed queue to \"$newName\"", Toast.LENGTH_SHORT).show()
+                        }
+                        renamingSlot = null
+                    },
+                    onDismiss = { renamingSlot = null }
+                )
+            }
+
+            addContentSlotId?.let { targetId ->
+                val liveSlot = MelovishMultiQueueManager.queues.find { it.id == targetId }
+                if (liveSlot != null) {
+                    QueueAddContentSheet(
+                        manager = manager,
+                        slot = liveSlot,
+                        onDismiss = { addContentSlotId = null }
+                    )
+                } else {
+                    addContentSlotId = null
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 📌 FROSTED GLASS RENAME QUEUE DIALOG
+// =========================================================================
+
+@UnstableApi
+@Composable
+private fun QueueRenameDialog(
+    manager: MusicManager,
+    currentName: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
+    val accent = manager.accentColor
+    var draftName by remember(currentName) { mutableStateOf(currentName) }
+
+    AnimatedCenterDialog(manager = manager, onDismiss = onDismiss) { dismissDialog ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.90f)
+                .clip(RoundedCornerShape(24.dp))
+                .background(manager.getCurrentDialogColor())
+                .border(1.4.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Rename Queue", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+            OutlinedTextField(
+                value = draftName,
+                onValueChange = { draftName = it },
+                placeholder = { Text("Enter queue name...", color = Color(0xFF64748B)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = textColor,
+                    unfocusedTextColor = textColor,
+                    focusedContainerColor = cardBg,
+                    unfocusedContainerColor = cardBg,
+                    focusedBorderColor = accent,
+                    unfocusedBorderColor = manager.getCurrentBorderColor(),
+                    cursorColor = accent
+                )
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = dismissDialog,
+                    modifier = Modifier.weight(1f).height(46.dp).pressScale(),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
+                    border = BorderStroke(1.2.dp, glassBorderBrush),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = {
+                        val trimmed = draftName.trim()
+                        if (trimmed.isNotEmpty()) {
+                            manager.triggerHapticFeedback(true)
+                            onConfirm(trimmed)
+                        }
+                    },
+                    enabled = draftName.isNotBlank(),
+                    modifier = Modifier.weight(1f).height(46.dp).pressScale(enabled = draftName.isNotBlank()),
+                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 📌 FROSTED GLASS ADD TO QUEUE SHEET (SONGS / PLAYLISTS / FOLDERS)
+// =========================================================================
+
+@UnstableApi
+@Composable
+private fun QueueAddContentSheet(
+    manager: MusicManager,
+    slot: NamedQueueSlot,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val textColor = manager.getCurrentTextColor()
+    val cardBg = manager.getCurrentSurfaceColor()
+    val glassBorderBrush = manager.getGlassBorderBrush()
+    val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val isActiveSlot = slot.id == MelovishMultiQueueManager.activeQueueId
+    val existingIds = remember(slot.songIds, isActiveSlot, manager.queueVersion) {
+        if (isActiveSlot && manager.playbackQueue.isNotEmpty()) {
+            manager.playbackQueue.map { it.id }.toHashSet()
+        } else {
+            slot.songIds.toHashSet()
+        }
+    }
+
+    val filteredSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
+        initialValue = persistentListOf(),
+        searchQuery,
+        manager.libraryVersion
+    ) {
+        val q = searchQuery.trim()
+        val snap = manager.allSongs.toList()
+        if (q.isNotEmpty()) delay(70L)
+        value = withContext(Dispatchers.Default) {
+            if (q.isEmpty()) snap.toImmutableList()
+            else snap.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.artist.contains(q, ignoreCase = true) ||
+                    it.album.contains(q, ignoreCase = true)
+            }.toImmutableList()
+        }
+    }
+
+    val folderSummary by produceState<Pair<ImmutableList<String>, Map<String, Int>>>(
+        initialValue = persistentListOf<String>() to emptyMap(),
+        manager.libraryVersion
+    ) {
+        val snap = manager.allSongs.toList()
+        value = withContext(Dispatchers.Default) {
+            val counts = HashMap<String, Int>()
+            for (s in snap) counts[s.folderName] = (counts[s.folderName] ?: 0) + 1
+            counts.keys.sortedBy { it.lowercase(Locale.getDefault()) }.toImmutableList() to counts
+        }
+    }
+    val folders = folderSummary.first
+    val folderCounts = folderSummary.second
+    val playlists = remember(manager.customPlaylists.size) { manager.customPlaylists.toList() }
+
     AnimatedSheetContainer(manager = manager, onDismiss = onDismiss) { dismissSheet ->
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.78f)
+                .fillMaxHeight(0.86f)
                 .imePadding()
                 .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(manager.getCurrentDialogColor())
-                .border(1.3.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.4.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .padding(20.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -2805,316 +3649,259 @@ fun QuickQueuesGlobalSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                        Text("Queues & Recent History", color = textColor, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("Switch independent queues or restore your last 6 sessions.", color = Color(0xFF64748B), fontSize = 11.5.sp)
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Add to \"${slot.name}\"",
+                            color = textColor,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${existingIds.size} track(s) currently in queue",
+                            color = accent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                     Button(
-                        onClick = {
-                            manager.triggerHapticFeedback(false)
-                            isCreating = !isCreating
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        onClick = dismissSheet,
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent),
                         modifier = Modifier.height(36.dp).pressScale()
                     ) {
-                        Text(if (isCreating) "Cancel" else "+ New", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = isCreating,
-                    enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
-                    exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(cardBg)
-                            .border(1.1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = newQueueName,
-                            onValueChange = { newQueueName = it },
-                            placeholder = { Text("e.g., Workout, Night Chill, Drive...", color = Color(0xFF64748B)) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = textColor,
-                                unfocusedTextColor = textColor,
-                                focusedContainerColor = cardBg,
-                                unfocusedContainerColor = cardBg,
-                                focusedBorderColor = accent,
-                                unfocusedBorderColor = manager.getCurrentBorderColor(),
-                                cursorColor = accent
-                            )
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Clone current queue tracks", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                            Switch(
-                                checked = seedWithCurrent,
-                                onCheckedChange = { seedWithCurrent = it },
-                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                val clean = newQueueName.trim()
-                                if (clean.isNotEmpty()) {
-                                    manager.triggerHapticFeedback(true)
-                                    val seed = if (seedWithCurrent) manager.playbackQueue.toList() else emptyList()
-                                    MelovishMultiQueueManager.createNewQueue(context, clean, seed)
-                                    newQueueName = ""
-                                    isCreating = false
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().height(42.dp).pressScale()
-                        ) {
-                            Text("Create Queue", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    item(key = "qq_active_hdr") {
-                        Text("Independent Queues (${MelovishMultiQueueManager.queues.size})", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    items(MelovishMultiQueueManager.queues, key = { it.id }) { slot ->
-                        val isActive = slot.id == MelovishMultiQueueManager.activeQueueId
-                        val isActivelyPlaying = isActive && manager.isPlaying && isPlayerSurfaceVisible
-                        val trackCount = if (isActive) manager.playbackQueue.size else slot.songIds.size
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (isActive) accent.copy(alpha = 0.16f) else cardBg)
-                                .border(1.2.dp, if (isActive) accentBorderBrush else glassBorderBrush, RoundedCornerShape(16.dp))
-                                .pressScale()
-                                .clickable {
-                                    if (isActionPending) return@clickable
-                                    isActionPending = true
-                                    manager.triggerHapticFeedback(true)
-                                    if (!isActive) {
-                                        // Option S1: Dismiss first at 120Hz, resolve off-thread, hand off smoothly
-                                        dismissSheet()
-                                        MelovishMultiQueueManager.switchToQueueSmooth(
-                                            context = context,
-                                            manager = manager,
-                                            slotId = slot.id,
-                                            delayMs = 175L,
-                                            onReadyOnMain = onRestoreMiniPlayer
-                                        )
-                                    } else if (!isActivelyPlaying) {
-                                        // Option 2A + S1: Active but paused or MiniPlayer dismissed -> restore MiniPlayer & resume exact spot
-                                        dismissSheet()
-                                        MelovishMultiQueueManager.resumeActiveQueueSmooth(
-                                            context = context,
-                                            manager = manager,
-                                            delayMs = 175L,
-                                            onReadyOnMain = onRestoreMiniPlayer
-                                        )
-                                    } else {
-                                        // Already playing with player visible -> dismiss and open Full Player
-                                        dismissSheet()
-                                        onOpenFullPlayer()
-                                    }
-                                }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = slot.name,
-                                        color = if (isActive) accent else textColor,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        maxLines = 1
-                                    )
-                                    if (isActive) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(if (isActivelyPlaying) accent else accent.copy(alpha = 0.18f))
-                                                .then(
-                                                    if (!isActivelyPlaying) Modifier.border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                                                    else Modifier
-                                                )
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = if (isActivelyPlaying) "PLAYING" else "ACTIVE",
-                                                color = if (isActivelyPlaying) Color.White else accent,
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Black
-                                            )
-                                        }
-                                    }
-                                }
-                                val subLine = when {
-                                    isActive && !isActivelyPlaying -> "$trackCount tracks • Tap to resume${if (slot.isLocked) " • 🔒" else ""}"
-                                    slot.isLocked -> "$trackCount tracks • 🔒 Protected"
-                                    else -> "$trackCount tracks"
-                                }
-                                Text(
-                                    text = subLine,
-                                    color = Color(0xFF64748B),
-                                    fontSize = 11.5.sp
-                                )
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(if (slot.isLocked) accent.copy(alpha = 0.22f) else cardBg)
-                                        .border(1.dp, if (slot.isLocked) accentBorderBrush else glassBorderBrush, CircleShape)
-                                        .bounceClick {
-                                            manager.triggerHapticFeedback(false)
-                                            MelovishMultiQueueManager.toggleLockQueue(context, slot.id)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(if (slot.isLocked) "🔒" else "🔓", fontSize = 14.sp)
-                                }
-
-                                if (slot.id != MelovishMultiQueueManager.MAIN_QUEUE_ID) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0x1AEF4444))
-                                            .border(1.dp, Color(0x55EF4444), CircleShape)
-                                            .bounceClick {
-                                                manager.triggerHapticFeedback(true)
-                                                MelovishMultiQueueManager.deleteQueue(context, slot.id)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("🗑", fontSize = 13.sp)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item(key = "qq_recent_hdr") {
-                        Text(
-                            text = "🕒 Last 6 Playing Queues",
-                            color = textColor,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
-                    }
-
-                    if (MelovishMultiQueueManager.recentQueues.isEmpty()) {
-                        item(key = "qq_recent_empty") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(cardBg)
-                                    .border(1.1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                                    .padding(18.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Previous queues are saved automatically whenever you play a new folder or playlist.",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 12.sp,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    } else {
-                        items(MelovishMultiQueueManager.recentQueues, key = { it.id }) { snap ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                                    .pressScale()
-                                    .clickable {
-                                        if (isActionPending) return@clickable
-                                        isActionPending = true
-                                        manager.triggerHapticFeedback(true)
-                                        // Option S1: Dismiss first at 120Hz, resolve off-thread, restore smoothly
-                                        dismissSheet()
-                                        MelovishMultiQueueManager.restoreRecentQueueSmooth(
-                                            context = context,
-                                            manager = manager,
-                                            snapshotId = snap.id,
-                                            delayMs = 175L,
-                                            onReadyOnMain = onRestoreMiniPlayer
-                                        )
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = snap.label,
-                                        color = textColor,
-                                        fontSize = 14.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${snap.songIds.size} tracks • ${formatRelativeAgo(snap.savedAtMs)} • Resume ${formatTime(snap.positionMs)}",
-                                        color = Color(0xFF64748B),
-                                        fontSize = 11.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(accent)
-                                        .padding(horizontal = 11.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Restore", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                                }
-                            }
-                        }
+                        Text("Done", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
-                Button(
-                    onClick = dismissSheet,
-                    modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
-                    colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                    border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("Close", color = textColor, fontWeight = FontWeight.Bold)
+
+                LiquidGlassSegmentedBar(
+                    items = listOf("Songs", "Playlists", "Folders"),
+                    selectedIndex = selectedTab,
+                    onItemSelected = { selectedTab = it },
+                    manager = manager,
+                    height = 40.dp,
+                    cornerRadius = 20.dp,
+                    fontSize = 12.sp
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = { fadeIn(tween(130)) togetherWith fadeOut(tween(100)) },
+                    modifier = Modifier.weight(1f),
+                    label = "queueAddContentTabAnim"
+                ) { tab ->
+                    when (tab) {
+                        0 -> {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    placeholder = { Text("Search songs or artists...", color = Color(0xFF64748B), fontSize = 13.sp) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = textColor,
+                                        unfocusedTextColor = textColor,
+                                        focusedContainerColor = cardBg,
+                                        unfocusedContainerColor = cardBg,
+                                        focusedBorderColor = accent,
+                                        unfocusedBorderColor = manager.getCurrentBorderColor(),
+                                        cursorColor = accent
+                                    ),
+                                    trailingIcon = {
+                                        if (searchQuery.isNotEmpty()) {
+                                            Text(
+                                                text = "✕",
+                                                color = Color(0xFF64748B),
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clickable { searchQuery = "" }
+                                                    .padding(8.dp)
+                                            )
+                                        }
+                                    }
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                LazyColumn(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(bottom = 12.dp)
+                                ) {
+                                    items(
+                                        items = filteredSongs,
+                                        key = { it.id },
+                                        contentType = { "queue_add_song_row" }
+                                    ) { song ->
+                                        val isInQueue = song.id in existingIds
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(if (isInQueue) accent.copy(alpha = 0.14f) else cardBg)
+                                                .border(
+                                                    1.1.dp,
+                                                    if (isInQueue) accentBorderBrush else glassBorderBrush,
+                                                    RoundedCornerShape(14.dp)
+                                                )
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    if (isInQueue) {
+                                                        MelovishMultiQueueManager.removeSongFromQueueSlot(context, manager, slot.id, song.id)
+                                                    } else {
+                                                        MelovishMultiQueueManager.addSongsToQueueSlot(context, manager, slot.id, listOf(song))
+                                                    }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = song.title,
+                                                    color = if (isInQueue) accent else textColor,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = if (isInQueue) FontWeight.Bold else FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${formatFileSize(song.size)} • ${song.artist.ifBlank { "Unknown Artist" }}",
+                                                    color = Color(0xFF64748B),
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(24.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (isInQueue) accent else Color.Transparent)
+                                                    .border(1.5.dp, if (isInQueue) accent else Color(0xFF64748B), CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (isInQueue) {
+                                                    Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        1 -> {
+                            if (playlists.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("No playlists created yet.", color = Color(0xFF64748B), fontSize = 13.sp)
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(bottom = 12.dp)
+                                ) {
+                                    items(playlists, key = { it.id }) { pl ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(cardBg)
+                                                .border(1.1.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                                GlassmorphicFolderIcon(folderColor = Color(pl.iconColorHex), modifier = Modifier.size(32.dp))
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column {
+                                                    Text(pl.name, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text("${pl.songIds.size} tracks", color = Color(0xFF64748B), fontSize = 11.5.sp)
+                                                }
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    manager.triggerHapticFeedback(true)
+                                                    val idSet = pl.songIds.toHashSet()
+                                                    val plSongs = manager.allSongs.filter { it.id in idSet }
+                                                    val added = MelovishMultiQueueManager.addSongsToQueueSlot(context, manager, slot.id, plSongs)
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (added > 0) "Added $added track(s) from \"${pl.name}\"" else "All tracks from \"${pl.name}\" already in queue",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.height(34.dp).pressScale()
+                                            ) {
+                                                Text("+ Add All", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(bottom = 12.dp)
+                            ) {
+                                items(folders, key = { it }) { folderName ->
+                                    val count = folderCounts[folderName] ?: 0
+                                    val folderColor = manager.getFolderColor(folderName)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(cardBg)
+                                            .border(1.1.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                            GlassmorphicFolderIcon(folderColor = folderColor, modifier = Modifier.size(32.dp))
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Column {
+                                                Text(folderName, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("$count tracks", color = Color(0xFF64748B), fontSize = 11.5.sp)
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                manager.triggerHapticFeedback(true)
+                                                val folderSongs = manager.allSongs.filter { it.folderName == folderName }
+                                                val added = MelovishMultiQueueManager.addSongsToQueueSlot(context, manager, slot.id, folderSongs)
+                                                Toast.makeText(
+                                                    context,
+                                                    if (added > 0) "Added $added track(s) from \"$folderName\"" else "All tracks from \"$folderName\" already in queue",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.height(34.dp).pressScale()
+                                        ) {
+                                            Text("+ Add All", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

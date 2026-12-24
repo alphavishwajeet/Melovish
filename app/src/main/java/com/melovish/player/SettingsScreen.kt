@@ -914,7 +914,7 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column {
                                             Text("Home Screen Widgets", color = textColor, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
-                                            Text("Customize 4×1, 4×2, 4×4 & resizable glass widgets.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                            Text("Custom glass & live light", color = Color(0xFF64748B), fontSize = 12.sp)
                                         }
                                     }
                                     Button(
