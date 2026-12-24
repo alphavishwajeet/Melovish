@@ -12,11 +12,14 @@
 -keep class * extends androidx.media3.common.audio.BaseAudioProcessor { *; }
 
 # =========================================================================
-# 📌 JETPACK GLANCE HOME SCREEN WIDGETS & ACTION CALLBACKS
+# 📌 JETPACK GLANCE HOME SCREEN WIDGETS, RECEIVERS & ACTION CALLBACKS
 # =========================================================================
 -keep class * extends androidx.glance.appwidget.GlanceAppWidgetReceiver { *; }
 -keep class * extends androidx.glance.appwidget.GlanceAppWidget { *; }
 -keep class * implements androidx.glance.appwidget.action.ActionCallback { *; }
+-keep class com.melovish.player.MelovishWidgetBootReceiver { *; }
+-keep class com.melovish.player.MelovishWidgetPinnedReceiver { *; }
+-keep class com.melovish.player.MelovishWidgetConfigActivity { *; }
 -dontwarn androidx.glance.**
 
 # =========================================================================
@@ -43,7 +46,10 @@
 -keep class com.melovish.player.DeviceEqProfile { *; }
 -keep class com.melovish.player.NamedQueueSlot { *; }
 -keep class com.melovish.player.RecentQueueSnapshot { *; }
--keep class com.melovish.player.WidgetCustomConfig { *; }
+-keep class com.melovish.player.WidgetInstanceConfig { *; }
+-keep class com.melovish.player.FreeformLayoutSpec { *; }
+-keep class com.melovish.player.PlacedWidgetInfo { *; }
+-keep class com.melovish.player.MelovishWidgetSnapshot { *; }
 -keep class com.melovish.player.WidgetTrackEntry { *; }
 
 # Keep all Melovish enum names and valueOf()/values() for SharedPreferences & JSON Backup/Restore
@@ -77,10 +83,15 @@
 -keep enum com.melovish.player.StudioEqPreset { *; }
 -keep enum com.melovish.player.StudioMergeTransition { *; }
 -keep enum com.melovish.player.LyricsProviderSource { *; }
--keep enum com.melovish.player.WidgetPresetTemplate { *; }
--keep enum com.melovish.player.WidgetArtSize { *; }
--keep enum com.melovish.player.WidgetCornerStyle { *; }
--keep enum com.melovish.player.WidgetThemeMode { *; }
+-keep enum com.melovish.player.WidgetTemplateStyle { *; }
+-keep enum com.melovish.player.WidgetSurfaceMaterial { *; }
+-keep enum com.melovish.player.WidgetBackdropMode { *; }
+-keep enum com.melovish.player.WidgetTintMode { *; }
+-keep enum com.melovish.player.WidgetButtonStyle { *; }
+-keep enum com.melovish.player.WidgetProgressStyle { *; }
+-keep enum com.melovish.player.WidgetSourceType { *; }
+-keep enum com.melovish.player.WidgetPinTargetSize { *; }
+-keep enum com.melovish.player.FreeformElementKey { *; }
 -keep enum com.melovish.player.AutoEqDeviceCategory { *; }
 -keep enum com.melovish.player.StatsTimePeriod { *; }
 

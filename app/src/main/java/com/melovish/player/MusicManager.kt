@@ -2192,6 +2192,7 @@ class MusicManager(val context: Context) {
             }
 
             PerDeviceEqManager.onAudioOutputChanged(context, this, showToast = true)
+            MelovishWidgetStore.syncFromManager(context, this)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             if (BuildConfig.DEBUG) e.printStackTrace()
@@ -2417,6 +2418,7 @@ class MusicManager(val context: Context) {
         if (positionTrackerJob?.isActive == true) return
         positionTrackerJob = managerScope.launch {
             var saveTickCounter = 0
+            var widgetTickCounter = 0
             while (isActive && isPlaying) {
                 if (!isSwitchingAudioOutput) {
                     val p = player.currentPosition.coerceAtLeast(0L)
@@ -2436,6 +2438,13 @@ class MusicManager(val context: Context) {
                         currentSong?.let { song ->
                             saveSongPosition(song.id, p)
                         }
+                    }
+
+                    // Coalesced ~6s live widget progress & timestamp sync while playing
+                    widgetTickCounter++
+                    if (widgetTickCounter >= 50) {
+                        widgetTickCounter = 0
+                        MelovishWidgetStore.syncFromManager(context, this@MusicManager)
                     }
 
                     if (duration > 0L && !isAbLoopActive) {
@@ -3357,6 +3366,7 @@ class MusicManager(val context: Context) {
         currentPosition = positionMs.coerceIn(0L, duration)
         player.seekTo(currentPosition)
         currentSong?.let { saveSongPosition(it.id, currentPosition) }
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     fun toggleRepeat() {
