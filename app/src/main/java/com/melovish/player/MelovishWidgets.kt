@@ -2645,8 +2645,62 @@ class MelovishWidgetConfigActivity : ComponentActivity() {
 }
 
 // =========================================================================
-// 📌 UNIFIED PROPORTIONAL CONTROL SCALER (ZERO CLIPPING, ZERO DISTORTION)
+// 📌 TRUE PORTRAIT/LANDSCAPE BOUNDS & PROPORTIONAL CONTROL SCALER
 // =========================================================================
+
+private fun resolveTrueWidgetSize(
+    context: Context,
+    appWidgetId: Int,
+    slotKind: WidgetSlotKind,
+    localSize: androidx.compose.ui.unit.DpSize
+): Pair<Dp, Dp> {
+    val fallbackW = 320f
+    val fallbackH = when (slotKind) {
+        WidgetSlotKind.BAR_4X1 -> 68f
+        WidgetSlotKind.POSTER_4X6 -> 410f
+        else -> 158f
+    }
+
+    val localW = if (localSize.width > 40.dp) localSize.width.value else 0f
+    val localH = if (localSize.height > 30.dp) localSize.height.value else 0f
+
+    var optW = 0f
+    var optH = 0f
+    if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+        try {
+            val awm = AppWidgetManager.getInstance(context.applicationContext)
+            val opts = awm?.getAppWidgetOptions(appWidgetId)
+            if (opts != null) {
+                val isLandscape = context.resources.configuration.orientation ==
+                    android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0).toFloat()
+                val maxW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0).toFloat()
+                val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0).toFloat()
+                val maxH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0).toFloat()
+                if (isLandscape) {
+                    optW = if (maxW > 40f) maxW else minW
+                    optH = if (minH > 30f) minH else maxH
+                } else {
+                    // Android stores portrait width in MIN_WIDTH and portrait height in MAX_HEIGHT
+                    optW = if (minW > 40f) minW else maxW
+                    optH = if (maxH > 30f) maxH else minH
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    val resolvedW = when {
+        optW > 40f -> optW
+        localW > 40f -> localW
+        else -> fallbackW
+    }
+    val resolvedH = when {
+        optH > 30f -> optH
+        localH > 30f -> localH
+        else -> fallbackH
+    }
+    return resolvedW.dp to resolvedH.dp
+}
 
 @Immutable
 private data class ResolvedControlSizes(
@@ -2664,7 +2718,7 @@ private fun resolveProportionalControls(
     availableRowWidthDp: Float,
     availableRowHeightDp: Float,
     buttonCount: Int,
-    minGapDp: Float = 6f
+    minGapDp: Float = 5f
 ): ResolvedControlSizes {
     val basePlayH = desiredPlayDp.toFloat().coerceIn(30f, 66f)
     val capsuleRatio = if (isCapsule) 1.38f else 1.0f
@@ -2681,14 +2735,14 @@ private fun resolveProportionalControls(
 
     val widthScale = (safeAvailW / desiredTotalW.coerceAtLeast(1f)).coerceAtMost(1f)
     val heightScale = (safeAvailH / basePlayH.coerceAtLeast(1f)).coerceAtMost(1f)
-    // One unified aspect-locked scale for all buttons so circles stay circles & capsules stay 1.38:1
+    // Unified aspect-locked scale so circles stay true circles & capsules stay 1.38:1
     val scale = minOf(widthScale, heightScale).coerceIn(0.40f, 1f)
 
     val finalPlayH = (basePlayH * scale).coerceAtLeast(20f)
     val finalPlayW = finalPlayH * capsuleRatio
     val finalSkip = (baseSkip * scale).coerceAtLeast(15f)
     val finalSec = (baseSec * scale).coerceAtLeast(14f)
-    val finalHeart = (baseSkip * 0.92f * scale).coerceIn(15f, (finalPlayH * 0.90f).coerceAtLeast(15f))
+    val finalHeart = (baseSkip * 0.92f * scale).coerceIn(16f, (finalPlayH * 0.90f).coerceAtLeast(16f))
 
     return ResolvedControlSizes(
         playW = finalPlayW.dp,
@@ -2793,6 +2847,7 @@ private fun LuxuryGlanceArt(
 @UnstableApi
 @Composable
 private fun MelovishGlanceWidgetRoot(
+    context: Context,
     appWidgetId: Int,
     slotKind: WidgetSlotKind,
     cfg: WidgetInstanceConfig,
@@ -2801,17 +2856,15 @@ private fun MelovishGlanceWidgetRoot(
 ) {
     val palette = MelovishWidgetRenderer.resolvePalette(cfg, snap)
     val safeArt = art?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-    val widgetSize = LocalSize.current
 
-    val rawW = if (widgetSize.width > 40.dp) widgetSize.width else 320.dp
-    val rawH = if (widgetSize.height > 30.dp) widgetSize.height else when (slotKind) {
-        WidgetSlotKind.BAR_4X1 -> 68.dp
-        WidgetSlotKind.POSTER_4X6 -> 410.dp
-        else -> 156.dp
-    }
+    val (trueW, trueH) = resolveTrueWidgetSize(context, appWidgetId, slotKind, LocalSize.current)
 
-    val cardW = if (cfg.widthPercent >= 100) rawW else (rawW * (cfg.widthPercent / 100f)).coerceAtLeast(140.dp)
-    val cardH = if (cfg.heightPercent >= 100) rawH else (rawH * (cfg.heightPercent / 100f)).coerceAtLeast(36.dp)
+    // Symmetric outer padding around a fillMaxSize() glass card guarantees dead-center alignment
+    // inside the launcher's blue resize handles at every widthPercent / heightPercent setting.
+    val padHVal = if (cfg.widthPercent >= 100) 0f else ((trueW.value * (1f - cfg.widthPercent / 100f)) / 2f).coerceAtLeast(0f)
+    val padVVal = if (cfg.heightPercent >= 100) 0f else ((trueH.value * (1f - cfg.heightPercent / 100f)) / 2f).coerceAtLeast(0f)
+    val cardW = (trueW.value - padHVal * 2f).coerceAtLeast(136f).dp
+    val cardH = (trueH.value - padVVal * 2f).coerceAtLeast(36f).dp
 
     val isUltraSlim = cardH < 90.dp
     val isTall = cardH >= 240.dp
@@ -2820,17 +2873,24 @@ private fun MelovishGlanceWidgetRoot(
         else -> cfg.layout
     }
 
-    val plateW = if (cardW >= 280.dp) 270 else 220
-    val plateH = when {
-        isUltraSlim -> 76
-        isTall -> 250
-        else -> 150
+    // Aspect-true glass plate prevents stretched borders and warped corner curves
+    val plateAspect = (cardW.value / cardH.value.coerceAtLeast(1f)).coerceIn(0.48f, 4.5f)
+    val plateW: Int
+    val plateH: Int
+    if (plateAspect >= 1f) {
+        plateW = 280
+        plateH = (plateW / plateAspect).roundToInt().coerceIn(58, 260)
+    } else {
+        plateH = 260
+        plateW = (plateH * plateAspect).roundToInt().coerceIn(124, 260)
     }
+    val plateCornerPx = (cfg.cornerRadiusDp * (plateW.toFloat() / cardW.value.coerceAtLeast(120f)))
+        .coerceIn(6f, minOf(plateW, plateH) * 0.49f)
 
     val surfacePlate = MelovishWidgetRenderer.renderSurfacePlate(
         widthPx = plateW,
         heightPx = plateH,
-        cornerRadiusPx = (cfg.cornerRadiusDp * 1.25f),
+        cornerRadiusPx = plateCornerPx,
         cfg = cfg,
         snap = snap,
         artBitmap = safeArt
@@ -2880,18 +2940,16 @@ private fun MelovishGlanceWidgetRoot(
     val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
     val repeatGlyph = if (snap.repeatMode == Player.REPEAT_MODE_ONE) WidgetVectorGlyph.REPEAT_ONE else WidgetVectorGlyph.REPEAT
 
-    val cardModifier = if (cfg.widthPercent >= 100 && cfg.heightPercent >= 100) {
-        GlanceModifier.fillMaxSize().cornerRadius(cornerDp)
-    } else {
-        GlanceModifier.width(cardW).height(cardH).cornerRadius(cornerDp)
-    }
-
     GlanceBox(
-        modifier = GlanceModifier.fillMaxSize(),
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .padding(horizontal = padHVal.dp, vertical = padVVal.dp),
         contentAlignment = GlanceAlignment.Center
     ) {
         GlanceBox(
-            modifier = cardModifier,
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .cornerRadius(cornerDp),
             contentAlignment = GlanceAlignment.Center
         ) {
             GlanceImage(
@@ -3033,7 +3091,6 @@ private fun MelovishGlanceWidgetRoot(
                     val showTimesRow = cfg.showProgressBar && cfg.showTimestamps && cardH >= 205.dp
                     val showSourceInDeck = cfg.showSourcePill && (!cfg.showArtwork || !isEdgeToEdge) && cardH >= 210.dp
 
-                    // Reserve guaranteed vertical room for the lower control deck so controls never clip
                     val deckMinReserve = when {
                         showQueueRow && showVolRow -> 225f
                         showQueueRow -> 195f
@@ -3072,7 +3129,6 @@ private fun MelovishGlanceWidgetRoot(
                         buttonCount = ctrlCount,
                         minGapDp = 6f
                     )
-                    val rowGap = if (deckInnerH >= 130f) 8.dp else 5.dp
 
                     GlanceColumn(
                         modifier = GlanceModifier.fillMaxSize(),
@@ -3080,7 +3136,6 @@ private fun MelovishGlanceWidgetRoot(
                     ) {
                         if (cfg.showArtwork) {
                             if (isEdgeToEdge) {
-                                // Render cover at exact cardW:heroArtH aspect ratio so faces NEVER stretch!
                                 val heroAspect = (cardW.value / heroArtHVal.coerceAtLeast(1f)).coerceIn(0.65f, 2.4f)
                                 val heroWpx = 260
                                 val heroHpx = (heroWpx / heroAspect).roundToInt().coerceIn(84, 240)
@@ -3148,7 +3203,6 @@ private fun MelovishGlanceWidgetRoot(
                                     }
                                 }
                             } else {
-                                // Framed Symmetry: Equal top/left/right margins & centered square cover
                                 val maxBoxW = (cardW.value - effPadVal * 2f).coerceAtLeast(60f)
                                 val maxBoxH = (heroArtHVal - effPadVal).coerceAtLeast(60f)
                                 val maxSide = minOf(maxBoxW, maxBoxH).coerceAtLeast(60f)
@@ -3170,7 +3224,7 @@ private fun MelovishGlanceWidgetRoot(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
                                 .defaultWeight()
-                                .padding(horizontal = effPad, vertical = (effPadVal * 0.72f).coerceAtLeast(4f).dp),
+                                .padding(horizontal = effPad, vertical = (effPadVal * 0.78f).coerceAtLeast(6f).dp),
                             verticalAlignment = GlanceAlignment.Vertical.CenterVertically
                         ) {
                             GlanceRow(
@@ -3216,7 +3270,7 @@ private fun MelovishGlanceWidgetRoot(
                             }
 
                             if (cfg.showProgressBar) {
-                                GlanceSpacer(GlanceModifier.height(rowGap))
+                                GlanceSpacer(GlanceModifier.defaultWeight())
                                 val barBmp = MelovishWidgetRenderer.renderProgressBar(
                                     progressStyle = cfg.progressStyle,
                                     fraction = snap.progressFraction,
@@ -3252,7 +3306,7 @@ private fun MelovishGlanceWidgetRoot(
                                 }
                             }
 
-                            GlanceSpacer(GlanceModifier.height(rowGap))
+                            GlanceSpacer(GlanceModifier.defaultWeight())
 
                             GlanceRow(
                                 modifier = GlanceModifier.fillMaxWidth(),
@@ -3388,7 +3442,6 @@ private fun MelovishGlanceWidgetRoot(
                         buttonCount = ctrlCount,
                         minGapDp = 6f
                     )
-                    val gapDp = if (innerH >= 96f) 7.dp else 4.dp
 
                     GlanceColumn(
                         modifier = GlanceModifier.fillMaxSize().padding(effPadVal.dp),
@@ -3434,7 +3487,7 @@ private fun MelovishGlanceWidgetRoot(
                         }
 
                         if (showProg) {
-                            GlanceSpacer(GlanceModifier.height(gapDp))
+                            GlanceSpacer(GlanceModifier.defaultWeight())
                             val barBmp = MelovishWidgetRenderer.renderProgressBar(
                                 progressStyle = cfg.progressStyle,
                                 fraction = snap.progressFraction,
@@ -3454,7 +3507,7 @@ private fun MelovishGlanceWidgetRoot(
                             )
                         }
 
-                        GlanceSpacer(GlanceModifier.height(gapDp))
+                        GlanceSpacer(GlanceModifier.defaultWeight())
 
                         GlanceRow(
                             modifier = GlanceModifier.fillMaxWidth(),
@@ -3502,15 +3555,15 @@ private fun MelovishGlanceWidgetRoot(
                 }
 
                 // =================================================================
-                // 4. EDGE ART CARD (4×2 Symmetrical Split — Height & Width Aware!)
+                // 4. EDGE ART CARD (4×2 Symmetrical Split — 1:1 Studio Parity!)
                 // =================================================================
                 else -> {
                     val isEdgeFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
-                    val effPadVal = (padDp.value * (cardH.value / 140f).coerceIn(0.45f, 1f)).coerceIn(5f, padDp.value)
+                    val effPadVal = (padDp.value * (cardH.value / 146f).coerceIn(0.45f, 1f)).coerceIn(5f, padDp.value)
                     val effPad = effPadVal.dp
                     val outerPad = if (isEdgeFlush) 0.dp else effPad
 
-                    val maxArtW = (cardW.value * 0.40f).coerceAtLeast(44f)
+                    val maxArtW = (cardW.value * 0.44f).coerceAtLeast(44f)
                     val availArtH = (cardH.value - effPadVal * 2f).coerceAtLeast(44f)
                     val maxArtSide = minOf(availArtH, maxArtW).coerceAtLeast(44f)
                     val symArtSideVal = if (isEdgeFlush) {
@@ -3520,7 +3573,7 @@ private fun MelovishGlanceWidgetRoot(
                     }
                     val symArtSide = symArtSideVal.dp
 
-                    val artGap = if (isEdgeFlush) 0f else (10f * (cardW.value / 280f).coerceIn(0.7f, 1f))
+                    val artGap = if (isEdgeFlush) 0f else (11f * (cardW.value / 290f).coerceIn(0.75f, 1f))
                     val rightColW = (
                         cardW.value -
                             (if (cfg.showArtwork) symArtSideVal + artGap else 0f) -
@@ -3530,17 +3583,16 @@ private fun MelovishGlanceWidgetRoot(
 
                     val showSrc = cfg.showSourcePill && cardH >= 112.dp
                     val showArtist = cardH >= 96.dp
-                    val showTimes = cfg.showProgressBar && cfg.showTimestamps && cardH >= 136.dp
+                    val showTimes = cfg.showProgressBar && cfg.showTimestamps && cardH >= 146.dp
 
-                    val fontScale = (rightColH / 122f).coerceIn(0.75f, 1f)
+                    val fontScale = (rightColH / 124f).coerceIn(0.76f, 1f)
                     val effTitleSp = (cfg.titleFontSp * fontScale).roundToInt().coerceIn(11, 22).sp
                     val effArtistSp = ((cfg.titleFontSp - 4) * fontScale).roundToInt().coerceIn(9, 15).sp
 
-                    val titleBlockH = (effTitleSp.value * 1.32f) + (if (showArtist) effArtistSp.value * 1.28f else 0f) + (if (showSrc) 13f else 0f)
+                    val titleBlockH = (effTitleSp.value * 1.30f) + (if (showArtist) effArtistSp.value * 1.26f else 0f) + (if (showSrc) 13f else 0f)
                     val barVisualH = if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 14f else 10f
                     val barTotalH = if (cfg.showProgressBar) barVisualH + (if (showTimes) 13f else 0f) + 6f else 0f
-                    val vGap = if (rightColH >= 110f) 6f else 4f
-                    val availCtrlH = (rightColH - titleBlockH - barTotalH - (vGap * 2f)).coerceAtLeast(22f)
+                    val availCtrlH = (rightColH - titleBlockH - barTotalH - 8f).coerceAtLeast(24f)
 
                     val ctrlCount = if (cfg.showShuffleRepeat) 5 else 3
                     val ctrl = resolveProportionalControls(
@@ -3550,7 +3602,7 @@ private fun MelovishGlanceWidgetRoot(
                         availableRowWidthDp = rightColW,
                         availableRowHeightDp = availCtrlH,
                         buttonCount = ctrlCount,
-                        minGapDp = 5f
+                        minGapDp = 4f
                     )
 
                     GlanceRow(
@@ -3637,7 +3689,7 @@ private fun MelovishGlanceWidgetRoot(
                             }
 
                             if (cfg.showProgressBar) {
-                                GlanceSpacer(GlanceModifier.height(vGap.dp))
+                                GlanceSpacer(GlanceModifier.defaultWeight())
                                 val barBmp = MelovishWidgetRenderer.renderProgressBar(
                                     progressStyle = cfg.progressStyle,
                                     fraction = snap.progressFraction,
@@ -3667,7 +3719,7 @@ private fun MelovishGlanceWidgetRoot(
                                 }
                             }
 
-                            GlanceSpacer(GlanceModifier.height(vGap.dp))
+                            GlanceSpacer(GlanceModifier.defaultWeight())
 
                             GlanceRow(
                                 modifier = GlanceModifier.fillMaxWidth(),
@@ -3734,8 +3786,6 @@ private suspend fun providePerInstanceWidget(
     }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
 
     widget.provideContent {
-        // Observe PreferencesGlanceStateDefinition INSIDE provideContent so Glance
-        // immediately recomposes Play/Pause, Heart, Shuffle, Repeat & Progress!
         val glancePrefs = currentState<Preferences>()
         val rev = glancePrefs[WidgetGlanceStateKeys.REV] ?: 0L
 
@@ -3770,6 +3820,7 @@ private suspend fun providePerInstanceWidget(
         }
 
         MelovishGlanceWidgetRoot(
+            context = context,
             appWidgetId = wid,
             slotKind = slotKind,
             cfg = cfg,
@@ -3794,6 +3845,10 @@ class MelovishWidget4x1Receiver : GlanceAppWidgetReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         try { super.onReceive(context, intent) } catch (_: Throwable) {}
     }
+    override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
+        try { super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions) } catch (_: Throwable) {}
+        MelovishWidgetStore.requestAllWidgetsRefresh(context)
+    }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         try { super.onDeleted(context, appWidgetIds) } catch (_: Throwable) {}
         if (isWidgetStorageUnlocked(context)) {
@@ -3816,6 +3871,10 @@ class MelovishWidget4x2Receiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = MelovishWidget4x2()
     override fun onReceive(context: Context, intent: Intent) {
         try { super.onReceive(context, intent) } catch (_: Throwable) {}
+    }
+    override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
+        try { super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions) } catch (_: Throwable) {}
+        MelovishWidgetStore.requestAllWidgetsRefresh(context)
     }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         try { super.onDeleted(context, appWidgetIds) } catch (_: Throwable) {}
@@ -3840,6 +3899,10 @@ class MelovishWidget4x4Receiver : GlanceAppWidgetReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         try { super.onReceive(context, intent) } catch (_: Throwable) {}
     }
+    override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
+        try { super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions) } catch (_: Throwable) {}
+        MelovishWidgetStore.requestAllWidgetsRefresh(context)
+    }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         try { super.onDeleted(context, appWidgetIds) } catch (_: Throwable) {}
         if (isWidgetStorageUnlocked(context)) {
@@ -3862,6 +3925,10 @@ class MelovishWidgetCustomReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = MelovishWidgetCustom()
     override fun onReceive(context: Context, intent: Intent) {
         try { super.onReceive(context, intent) } catch (_: Throwable) {}
+    }
+    override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
+        try { super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions) } catch (_: Throwable) {}
+        MelovishWidgetStore.requestAllWidgetsRefresh(context)
     }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         try { super.onDeleted(context, appWidgetIds) } catch (_: Throwable) {}
@@ -4813,7 +4880,6 @@ private fun WidgetLiveStudioPreviewCard(
     }
     val cardHeight = (maxBoxH * (cfg.heightPercent / 100f)).coerceAtLeast(48.dp)
     val baseWidthFrac = (cfg.widthPercent / 100f).coerceIn(0.72f, 1f)
-    // Give Hero Poster a clean vertical poster silhouette in the preview so artwork never stretches wide
     val previewWidthFrac = if (isTallPreview && cfg.layout == WidgetLayoutTemplate.HERO_POSTER) {
         (baseWidthFrac * 0.78f).coerceIn(0.62f, 0.86f)
     } else {
@@ -4821,11 +4887,17 @@ private fun WidgetLiveStudioPreviewCard(
     }
     val estCardW = 310f * previewWidthFrac
 
-    val surfacePlate = remember(cfg, snap.songId, snap.artPrimaryArgb, snap.accentArgb, safeArt, isTallPreview, isSlimPreview) {
+    val plateAspect = (estCardW / cardHeight.value.coerceAtLeast(1f)).coerceIn(0.48f, 4.5f)
+    val plateW = if (plateAspect >= 1f) 280 else (260 * plateAspect).roundToInt().coerceIn(124, 260)
+    val plateH = if (plateAspect >= 1f) (280 / plateAspect).roundToInt().coerceIn(58, 260) else 260
+    val plateCornerPx = (cfg.cornerRadiusDp * (plateW.toFloat() / estCardW.coerceAtLeast(120f)))
+        .coerceIn(6f, minOf(plateW, plateH) * 0.49f)
+
+    val surfacePlate = remember(cfg, snap.songId, snap.artPrimaryArgb, snap.accentArgb, safeArt, plateW, plateH, plateCornerPx) {
         MelovishWidgetRenderer.renderSurfacePlate(
-            widthPx = if (isTallPreview) 240 else 280,
-            heightPx = if (isTallPreview) 260 else if (isSlimPreview) 84 else 156,
-            cornerRadiusPx = cfg.cornerRadiusDp * 1.25f,
+            widthPx = plateW,
+            heightPx = plateH,
+            cornerRadiusPx = plateCornerPx,
             cfg = cfg,
             snap = snap,
             artBitmap = safeArt
@@ -5025,9 +5097,9 @@ private fun WidgetLiveStudioPreviewCard(
                 val isFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
                 val availSide = (cardHeight.value - padVal * 2f).coerceAtLeast(42f)
                 val sideVal = if (isFlush) {
-                    minOf(cardHeight.value, estCardW * 0.40f).coerceAtLeast(42f)
+                    minOf(cardHeight.value, estCardW * 0.44f).coerceAtLeast(42f)
                 } else {
-                    (availSide * cfg.artScale).coerceIn(42f, minOf(availSide, estCardW * 0.40f).coerceAtLeast(42f))
+                    (availSide * cfg.artScale).coerceIn(42f, minOf(availSide, estCardW * 0.44f).coerceAtLeast(42f))
                 }
                 val rightW = (estCardW - (if (cfg.showArtwork) sideVal + (if (isFlush) 0f else 10f) else 0f) - padVal * 2f).coerceAtLeast(100f)
                 val ctrl = resolveProportionalControls(
@@ -5037,7 +5109,7 @@ private fun WidgetLiveStudioPreviewCard(
                     availableRowWidthDp = rightW,
                     availableRowHeightDp = (cardHeight.value - padVal * 2f - 54f).coerceAtLeast(22f),
                     buttonCount = if (cfg.showShuffleRepeat) 5 else 3,
-                    minGapDp = 5f
+                    minGapDp = 4f
                 )
 
                 Row(
