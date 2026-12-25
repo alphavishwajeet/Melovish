@@ -144,7 +144,7 @@
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/melovish_widget_4x4_info" />
+                android:resource="@xml/melovish_widget_4x6_info" />
         </receiver>
 
         <receiver

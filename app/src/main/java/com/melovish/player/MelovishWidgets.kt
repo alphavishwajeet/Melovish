@@ -119,13 +119,10 @@ import androidx.glance.layout.Box as GlanceBox
 import androidx.glance.layout.Column as GlanceColumn
 import androidx.glance.layout.ContentScale as GlanceContentScale
 import androidx.glance.layout.Row as GlanceRow
-import androidx.glance.layout.Spacer as GlanceSpacer
 import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
-import androidx.glance.layout.height
 import androidx.glance.layout.padding
-import androidx.glance.layout.width
 import androidx.glance.state.GlanceStateDefinition
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.media3.common.Player
@@ -376,7 +373,7 @@ internal fun formatWidgetRemaining(posMs: Long, durMs: Long): String {
 }
 
 // =========================================================================
-// 📌 UNIFIED SHARED LAYOUT SPEC (LOCKS CANVAS & GLANCE TAP TARGETS 1:1)
+// 📌 PURE-FRACTIONAL SHARED LAYOUT SPEC (ZERO-DRIFT TOUCH ALIGNMENT)
 // =========================================================================
 
 internal enum class WidgetVectorGlyph {
@@ -406,7 +403,10 @@ internal data class UnifiedCardSpec(
     val showVolOnHero: Boolean,
     val showQueueOnHero: Boolean,
     val queueCountOnHero: Int,
-    val artColumnSpanOf10: Int // Used by EDGE_ART_CARD for exact fractional Glance tap alignment
+    // Exact integer fractional grid for EDGE_ART_CARD (always <= 9 total slots for Glance!)
+    val edgeArtSlots: Int,
+    val edgeBtnUnitSlots: Int,
+    val edgeTotalSlots: Int
 )
 
 internal fun resolveUnifiedCardSpec(
@@ -427,16 +427,35 @@ internal fun resolveUnifiedCardSpec(
         if (cardHDp >= 340f && !showVolHero) snap.upNextTracks.size.coerceAtMost(2) else 1
     } else 0
 
-    // Exact fractional width of the left album art column on EDGE_ART_CARD (0..4 out of 10)
-    val artColSpan = if (!cfg.showArtwork) {
-        0
-    } else if (cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE) {
-        ((minOf(cardHDp, cardWDp * 0.44f) / cardWDp.coerceAtLeast(1f)) * 10f).roundToInt().coerceIn(3, 4)
+    // Exact fractional columns shared by BOTH Canvas drawing & Glance touch grid (zero fixed-dp drift!)
+    val naturalArtFrac = (cardHDp / cardWDp.coerceAtLeast(1f)).coerceIn(0.22f, 0.48f)
+    val edgeArtSlots: Int
+    val edgeBtnUnitSlots: Int
+    val edgeTotalSlots: Int
+    if (!cfg.showArtwork) {
+        edgeArtSlots = 0
+        edgeBtnUnitSlots = 1
+        edgeTotalSlots = if (cfg.showShuffleRepeat) 5 else 3
+    } else if (cfg.showShuffleRepeat) {
+        edgeBtnUnitSlots = 1
+        edgeArtSlots = when {
+            naturalArtFrac >= 0.405f -> 4 // 4/9 = 44.4% (Standard 4×2)
+            naturalArtFrac >= 0.33f -> 3  // 3/8 = 37.5% (Wide 5×2)
+            else -> 2                     // 2/7 = 28.6% (Ultra-wide)
+        }
+        edgeTotalSlots = edgeArtSlots + 5
     } else {
-        val estPad = (cfg.innerPaddingDp * (cardHDp / 160f)).coerceIn(4f, cardHDp * 0.14f)
-        val availH = (cardHDp - estPad * 2f).coerceAtLeast(24f)
-        val side = (availH * cfg.artScale).coerceIn(24f, minOf(availH, cardWDp * 0.44f).coerceAtLeast(24f))
-        (((estPad + side + estPad * 0.45f) / cardWDp.coerceAtLeast(1f)) * 10f).roundToInt().coerceIn(3, 5)
+        when {
+            naturalArtFrac >= 0.365f -> {
+                edgeArtSlots = 2; edgeBtnUnitSlots = 1; edgeTotalSlots = 5 // 2/5 = 40.0%
+            }
+            naturalArtFrac >= 0.29f -> {
+                edgeArtSlots = 3; edgeBtnUnitSlots = 2; edgeTotalSlots = 9 // 3/9 = 33.3%
+            }
+            else -> {
+                edgeArtSlots = 1; edgeBtnUnitSlots = 1; edgeTotalSlots = 4 // 1/4 = 25.0%
+            }
+        }
     }
 
     return UnifiedCardSpec(
@@ -445,7 +464,9 @@ internal fun resolveUnifiedCardSpec(
         showVolOnHero = showVolHero,
         showQueueOnHero = showQueueHero,
         queueCountOnHero = queueCount,
-        artColumnSpanOf10 = artColSpan
+        edgeArtSlots = edgeArtSlots,
+        edgeBtnUnitSlots = edgeBtnUnitSlots,
+        edgeTotalSlots = edgeTotalSlots
     )
 }
 
@@ -455,7 +476,6 @@ internal fun resolveUnifiedCardSpec(
 
 internal object MelovishWidgetRenderer {
 
-    // KB-bounded thread-safe LRU caches (GC-managed, zero manual recycle -> zero recycled bitmap crashes)
     private val staticCardCache = object : LruCache<String, Bitmap>(3584) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
@@ -636,13 +656,6 @@ internal object MelovishWidgetRenderer {
         )
     }
 
-    /**
-     * Master Unified Renderer: renders the ENTIRE widget card (surface, art, text, progress, controls)
-     * in pure proportional coordinates so Studio Preview & Home Screen Widget are 100% identical
-     * and expand/contract in exact lockstep.
-     *
-     * Static card layer is cached -> 1-second progress ticks & Play/Pause flips take < 1 ms!
-     */
     fun renderUnifiedCard(
         cardWDp: Float,
         cardHDp: Float,
@@ -656,7 +669,6 @@ internal object MelovishWidgetRenderer {
             val safeHDp = cardHDp.coerceIn(36f, 680f)
             val aspect = (safeWDp / safeHDp).coerceIn(0.42f, 5.5f)
 
-            // Binder-safe crispness budget: ~132k px (~528 KB) on Home Screen, ~260k px in Studio
             val maxPx = if (isStudioPreview) 260_000f else 132_000f
             val boost = if (isStudioPreview) 2.15f else 1.72f
             val targetArea = (safeWDp * boost) * (safeHDp * boost)
@@ -685,7 +697,8 @@ internal object MelovishWidgetRenderer {
             } else ""
 
             val staticKey = buildString(160) {
-                append(w).append('|').append(h).append('|').append(spec.effectiveLayout.ordinal)
+                append("v4|").append(w).append('|').append(h).append('|').append(spec.effectiveLayout.ordinal)
+                append('|').append(spec.edgeArtSlots).append('|').append(spec.edgeTotalSlots)
                 append('|').append(cfg.artFitMode.ordinal).append('|').append(cfg.artShape.ordinal)
                 append('|').append(cfg.surfaceStyle.ordinal).append('|').append(cfg.backdropMode.ordinal)
                 append('|').append((cfg.artBlurStrength * 100f).roundToInt())
@@ -707,7 +720,6 @@ internal object MelovishWidgetRenderer {
                 append('|').append(spec.queueCountOnHero).append('|').append(upNextToken)
             }
 
-            // 1. Static Layer (Cached across 1s ticks & Play/Pause flips)
             var staticLayer = staticCardCache.get(staticKey)?.takeIf { !it.isRecycled && it.width == w && it.height == h }
             if (staticLayer == null) {
                 staticLayer = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -724,7 +736,6 @@ internal object MelovishWidgetRenderer {
                 staticCardCache.put(staticKey, staticLayer)
             }
 
-            // 2. Dynamic Layer (Ultra-fast copy + cached glyphs + live progress bar & timestamps)
             val out = staticLayer.copy(Bitmap.Config.ARGB_8888, true) ?: staticLayer
             val dc = AndroidCanvas(out)
             when (spec.effectiveLayout) {
@@ -740,45 +751,13 @@ internal object MelovishWidgetRenderer {
     }
 
     // ---------------------------------------------------------------------
-    // 1. EDGE ART CARD (4×2 Symmetrical Split — Matches Studio Preview 1:1!)
+    // 1. EDGE ART CARD (Locked to Pure Fractional Columns + 5 Vertical Bands!)
+    //    Horizontal: artSlots / totalSlots | buttons in remaining slots
+    //    Vertical:   0..40% Title+Heart | 40..60% Progress | 60..100% Controls
     // ---------------------------------------------------------------------
 
-    private fun edgeArtMetrics(
-        w: Int,
-        h: Int,
-        unit: Float,
-        cfg: WidgetInstanceConfig,
-        spec: UnifiedCardSpec
-    ): FloatArray {
-        val pad = (cfg.innerPaddingDp * unit).coerceIn(4f, minOf(w, h) * 0.14f)
-        val isFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
-        val artLeft = if (isFlush) 0f else pad
-        val artTop: Float
-        val artW: Float
-        val artH: Float
-        if (!cfg.showArtwork) {
-            artTop = pad; artW = 0f; artH = 0f
-        } else if (isFlush) {
-            artTop = 0f
-            artW = minOf(h.toFloat(), w * 0.44f).coerceAtLeast(24f)
-            artH = h.toFloat()
-        } else {
-            val availH = (h - pad * 2f).coerceAtLeast(24f)
-            val maxArtW = (w * 0.44f).coerceAtLeast(24f)
-            val side = (availH * cfg.artScale).coerceIn(24f, minOf(availH, maxArtW).coerceAtLeast(24f))
-            artW = side
-            artH = side
-            artTop = (h - side) * 0.5f
-        }
-        val deckLeft = if (cfg.showArtwork) {
-            artLeft + artW + (if (isFlush) pad else pad * 0.95f)
-        } else {
-            pad
-        }
-        val deckRight = w - pad
-        val deckTop = pad
-        val deckBottom = h - pad
-        return floatArrayOf(pad, artLeft, artTop, artW, artH, deckLeft, deckTop, deckRight, deckBottom)
+    private fun edgeDeckLeftPx(w: Int, spec: UnifiedCardSpec): Float {
+        return w * (spec.edgeArtSlots.toFloat() / spec.edgeTotalSlots.coerceAtLeast(1).toFloat())
     }
 
     private fun drawEdgeArtCardStatic(
@@ -793,32 +772,52 @@ internal object MelovishWidgetRenderer {
         palette: ResolvedWidgetPalette,
         spec: UnifiedCardSpec
     ) {
-        val m = edgeArtMetrics(w, h, unit, cfg, spec)
-        val artLeft = m[1]; val artTop = m[2]; val artW = m[3]; val artH = m[4]
-        val deckLeft = m[5]; val deckTop = m[6]; val deckRight = m[7]; val deckBottom = m[8]
-        val deckW = (deckRight - deckLeft).coerceAtLeast(40f)
-        val deckH = (deckBottom - deckTop).coerceAtLeast(36f)
+        val pad = (cfg.innerPaddingDp * unit).coerceIn(4f, minOf(w, h) * 0.14f)
+        val deckLeft = edgeDeckLeftPx(w, spec)
+        val slotW = w.toFloat() / spec.edgeTotalSlots.coerceAtLeast(1).toFloat()
         val isFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
 
-        if (cfg.showArtwork && artW > 8f && artH > 8f) {
-            drawAlbumArtOnCanvas(
-                c = c,
-                art = safeArt,
-                rect = RectF(artLeft, artTop, artLeft + artW, artTop + artH),
-                shape = if (isFlush) WidgetArtShapeMode.FLUSH else cfg.artShape,
-                cardCornerPx = cornerPx,
-                unit = unit,
-                accentArgb = palette.accent.toArgb(),
-                isFlushLeft = isFlush
-            )
+        if (cfg.showArtwork && spec.edgeArtSlots > 0) {
+            if (isFlush) {
+                val artW = (deckLeft - pad * 0.55f).coerceAtLeast(24f)
+                drawAlbumArtOnCanvas(
+                    c = c,
+                    art = safeArt,
+                    rect = RectF(0f, 0f, artW, h.toFloat()),
+                    shape = WidgetArtShapeMode.FLUSH,
+                    cardCornerPx = cornerPx,
+                    unit = unit,
+                    accentArgb = palette.accent.toArgb(),
+                    isFlushLeft = true
+                )
+            } else {
+                val availH = (h - pad * 2f).coerceAtLeast(24f)
+                val maxArtW = (deckLeft - pad * 1.35f).coerceAtLeast(24f)
+                val maxSide = minOf(availH, maxArtW).coerceAtLeast(24f)
+                val side = (maxSide * cfg.artScale).coerceIn(24f, maxSide)
+                val artLeft = ((deckLeft - side) * 0.5f).coerceIn(pad * 0.6f, (deckLeft - side).coerceAtLeast(0f))
+                val artTop = (h - side) * 0.5f
+                drawAlbumArtOnCanvas(
+                    c = c,
+                    art = safeArt,
+                    rect = RectF(artLeft, artTop, artLeft + side, artTop + side),
+                    shape = cfg.artShape,
+                    cardCornerPx = cornerPx,
+                    unit = unit,
+                    accentArgb = palette.accent.toArgb(),
+                    isFlushLeft = false
+                )
+            }
         }
 
-        val heartReserve = if (cfg.showFavorite) (28f * unit).coerceAtMost(deckW * 0.22f) else 0f
-        val textMaxW = (deckW - heartReserve).coerceAtLeast(30f)
+        val textLeft = if (cfg.showArtwork) deckLeft + pad * 0.35f else pad
+        val textRight = if (cfg.showFavorite) (w - slotW - pad * 0.15f) else (w - pad)
+        val textMaxW = (textRight - textLeft).coerceAtLeast(30f)
 
-        val topZoneBottom = deckTop + deckH * 0.42f
-        val showSrc = cfg.showSourcePill && deckH >= 84f * unit * 0.72f
-        val showArtist = deckH >= 64f * unit * 0.70f
+        val topZoneTop = pad * 0.7f
+        val topZoneBottom = h * 0.41f
+        val showSrc = cfg.showSourcePill && h >= 100f
+        val showArtist = h >= 76f
 
         val srcSize = (9.5f * unit).coerceIn(9f, 22f)
         val titleSize = (cfg.titleFontSp * 1.06f * unit).coerceIn(13f, 44f)
@@ -828,20 +827,20 @@ internal object MelovishWidgetRenderer {
         val titleP = makeTextPaint(palette.textPrimary.toArgb(), titleSize, boldTypeface)
         val artistP = makeTextPaint(palette.textSecondary.toArgb(), artistSize, regularTypeface)
 
-        val lineGap = 3.5f * unit
-        val blockH = (if (showSrc) textHeight(srcP) + lineGap * 0.8f else 0f) +
+        val lineGap = 3.2f * unit
+        val blockH = (if (showSrc) textHeight(srcP) + lineGap * 0.7f else 0f) +
             textHeight(titleP) +
             (if (showArtist) lineGap + textHeight(artistP) else 0f)
-        var y = deckTop + ((topZoneBottom - deckTop) - blockH).coerceAtLeast(0f) * 0.5f
+        var y = topZoneTop + ((topZoneBottom - topZoneTop) - blockH).coerceAtLeast(0f) * 0.5f
 
         if (showSrc) {
-            drawEllipsizedText(c, "▶ ${cfg.shortSourceChip().uppercase()}", deckLeft, y, textMaxW, srcP)
-            y += textHeight(srcP) + lineGap * 0.8f
+            drawEllipsizedText(c, "▶ ${cfg.shortSourceChip().uppercase()}", textLeft, y, textMaxW, srcP)
+            y += textHeight(srcP) + lineGap * 0.7f
         }
-        drawEllipsizedText(c, snap.title, deckLeft, y, textMaxW, titleP)
+        drawEllipsizedText(c, snap.title, textLeft, y, textMaxW, titleP)
         y += textHeight(titleP) + lineGap
         if (showArtist) {
-            drawEllipsizedText(c, snap.artist, deckLeft, y, textMaxW, artistP)
+            drawEllipsizedText(c, snap.artist, textLeft, y, textMaxW, artistP)
         }
     }
 
@@ -855,23 +854,23 @@ internal object MelovishWidgetRenderer {
         palette: ResolvedWidgetPalette,
         spec: UnifiedCardSpec
     ) {
-        val m = edgeArtMetrics(w, h, unit, cfg, spec)
-        val deckLeft = m[5]; val deckTop = m[6]; val deckRight = m[7]; val deckBottom = m[8]
-        val deckW = (deckRight - deckLeft).coerceAtLeast(40f)
-        val deckH = (deckBottom - deckTop).coerceAtLeast(36f)
+        val pad = (cfg.innerPaddingDp * unit).coerceIn(4f, minOf(w, h) * 0.14f)
+        val deckLeft = edgeDeckLeftPx(w, spec)
+        val deckW = (w - deckLeft).coerceAtLeast(40f)
+        val slotW = w.toFloat() / spec.edgeTotalSlots.coerceAtLeast(1).toFloat()
 
-        val topZoneBottom = deckTop + deckH * 0.42f
-        val barCenterY = deckTop + deckH * 0.52f
-        val ctrlTop = deckTop + deckH * 0.62f
-        val ctrlH = (deckBottom - ctrlTop).coerceAtLeast(22f)
-        val ctrlCenterY = ctrlTop + ctrlH * 0.5f
+        // Vertical bands: 0..40% Top | 40..60% Bar | 60..100% Controls (exact match to 5-row Glance Column)
+        val barCenterY = h * 0.50f
+        val ctrlTop = h * 0.60f
+        val ctrlH = (h - ctrlTop).coerceAtLeast(22f)
+        val ctrlCenterY = ctrlTop + ctrlH * 0.50f // Exact 80% height!
 
         val btnCount = if (cfg.showShuffleRepeat) 5 else 3
-        val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, deckW, ctrlH, btnCount, unit)
+        val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, deckW, ctrlH * 0.86f, btnCount, unit)
 
-        // Heart aligned cleanly at top-right of deck
+        // Heart centered inside the rightmost slot of the 0..40% top zone
         if (cfg.showFavorite) {
-            val heartSz = cs.heartPx.coerceAtMost((topZoneBottom - deckTop) * 0.85f)
+            val heartSz = cs.heartPx.coerceAtMost(h * 0.30f)
             val heartGlyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF
             val heartTint = if (snap.isFavorite) 0xFFFF2A55.toInt() else palette.textSecondary.toArgb()
             val heartBmp = renderControlGlyph(
@@ -882,43 +881,52 @@ internal object MelovishWidgetRenderer {
                 heightPx = 56,
                 glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
             )
-            val hx = deckRight - heartSz
-            val hy = deckTop + ((topZoneBottom - deckTop) - heartSz) * 0.5f
-            c.drawBitmap(heartBmp, null, RectF(hx, hy, hx + heartSz, hy + heartSz), bitmapPaint)
+            // Always stays inside [w - slotW, w] tap box AND neatly tucked near the right edge
+            val heartCx = if (spec.edgeTotalSlots >= 7) {
+                w - slotW * 0.50f
+            } else {
+                (w - pad - heartSz * 0.50f).coerceIn(w - slotW * 0.80f, w - slotW * 0.25f)
+            }
+            stampCentered(c, heartBmp, heartCx, h * 0.21f, heartSz, heartSz)
         }
 
-        // Progress Bar + optional Timestamps
+        // Progress Bar centered at 50% height + optional Timestamps
         if (cfg.showProgressBar) {
+            val barLeft = if (cfg.showArtwork) deckLeft + pad * 0.35f else pad
+            val barRight = w - pad
             val barH = (if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 14f else 10f) * unit
             val barTop = barCenterY - barH * 0.5f
-            drawProgressBarDirect(
-                c = c,
-                rect = RectF(deckLeft, barTop, deckRight, barTop + barH),
-                progressStyle = cfg.progressStyle,
-                fraction = snap.progressFraction,
-                accentArgb = palette.accent.toArgb(),
-                trackArgb = palette.trackBgArgb,
-                barOpacity = cfg.progressOpacity,
-                isDark = palette.isDarkTextSurface,
-                seed = snap.songId
-            )
-            val spaceBelowBar = ctrlTop - (barTop + barH)
-            if (cfg.showTimestamps && spaceBelowBar >= 11f * unit) {
-                val tsSize = (8.8f * unit).coerceIn(8f, 18f)
-                val tsP = makeTextPaint(palette.textSecondary.toArgb(), tsSize, semiBoldTypeface)
-                val tsY = barTop + barH + 2f * unit
-                drawEllipsizedText(c, formatWidgetTime(snap.positionMs), deckLeft, tsY, deckW * 0.48f, tsP)
-                val remText = formatWidgetRemaining(snap.positionMs, snap.durationMs)
-                val remW = tsP.measureText(remText)
-                drawEllipsizedText(c, remText, (deckRight - remW).coerceAtLeast(deckLeft + deckW * 0.5f), tsY, deckW * 0.48f, tsP)
+            if (barRight > barLeft + 20f) {
+                drawProgressBarDirect(
+                    c = c,
+                    rect = RectF(barLeft, barTop, barRight, barTop + barH),
+                    progressStyle = cfg.progressStyle,
+                    fraction = snap.progressFraction,
+                    accentArgb = palette.accent.toArgb(),
+                    trackArgb = palette.trackBgArgb,
+                    barOpacity = cfg.progressOpacity,
+                    isDark = palette.isDarkTextSurface,
+                    seed = snap.songId
+                )
+                val spaceBelowBar = (ctrlCenterY - cs.playHPx * 0.5f) - (barTop + barH)
+                if (cfg.showTimestamps && spaceBelowBar >= 11f * unit) {
+                    val tsSize = (8.8f * unit).coerceIn(8f, 18f)
+                    val tsP = makeTextPaint(palette.textSecondary.toArgb(), tsSize, semiBoldTypeface)
+                    val tsY = barTop + barH + 2f * unit
+                    val barW = barRight - barLeft
+                    drawEllipsizedText(c, formatWidgetTime(snap.positionMs), barLeft, tsY, barW * 0.48f, tsP)
+                    val remText = formatWidgetRemaining(snap.positionMs, snap.durationMs)
+                    val remW = tsP.measureText(remText)
+                    drawEllipsizedText(c, remText, (barRight - remW).coerceAtLeast(barLeft + barW * 0.5f), tsY, barW * 0.48f, tsP)
+                }
             }
         }
 
-        // Transport Controls (Exact Equal-Column Centers matching Glance tap row!)
+        // Transport Controls centered at exact [deckLeft .. w] equal column centers!
         drawTransportControlRow(
             c = c,
             left = deckLeft,
-            right = deckRight,
+            right = w.toFloat(),
             centerY = ctrlCenterY,
             showShuffleRepeat = cfg.showShuffleRepeat,
             cs = cs,
@@ -929,7 +937,7 @@ internal object MelovishWidgetRenderer {
     }
 
     // ---------------------------------------------------------------------
-    // 2. LIQUID PILL (4×1 Slim Bar — Exact 4/7 or 4/8 Rational Split!)
+    // 2. LIQUID PILL (4×1 Slim Bar — Exact 4/(4+btnCount) Split!)
     // ---------------------------------------------------------------------
 
     private fun drawLiquidPillStatic(
@@ -967,7 +975,7 @@ internal object MelovishWidgetRenderer {
             textLeft = pad + side + pad * 0.9f
         }
 
-        val textMaxW = (splitX - textLeft - pad * 0.4f).coerceAtLeast(30f)
+        val textMaxW = (splitX - textLeft - pad * 0.35f).coerceAtLeast(30f)
         val titleSize = (cfg.titleFontSp * 0.96f * unit).coerceIn(12f, 34f)
         val artistSize = ((cfg.titleFontSp - 4f) * 0.94f * unit).coerceIn(9.5f, 24f)
         val titleP = makeTextPaint(palette.textPrimary.toArgb(), titleSize, boldTypeface)
@@ -1004,18 +1012,16 @@ internal object MelovishWidgetRenderer {
         val btnCount = if (spec.showFavOnPill) 4 else 3
         val totalSlots = 4 + btnCount
         val splitX = w * (4f / totalSlots.toFloat())
-        val rightEdge = w - pad * 0.6f
-        val ctrlW = (rightEdge - splitX).coerceAtLeast(48f)
-        val ctrlH = (h - pad * 1.6f).coerceAtLeast(24f)
+        val ctrlW = (w - splitX).coerceAtLeast(48f)
+        val ctrlH = (h - pad * 1.4f).coerceAtLeast(24f)
         val cy = h * 0.5f
 
         val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, ctrlW, ctrlH, btnCount, unit)
 
-        // Optional slim progress bar under text
         if (cfg.showProgressBar && h >= 76f) {
             val artReserve = if (cfg.showArtwork) ((h - pad * 2f) * cfg.artScale).coerceIn(22f, h - pad * 2f) + pad * 0.9f else 0f
             val barLeft = pad + artReserve
-            val barRight = splitX - pad * 0.5f
+            val barRight = splitX - pad * 0.45f
             if (barRight - barLeft > 24f) {
                 val barH = 5.5f * unit
                 val barTop = h - pad - barH
@@ -1033,7 +1039,6 @@ internal object MelovishWidgetRenderer {
             }
         }
 
-        // Draw 3 or 4 buttons centered in exact equal columns inside splitX..w
         val slotW = (w - splitX) / btnCount.toFloat()
         val primaryArgb = palette.textPrimary.toArgb()
         val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
@@ -1068,7 +1073,7 @@ internal object MelovishWidgetRenderer {
     }
 
     // ---------------------------------------------------------------------
-    // 3. HERO POSTER (4×6 Tall — Seamless Alpha Dissolve + Balanced Deck)
+    // 3. HERO POSTER (4×6 Tall — Exact 50% Top Art + Pure Fractional Bands)
     // ---------------------------------------------------------------------
 
     private fun drawHeroPosterStatic(
@@ -1097,11 +1102,10 @@ internal object MelovishWidgetRenderer {
                     accentArgb = palette.accent.toArgb()
                 )
                 c.drawBitmap(heroBmp, null, RectF(0f, 0f, w.toFloat(), artH), bitmapPaint)
-                // Sleek translucent source / output pills on top corners of hero art
                 val pillH = 22f * unit
                 val pillP = makeTextPaint(0xFFFFFFFF.toInt(), (9.5f * unit).coerceIn(9f, 20f), boldTypeface)
                 if (cfg.showSourcePill) {
-                    drawHeroBadgePill(c, "▶ ${cfg.shortSourceChip()}", pad, pad * 0.85f, pillH, pillP, alignRight = false, maxW = w * 0.55f)
+                    drawHeroBadgePill(c, "▶ ${cfg.shortSourceChip()}", pad, pad * 0.85f, pillH, pillP, alignRight = false, maxW = w * 0.48f)
                 }
                 if (cfg.showOutputPill) {
                     drawHeroBadgePill(c, snap.outputDeviceLabel, w - pad, pad * 0.85f, pillH, pillP, alignRight = true, maxW = w * 0.36f)
@@ -1126,20 +1130,17 @@ internal object MelovishWidgetRenderer {
             }
         }
 
-        // Lower Control Deck Static Text + Mini Queue Pills
-        val deckTop = artH + pad * 0.55f
-        val deckBottom = h - pad
-        val deckH = (deckBottom - deckTop).coerceAtLeast(60f)
-        val deckW = (w - pad * 2f).coerceAtLeast(60f)
-
+        // Lower 50% divided into exact equal fractional bands (zero vertical offset vs Glance!)
+        val deckTop = artH
+        val deckH = (h - deckTop).coerceAtLeast(60f)
         val bands = 2 + (if (spec.showVolOnHero) 1 else 0) + spec.queueCountOnHero
         val bandH = deckH / bands.toFloat()
 
-        // Band 0: Title + Artist (+ Source pill if not overlaid on Edge art)
-        val titleZoneTop = deckTop
+        // Band 0: Title + Artist (left 80% if heart shown, else full width)
+        val titleZoneTop = deckTop + pad * 0.35f
         val titleZoneH = bandH * 0.62f
-        val heartReserve = if (cfg.showFavorite) (34f * unit).coerceAtMost(deckW * 0.22f) else 0f
-        val textMaxW = (deckW - heartReserve).coerceAtLeast(40f)
+        val textRight = if (cfg.showFavorite) (w * 0.80f - pad * 0.25f) else (w - pad)
+        val textMaxW = (textRight - pad).coerceAtLeast(40f)
 
         val showDeckSrc = cfg.showSourcePill && (!cfg.showArtwork || !isEdge)
         val srcP = makeTextPaint(palette.accent.toArgb(), (9.5f * unit).coerceIn(9f, 20f), boldTypeface)
@@ -1157,7 +1158,7 @@ internal object MelovishWidgetRenderer {
         ty += textHeight(titleP) + gap
         drawEllipsizedText(c, snap.artist, pad, ty, textMaxW, artistP)
 
-        // Optional Mini Queue Track Pills
+        // Optional Mini Queue Track Pills (exact fractional bands)
         if (spec.showQueueOnHero && spec.queueCountOnHero > 0) {
             val queueStartBand = 2 + (if (spec.showVolOnHero) 1 else 0)
             val pillBgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.pillBg.toArgb() }
@@ -1166,7 +1167,7 @@ internal object MelovishWidgetRenderer {
             val tracks = snap.upNextTracks.take(spec.queueCountOnHero)
             tracks.forEachIndexed { idx, tr ->
                 val bTop = deckTop + (queueStartBand + idx) * bandH
-                val pillRect = RectF(pad, bTop + bandH * 0.14f, w - pad, bTop + bandH * 0.86f)
+                val pillRect = RectF(pad, bTop + bandH * 0.14f, w - pad, bTop + bandH * 0.84f)
                 val pr = (10f * unit).coerceAtMost(pillRect.height() * 0.45f)
                 c.drawRoundRect(pillRect, pr, pr, pillBgP)
                 val innerPad = 9f * unit
@@ -1190,21 +1191,19 @@ internal object MelovishWidgetRenderer {
     ) {
         val pad = (cfg.innerPaddingDp * unit).coerceIn(6f, w * 0.08f)
         val artH = if (cfg.showArtwork) h * 0.50f else 0f
-        val deckTop = artH + pad * 0.55f
-        val deckBottom = h - pad
-        val deckH = (deckBottom - deckTop).coerceAtLeast(60f)
-        val deckW = (w - pad * 2f).coerceAtLeast(60f)
-
+        val deckTop = artH
+        val deckH = (h - deckTop).coerceAtLeast(60f)
         val bands = 2 + (if (spec.showVolOnHero) 1 else 0) + spec.queueCountOnHero
         val bandH = deckH / bands.toFloat()
 
+        val titleZoneTop = deckTop + pad * 0.35f
         val titleZoneH = bandH * 0.62f
         val ctrlBandTop = deckTop + bandH
         val ctrlBandH = bandH
         val btnCount = if (cfg.showShuffleRepeat) 5 else 3
-        val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, deckW, ctrlBandH * 0.90f, btnCount, unit)
+        val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, w.toFloat(), ctrlBandH * 0.86f, btnCount, unit)
 
-        // Heart in Band 0 right
+        // Heart centered in the rightmost 20% column (x = 90% of width) of Band 0
         if (cfg.showFavorite) {
             val heartSz = cs.heartPx.coerceAtMost(titleZoneH * 0.85f)
             val heartTint = if (snap.isFavorite) 0xFFFF2A55.toInt() else palette.textSecondary.toArgb()
@@ -1214,14 +1213,12 @@ internal object MelovishWidgetRenderer {
                 bgArgb = palette.pillBg.toArgb(),
                 glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
             )
-            val hx = w - pad - heartSz
-            val hy = deckTop + (titleZoneH - heartSz) * 0.5f
-            c.drawBitmap(heartBmp, null, RectF(hx, hy, hx + heartSz, hy + heartSz), bitmapPaint)
+            stampCentered(c, heartBmp, w * 0.90f, titleZoneTop + titleZoneH * 0.50f, heartSz, heartSz)
         }
 
         // Progress Bar + Timestamps in lower portion of Band 0
         if (cfg.showProgressBar) {
-            val barZoneTop = deckTop + titleZoneH + 2f * unit
+            val barZoneTop = titleZoneTop + titleZoneH + 2f * unit
             val barH = (if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 14f else 9.5f) * unit
             drawProgressBarDirect(
                 c = c,
@@ -1238,19 +1235,20 @@ internal object MelovishWidgetRenderer {
                 val tsSize = (8.8f * unit).coerceIn(8f, 18f)
                 val tsP = makeTextPaint(palette.textSecondary.toArgb(), tsSize, semiBoldTypeface)
                 val tsY = barZoneTop + barH + 2.5f * unit
-                drawEllipsizedText(c, formatWidgetTime(snap.positionMs), pad, tsY, deckW * 0.45f, tsP)
+                val barW = (w - pad * 2f).coerceAtLeast(40f)
+                drawEllipsizedText(c, formatWidgetTime(snap.positionMs), pad, tsY, barW * 0.45f, tsP)
                 val rem = formatWidgetRemaining(snap.positionMs, snap.durationMs)
                 val remW = tsP.measureText(rem)
-                drawEllipsizedText(c, rem, (w - pad - remW).coerceAtLeast(pad + deckW * 0.5f), tsY, deckW * 0.45f, tsP)
+                drawEllipsizedText(c, rem, (w - pad - remW).coerceAtLeast(pad + barW * 0.5f), tsY, barW * 0.45f, tsP)
             }
         }
 
-        // Transport Controls in Band 1
+        // Transport Controls centered across full [0..w] equal columns (exact match to Band 1 Glance Row!)
         drawTransportControlRow(
             c = c,
-            left = pad,
-            right = w - pad,
-            centerY = ctrlBandTop + ctrlBandH * 0.5f,
+            left = 0f,
+            right = w.toFloat(),
+            centerY = ctrlBandTop + ctrlBandH * 0.50f,
             showShuffleRepeat = cfg.showShuffleRepeat,
             cs = cs,
             cfg = cfg,
@@ -1258,37 +1256,35 @@ internal object MelovishWidgetRenderer {
             palette = palette
         )
 
-        // Optional Volume Strip in Band 2
+        // Optional Volume Strip in Band 2 (exact 20% | 60% | 20% split!)
         if (spec.showVolOnHero) {
             val volTop = deckTop + bandH * 2f
-            val volCy = volTop + bandH * 0.5f
+            val volCy = volTop + bandH * 0.50f
             val btnSz = (24f * unit).coerceAtMost(bandH * 0.78f)
             val downBmp = renderControlGlyph(WidgetVectorGlyph.VOL_DOWN, cfg.controlStyle, palette.textSecondary.toArgb(), 48, 48, bgArgb = palette.pillBg.toArgb())
             val upBmp = renderControlGlyph(WidgetVectorGlyph.VOL_UP, cfg.controlStyle, palette.textSecondary.toArgb(), 48, 48, bgArgb = palette.pillBg.toArgb())
-            stampCentered(c, downBmp, pad + btnSz * 0.5f, volCy, btnSz, btnSz)
-            stampCentered(c, upBmp, w - pad - btnSz * 0.5f, volCy, btnSz, btnSz)
+            stampCentered(c, downBmp, w * 0.10f, volCy, btnSz, btnSz)
+            stampCentered(c, upBmp, w * 0.90f, volCy, btnSz, btnSz)
 
-            val vBarLeft = pad + btnSz + 8f * unit
-            val vBarRight = w - pad - btnSz - 8f * unit
-            if (vBarRight > vBarLeft + 20f) {
-                val vBarH = 8.5f * unit
-                drawProgressBarDirect(
-                    c = c,
-                    rect = RectF(vBarLeft, volCy - vBarH * 0.5f, vBarRight, volCy + vBarH * 0.5f),
-                    progressStyle = WidgetProgressStyle.VOLUME_PILL,
-                    fraction = snap.volumeFraction,
-                    accentArgb = palette.accent.toArgb(),
-                    trackArgb = palette.trackBgArgb,
-                    barOpacity = cfg.progressOpacity,
-                    isDark = palette.isDarkTextSurface,
-                    seed = 7L
-                )
-            }
+            val vBarLeft = w * 0.20f
+            val vBarRight = w * 0.80f
+            val vBarH = 8.5f * unit
+            drawProgressBarDirect(
+                c = c,
+                rect = RectF(vBarLeft, volCy - vBarH * 0.5f, vBarRight, volCy + vBarH * 0.5f),
+                progressStyle = WidgetProgressStyle.VOLUME_PILL,
+                fraction = snap.volumeFraction,
+                accentArgb = palette.accent.toArgb(),
+                trackArgb = palette.trackBgArgb,
+                barOpacity = cfg.progressOpacity,
+                isDark = palette.isDarkTextSurface,
+                seed = 7L
+            )
         }
     }
 
     // ---------------------------------------------------------------------
-    // 4. MINIMAL STACK (Centered Typography + Equal-Column Transport Deck)
+    // 4. MINIMAL STACK (5 Vertical Bands: 0..40% Text | 40..60% Bar | 60..100% Controls)
     // ---------------------------------------------------------------------
 
     private fun drawMinimalStackStatic(
@@ -1302,7 +1298,7 @@ internal object MelovishWidgetRenderer {
     ) {
         val pad = (cfg.innerPaddingDp * unit).coerceIn(5f, minOf(w, h) * 0.14f)
         val innerW = (w - pad * 2f).coerceAtLeast(40f)
-        val topZoneBottom = h * (if (cfg.showProgressBar) 0.46f else 0.52f)
+        val topZoneBottom = h * 0.42f
 
         val showSrc = cfg.showSourcePill && h >= 110f
         val showArtist = h >= 72f
@@ -1315,7 +1311,7 @@ internal object MelovishWidgetRenderer {
         val blockH = (if (showSrc) textHeight(srcP) + gap else 0f) +
             textHeight(titleP) +
             (if (showArtist) gap + textHeight(artistP) else 0f)
-        var y = pad + ((topZoneBottom - pad) - blockH).coerceAtLeast(0f) * 0.5f
+        var y = pad * 0.7f + ((topZoneBottom - pad * 0.7f) - blockH).coerceAtLeast(0f) * 0.5f
 
         if (showSrc) {
             drawCenteredEllipsizedText(c, "▶ ${cfg.shortSourceChip().uppercase()}", w * 0.5f, y, innerW, srcP)
@@ -1338,11 +1334,10 @@ internal object MelovishWidgetRenderer {
         palette: ResolvedWidgetPalette
     ) {
         val pad = (cfg.innerPaddingDp * unit).coerceIn(5f, minOf(w, h) * 0.14f)
-        val innerW = (w - pad * 2f).coerceAtLeast(40f)
 
         if (cfg.showProgressBar) {
             val barH = (if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 14f else 9.5f) * unit
-            val barCy = h * 0.52f
+            val barCy = h * 0.50f
             drawProgressBarDirect(
                 c = c,
                 rect = RectF(pad, barCy - barH * 0.5f, w - pad, barCy + barH * 0.5f),
@@ -1356,13 +1351,14 @@ internal object MelovishWidgetRenderer {
             )
         }
 
-        val ctrlTop = h * 0.58f
-        val ctrlH = (h - pad - ctrlTop).coerceAtLeast(22f)
-        val ctrlCy = ctrlTop + ctrlH * 0.5f
+        // Exact 60..100% height & 0..100% width equal columns matching Glance tap row!
+        val ctrlTop = h * 0.60f
+        val ctrlH = (h - ctrlTop).coerceAtLeast(22f)
+        val ctrlCy = ctrlTop + ctrlH * 0.50f
         val btnCount = 3 + (if (cfg.showFavorite) 1 else 0) + (if (cfg.showShuffleRepeat) 1 else 0)
-        val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, innerW, ctrlH, btnCount, unit)
+        val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, w.toFloat(), ctrlH * 0.86f, btnCount, unit)
 
-        val slotW = innerW / btnCount.toFloat()
+        val slotW = w.toFloat() / btnCount.toFloat()
         val primaryArgb = palette.textPrimary.toArgb()
         val secondaryArgb = palette.textSecondary.toArgb()
         val accentArgb = palette.accent.toArgb()
@@ -1376,11 +1372,11 @@ internal object MelovishWidgetRenderer {
                 cfg.controlStyle, heartTint, 56, 56,
                 glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
             )
-            stampCentered(c, heartBmp, pad + (idx + 0.5f) * slotW, ctrlCy, cs.secondaryPx, cs.secondaryPx)
+            stampCentered(c, heartBmp, (idx + 0.5f) * slotW, ctrlCy, cs.secondaryPx, cs.secondaryPx)
             idx++
         }
         val prevBmp = renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, 56, 56)
-        stampCentered(c, prevBmp, pad + (idx + 0.5f) * slotW, ctrlCy, cs.skipPx, cs.skipPx)
+        stampCentered(c, prevBmp, (idx + 0.5f) * slotW, ctrlCy, cs.skipPx, cs.skipPx)
         idx++
 
         val playBmp = renderControlGlyph(
@@ -1389,16 +1385,16 @@ internal object MelovishWidgetRenderer {
             bgArgb = palette.playBgArgb, ringArgb = palette.playRingArgb,
             glowArgb = palette.playGlowArgb, isCapsule = palette.isPlayCapsule
         )
-        stampCentered(c, playBmp, pad + (idx + 0.5f) * slotW, ctrlCy, cs.playWPx, cs.playHPx)
+        stampCentered(c, playBmp, (idx + 0.5f) * slotW, ctrlCy, cs.playWPx, cs.playHPx)
         idx++
 
         val nextBmp = renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, 56, 56)
-        stampCentered(c, nextBmp, pad + (idx + 0.5f) * slotW, ctrlCy, cs.skipPx, cs.skipPx)
+        stampCentered(c, nextBmp, (idx + 0.5f) * slotW, ctrlCy, cs.skipPx, cs.skipPx)
         idx++
 
         if (cfg.showShuffleRepeat) {
             val shufBmp = renderControlGlyph(WidgetVectorGlyph.SHUFFLE, cfg.controlStyle, if (snap.isShuffleOn) accentArgb else secondaryArgb, 52, 52)
-            stampCentered(c, shufBmp, pad + (idx + 0.5f) * slotW, ctrlCy, cs.secondaryPx, cs.secondaryPx)
+            stampCentered(c, shufBmp, (idx + 0.5f) * slotW, ctrlCy, cs.secondaryPx, cs.secondaryPx)
         }
     }
 
@@ -1555,7 +1551,6 @@ internal object MelovishWidgetRenderer {
         }
         c.restore()
 
-        // Crisp subtle glass rim on framed covers
         if (!isFlushLeft) {
             val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
@@ -1756,7 +1751,6 @@ internal object MelovishWidgetRenderer {
             canvas.save()
             canvas.clipPath(clipPath)
 
-            // 1. Backdrop Layer
             when (cfg.backdropMode) {
                 WidgetBackdropMode.BLURRED_ART -> {
                     if (safeArt != null) {
@@ -1822,7 +1816,6 @@ internal object MelovishWidgetRenderer {
                 }
             }
 
-            // 2. Colour Tint Wash
             if (cfg.tintMode != WidgetTintMode.PURE_GLASS && tintIntensity > 0.02f) {
                 val topTintAlpha = when (cfg.surfaceStyle) {
                     WidgetSurfaceStyle.FROSTED_DIALOG -> (0.10f + tintIntensity * (if (dark) 0.44f else 0.36f)).coerceIn(0.05f, 0.78f)
@@ -1841,7 +1834,6 @@ internal object MelovishWidgetRenderer {
                 canvas.drawRoundRect(rect, r, r, washPaint)
             }
 
-            // 3. Surface Style Highlights
             when (cfg.surfaceStyle) {
                 WidgetSurfaceStyle.FLAT_MINIMAL -> Unit
                 WidgetSurfaceStyle.LIQUID_GLASS -> {
@@ -1902,7 +1894,6 @@ internal object MelovishWidgetRenderer {
 
             canvas.restore()
 
-            // 4. Crisp Rim Border
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.style = Paint.Style.STROKE
                 strokeWidth = when (cfg.surfaceStyle) {
@@ -3749,7 +3740,7 @@ private fun resolveTrueWidgetSize(
 }
 
 // =========================================================================
-// 📌 UNIFIED GLANCE WIDGET ROOT (1:1 CANVAS BITMAP + RATIO-LOCKED TAP ZONES)
+// 📌 UNIFIED GLANCE WIDGET ROOT (1:1 CANVAS + ZERO-DRIFT FRACTIONAL TAPS)
 // =========================================================================
 
 @UnstableApi
@@ -3765,8 +3756,7 @@ private fun MelovishGlanceWidgetRoot(
     val safeArt = art?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     val (trueW, trueH) = resolveTrueWidgetSize(context, appWidgetId, slotKind, LocalSize.current)
 
-    // Symmetric outer padding around a fillMaxSize() card guarantees dead-center alignment
-    // inside Android's blue resize box at every widthPercent / heightPercent setting.
+    // Symmetric outer padding around a fillMaxSize() card keeps it dead-center inside resize handles
     val padHVal = if (cfg.widthPercent >= 100) 0f else ((trueW.value * (1f - cfg.widthPercent / 100f)) / 2f).coerceAtLeast(0f)
     val padVVal = if (cfg.heightPercent >= 100) 0f else ((trueH.value * (1f - cfg.heightPercent / 100f)) / 2f).coerceAtLeast(0f)
     val cardW = (trueW.value - padHVal * 2f).coerceAtLeast(136f)
@@ -3831,7 +3821,7 @@ private fun MelovishGlanceWidgetRoot(
                 .cornerRadius(cornerDp),
             contentAlignment = GlanceAlignment.Center
         ) {
-            // Layer 1: Exact Unified Rendered Card (100% Identical to Studio Preview)
+            // Layer 1: Unified Shared Canvas Card (100% Identical to Studio Preview)
             GlanceImage(
                 provider = ImageProvider(cardBitmap),
                 contentDescription = snap.title,
@@ -3839,7 +3829,7 @@ private fun MelovishGlanceWidgetRoot(
                 contentScale = GlanceContentScale.FillBounds
             )
 
-            // Layer 2: Transparent Ratio-Locked Tap Overlay Matching Exact Canvas Coordinates
+            // Layer 2: 100% Pure-Fractional Tap Grid (Zero Fixed-dp Offsets -> Zero Touch Drift)
             when (spec.effectiveLayout) {
                 // -----------------------------------------------------------------
                 // 1. LIQUID PILL OVERLAY (Exact 4 Info Slots + 3 or 4 Button Slots)
@@ -3873,59 +3863,58 @@ private fun MelovishGlanceWidgetRoot(
                 // -----------------------------------------------------------------
                 WidgetLayoutTemplate.HERO_POSTER -> {
                     val isEdge = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
-                    val padDp = (cfg.innerPaddingDp * (cardW / 270f).coerceIn(0.6f, 1.3f)).coerceIn(6f, 18f).dp
 
                     GlanceColumn(modifier = GlanceModifier.fillMaxSize()) {
-                        // Top 50%: Album Art + Top-Left Source Switch Pill
+                        // Top 50%: Album Art + Pure-Fractional Top-Left Source Pill Zone (0..50% W × 0..25% H)
                         if (cfg.showArtwork) {
-                            GlanceBox(
-                                modifier = GlanceModifier
-                                    .fillMaxWidth()
-                                    .defaultWeight()
-                                    .clickable(openAppAction),
-                                contentAlignment = GlanceAlignment.TopStart
-                            ) {
-                                if (isEdge && cfg.showSourcePill) {
+                            GlanceColumn(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
+                                GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
                                     GlanceBox(
                                         modifier = GlanceModifier
-                                            .width(120.dp)
-                                            .height(42.dp)
-                                            .clickable(switchSourceAction)
+                                            .defaultWeight()
+                                            .fillMaxHeight()
+                                            .clickable(if (isEdge && cfg.showSourcePill) switchSourceAction else openAppAction)
+                                    ) {}
+                                    GlanceBox(
+                                        modifier = GlanceModifier
+                                            .defaultWeight()
+                                            .fillMaxHeight()
+                                            .clickable(openAppAction)
                                     ) {}
                                 }
+                                GlanceBox(
+                                    modifier = GlanceModifier
+                                        .fillMaxWidth()
+                                        .defaultWeight()
+                                        .clickable(openAppAction)
+                                ) {}
                             }
                         }
 
-                        // Bottom 50%: Lower Control Deck Divided into Equal Fractional Bands
-                        GlanceColumn(
-                            modifier = GlanceModifier
-                                .fillMaxWidth()
-                                .defaultWeight()
-                                .padding(horizontal = padDp, vertical = 4.dp)
-                        ) {
-                            // Band 0: Title / Source / Heart
-                            GlanceRow(
-                                modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                                verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                            ) {
+                        // Bottom 50%: Zero-Padding Equal Fractional Bands Matching Canvas 1:1
+                        GlanceColumn(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
+                            // Band 0: Left 80% Title/Source + Right 20% Heart (centered at x = 90%)
+                            GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
+                                val deckTopAct = if (cfg.showSourcePill && (!cfg.showArtwork || !isEdge)) {
+                                    switchSourceAction
+                                } else {
+                                    openAppAction
+                                }
+                                repeat(4) {
+                                    GlanceBox(
+                                        modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(deckTopAct)
+                                    ) {}
+                                }
                                 GlanceBox(
                                     modifier = GlanceModifier
                                         .defaultWeight()
                                         .fillMaxHeight()
-                                        .clickable(if (cfg.showSourcePill && (!cfg.showArtwork || !isEdge)) switchSourceAction else openAppAction)
+                                        .clickable(if (cfg.showFavorite) favAction else openAppAction)
                                 ) {}
-                                if (cfg.showFavorite) {
-                                    GlanceBox(
-                                        modifier = GlanceModifier.width(44.dp).fillMaxHeight().clickable(favAction)
-                                    ) {}
-                                }
                             }
 
-                            // Band 1: Equal-Width Transport Controls Row
-                            GlanceRow(
-                                modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                                verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                            ) {
+                            // Band 1: Full-Width Equal-Column Transport Controls (0..100% W)
+                            GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
                                 if (cfg.showShuffleRepeat) {
                                     GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(shuffleAction)) {}
                                 }
@@ -3937,15 +3926,14 @@ private fun MelovishGlanceWidgetRoot(
                                 }
                             }
 
-                            // Optional Band 2: Volume − / + Strip
+                            // Optional Band 2: Volume Strip (Exact 20% − | 60% Bar | 20% +)
                             if (spec.showVolOnHero) {
-                                GlanceRow(
-                                    modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                                    verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                                ) {
-                                    GlanceBox(modifier = GlanceModifier.width(46.dp).fillMaxHeight().clickable(volDownAction)) {}
-                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(openAppAction)) {}
-                                    GlanceBox(modifier = GlanceModifier.width(46.dp).fillMaxHeight().clickable(volUpAction)) {}
+                                GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(volDownAction)) {}
+                                    repeat(3) {
+                                        GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(openAppAction)) {}
+                                    }
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(volUpAction)) {}
                                 }
                             }
 
@@ -3972,106 +3960,96 @@ private fun MelovishGlanceWidgetRoot(
                 }
 
                 // -----------------------------------------------------------------
-                // 3. MINIMAL STACK OVERLAY (Top 50% Info + Bottom 50% Equal Controls)
+                // 3. MINIMAL STACK OVERLAY (5 Equal Vertical Rows: 40% Top | 20% Bar | 40% Controls)
                 // -----------------------------------------------------------------
                 WidgetLayoutTemplate.MINIMAL_STACK -> {
-                    val padDp = (cfg.innerPaddingDp * (cardH / 152f).coerceIn(0.5f, 1.3f)).coerceIn(4f, 18f).dp
-                    GlanceColumn(
-                        modifier = GlanceModifier.fillMaxSize().padding(horizontal = padDp)
-                    ) {
+                    GlanceColumn(modifier = GlanceModifier.fillMaxSize()) {
+                        // Row 0 (0..20%): Source Pill / Open App
+                        GlanceBox(
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .defaultWeight()
+                                .clickable(if (cfg.showSourcePill) switchSourceAction else openAppAction)
+                        ) {}
+                        // Row 1 (20..40%): Title & Artist
                         GlanceBox(
                             modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)
                         ) {}
-                        GlanceRow(
-                            modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                            verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                        ) {
-                            if (cfg.showFavorite) {
-                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(favAction)) {}
-                            }
-                            GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(prevAction)) {}
-                            GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(playAction)) {}
-                            GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(nextAction)) {}
-                            if (cfg.showShuffleRepeat) {
-                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(shuffleAction)) {}
+                        // Row 2 (40..60%): Progress Bar
+                        GlanceBox(
+                            modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)
+                        ) {}
+                        // Rows 3 & 4 (60..100%, centered at 80%): Equal-Column Controls across full 0..100% W
+                        repeat(2) {
+                            GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
+                                if (cfg.showFavorite) {
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(favAction)) {}
+                                }
+                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(prevAction)) {}
+                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(playAction)) {}
+                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(nextAction)) {}
+                                if (cfg.showShuffleRepeat) {
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(shuffleAction)) {}
+                                }
                             }
                         }
                     }
                 }
 
                 // -----------------------------------------------------------------
-                // 4. EDGE ART CARD OVERLAY (Exact Art Column + Top/Bottom Deck Split)
+                // 4. EDGE ART CARD OVERLAY (Exact Pure-Fractional Columns × 5 Vertical Rows!)
+                //    Matches Canvas: Art = edgeArtSlots/edgeTotalSlots, Controls = 60..100% H
                 // -----------------------------------------------------------------
                 else -> {
-                    val unit = minOf(cardH / 160f, cardW / 310f).coerceAtLeast(0.45f)
-                    val padVal = (cfg.innerPaddingDp * unit).coerceIn(4f, minOf(cardW, cardH) * 0.14f)
-                    val isFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
-                    val artZoneW = if (!cfg.showArtwork) {
-                        0f
-                    } else if (isFlush) {
-                        minOf(cardH, cardW * 0.44f).coerceAtLeast(24f) + padVal
-                    } else {
-                        val availH = (cardH - padVal * 2f).coerceAtLeast(24f)
-                        val side = (availH * cfg.artScale).coerceIn(24f, minOf(availH, cardW * 0.44f).coerceAtLeast(24f))
-                        padVal + side + padVal * 0.95f
-                    }
+                    val artSlots = spec.edgeArtSlots
+                    val deckSlots = (spec.edgeTotalSlots - artSlots).coerceAtLeast(1)
+                    val titleSlots = if (cfg.showFavorite) (deckSlots - 1).coerceAtLeast(0) else deckSlots
+                    val btnUnits = spec.edgeBtnUnitSlots.coerceAtLeast(1)
 
-                    GlanceRow(modifier = GlanceModifier.fillMaxSize()) {
-                        if (cfg.showArtwork && artZoneW > 8f) {
-                            GlanceBox(
-                                modifier = GlanceModifier
-                                    .width(artZoneW.dp)
-                                    .fillMaxHeight()
-                                    .clickable(openAppAction)
-                            ) {}
-                        }
-
-                        GlanceColumn(
-                            modifier = GlanceModifier
-                                .defaultWeight()
-                                .fillMaxHeight()
-                                .padding(
-                                    start = if (cfg.showArtwork) 0.dp else padVal.dp,
-                                    end = padVal.dp,
-                                    top = padVal.dp,
-                                    bottom = padVal.dp
-                                )
-                        ) {
-                            // Top 50% of Deck: Source Pill / Title on left + Heart on right
-                            GlanceRow(
-                                modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                                verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                            ) {
-                                GlanceColumn(modifier = GlanceModifier.defaultWeight().fillMaxHeight()) {
-                                    if (cfg.showSourcePill) {
-                                        GlanceBox(
-                                            modifier = GlanceModifier.fillMaxWidth().height(18.dp).clickable(switchSourceAction)
-                                        ) {}
-                                    }
-                                    GlanceBox(
-                                        modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)
-                                    ) {}
+                    GlanceColumn(modifier = GlanceModifier.fillMaxSize()) {
+                        // Rows 0 & 1 (0..40% H): Art | Source/Title | Heart (rightmost 1 slot)
+                        for (rowIdx in 0..1) {
+                            val titleAction = if (rowIdx == 0 && cfg.showSourcePill) switchSourceAction else openAppAction
+                            GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
+                                repeat(artSlots) {
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(openAppAction)) {}
+                                }
+                                repeat(titleSlots) {
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(titleAction)) {}
                                 }
                                 if (cfg.showFavorite) {
-                                    GlanceBox(
-                                        modifier = GlanceModifier.width(38.dp).fillMaxHeight().clickable(favAction)
-                                    ) {}
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(favAction)) {}
                                 }
                             }
+                        }
 
-                            // Bottom 50% of Deck: Exact Equal-Column Controls Row
-                            GlanceRow(
-                                modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                                verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                            ) {
+                        // Row 2 (40..60% H): Art & Progress Bar
+                        GlanceBox(
+                            modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)
+                        ) {}
+
+                        // Rows 3 & 4 (60..100% H, centered at 80% H): Art | Exact Transport Button Columns
+                        repeat(2) {
+                            GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
+                                repeat(artSlots) {
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(openAppAction)) {}
+                                }
                                 if (cfg.showShuffleRepeat) {
                                     GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(shuffleAction)) {}
-                                }
-                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(prevAction)) {}
-                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(playAction)) {}
-                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(nextAction)) {}
-                                if (cfg.showShuffleRepeat) {
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(prevAction)) {}
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(playAction)) {}
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(nextAction)) {}
                                     GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(repeatAction)) {}
+                                } else {
+                                    repeat(btnUnits) {
+                                        GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(prevAction)) {}
+                                    }
+                                    repeat(btnUnits) {
+                                        GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(playAction)) {}
+                                    }
+                                    repeat(btnUnits) {
+                                        GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(nextAction)) {}
+                                    }
                                 }
                             }
                         }
