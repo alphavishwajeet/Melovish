@@ -21,11 +21,14 @@ import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.UserManager
+import android.text.TextPaint
+import android.text.TextUtils
 import android.util.LruCache
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -42,6 +45,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -109,7 +113,6 @@ import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.state.updateAppWidgetState
-import androidx.glance.background
 import androidx.glance.currentState
 import androidx.glance.layout.Alignment as GlanceAlignment
 import androidx.glance.layout.Box as GlanceBox
@@ -122,15 +125,9 @@ import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
-import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.state.GlanceStateDefinition
 import androidx.glance.state.PreferencesGlanceStateDefinition
-import androidx.glance.text.FontWeight as GlanceFontWeight
-import androidx.glance.text.Text as GlanceText
-import androidx.glance.text.TextAlign as GlanceTextAlign
-import androidx.glance.text.TextStyle as GlanceTextStyle
-import androidx.glance.unit.ColorProvider
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.CancellationException
@@ -152,6 +149,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 // =========================================================================
 // 📌 REACTIVE GLANCE STATE KEYS (GUARANTEES INSTANT PLAY/PAUSE RECOMPOSITION)
@@ -196,7 +194,7 @@ internal fun safeWidgetPrefs(context: Context, name: String): SharedPreferences?
 }
 
 // =========================================================================
-// 📌 MELOVISH WIDGET ENGINE v3 — ENUMS & PER-WIDGET CONFIGURATION MODEL
+// 📌 MELOVISH WIDGET ENGINE v4 — ENUMS & PER-WIDGET CONFIGURATION MODEL
 // =========================================================================
 
 enum class WidgetSlotKind(val shortLabel: String, val displayName: String) {
@@ -378,7 +376,7 @@ internal fun formatWidgetRemaining(posMs: Long, durMs: Long): String {
 }
 
 // =========================================================================
-// 📌 CACHED, CRASH-PROOF, OEM-BINDER-SAFE GLASS & 5-SET VECTOR RENDERER
+// 📌 UNIFIED SHARED LAYOUT SPEC (LOCKS CANVAS & GLANCE TAP TARGETS 1:1)
 // =========================================================================
 
 internal enum class WidgetVectorGlyph {
@@ -401,8 +399,66 @@ internal data class ResolvedWidgetPalette(
     val isPlayCapsule: Boolean
 )
 
+@Immutable
+internal data class UnifiedCardSpec(
+    val effectiveLayout: WidgetLayoutTemplate,
+    val showFavOnPill: Boolean,
+    val showVolOnHero: Boolean,
+    val showQueueOnHero: Boolean,
+    val queueCountOnHero: Int,
+    val artColumnSpanOf10: Int // Used by EDGE_ART_CARD for exact fractional Glance tap alignment
+)
+
+internal fun resolveUnifiedCardSpec(
+    cardWDp: Float,
+    cardHDp: Float,
+    cfg: WidgetInstanceConfig,
+    snap: MelovishWidgetSnapshot
+): UnifiedCardSpec {
+    val aspect = (cardWDp / cardHDp.coerceAtLeast(1f)).coerceIn(0.42f, 5.5f)
+    val effectiveLayout = when {
+        (cardHDp < 88f || aspect >= 3.1f) && cfg.layout != WidgetLayoutTemplate.MINIMAL_STACK -> WidgetLayoutTemplate.LIQUID_PILL
+        else -> cfg.layout
+    }
+    val showFavPill = cfg.showFavorite && aspect >= 3.0f
+    val showVolHero = effectiveLayout == WidgetLayoutTemplate.HERO_POSTER && cfg.showVolumeControls && aspect <= 1.05f && cardHDp >= 245f
+    val showQueueHero = effectiveLayout == WidgetLayoutTemplate.HERO_POSTER && cfg.showMiniQueue && snap.upNextTracks.isNotEmpty() && aspect <= 0.98f && cardHDp >= 280f
+    val queueCount = if (showQueueHero) {
+        if (cardHDp >= 340f && !showVolHero) snap.upNextTracks.size.coerceAtMost(2) else 1
+    } else 0
+
+    // Exact fractional width of the left album art column on EDGE_ART_CARD (0..4 out of 10)
+    val artColSpan = if (!cfg.showArtwork) {
+        0
+    } else if (cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE) {
+        ((minOf(cardHDp, cardWDp * 0.44f) / cardWDp.coerceAtLeast(1f)) * 10f).roundToInt().coerceIn(3, 4)
+    } else {
+        val estPad = (cfg.innerPaddingDp * (cardHDp / 160f)).coerceIn(4f, cardHDp * 0.14f)
+        val availH = (cardHDp - estPad * 2f).coerceAtLeast(24f)
+        val side = (availH * cfg.artScale).coerceIn(24f, minOf(availH, cardWDp * 0.44f).coerceAtLeast(24f))
+        (((estPad + side + estPad * 0.45f) / cardWDp.coerceAtLeast(1f)) * 10f).roundToInt().coerceIn(3, 5)
+    }
+
+    return UnifiedCardSpec(
+        effectiveLayout = effectiveLayout,
+        showFavOnPill = showFavPill,
+        showVolOnHero = showVolHero,
+        showQueueOnHero = showQueueHero,
+        queueCountOnHero = queueCount,
+        artColumnSpanOf10 = artColSpan
+    )
+}
+
+// =========================================================================
+// 📌 UNIFIED SHARED CANVAS RENDERER (100% STUDIO <-> HOME SCREEN PARITY)
+// =========================================================================
+
 internal object MelovishWidgetRenderer {
 
+    // KB-bounded thread-safe LRU caches (GC-managed, zero manual recycle -> zero recycled bitmap crashes)
+    private val staticCardCache = object : LruCache<String, Bitmap>(3584) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
     private val plateCache = object : LruCache<String, Bitmap>(2048) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
@@ -416,6 +472,32 @@ internal object MelovishWidgetRenderer {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
+    private val boldTypeface: Typeface = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Typeface.create(Typeface.SANS_SERIF, 800, false)
+        } else {
+            Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+    } catch (_: Throwable) {
+        Typeface.DEFAULT_BOLD
+    }
+
+    private val semiBoldTypeface: Typeface = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Typeface.create(Typeface.SANS_SERIF, 600, false)
+        } else {
+            Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+    } catch (_: Throwable) {
+        Typeface.SANS_SERIF
+    }
+
+    private val regularTypeface: Typeface = try {
+        Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+    } catch (_: Throwable) {
+        Typeface.DEFAULT
+    }
+
     init {
         try {
             MelovishApp.registerTrimMemoryListener { level ->
@@ -426,6 +508,7 @@ internal object MelovishWidgetRenderer {
 
     fun clearArtCaches() {
         try {
+            staticCardCache.evictAll()
             plateCache.evictAll()
             heroArtCache.evictAll()
             blurredBackdropCache.evictAll()
@@ -437,6 +520,7 @@ internal object MelovishWidgetRenderer {
             when {
                 level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
                     level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                    staticCardCache.evictAll()
                     plateCache.evictAll()
                     heroArtCache.evictAll()
                     blurredBackdropCache.evictAll()
@@ -444,6 +528,7 @@ internal object MelovishWidgetRenderer {
                 }
                 level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
                     level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                    staticCardCache.trimToSize(1024)
                     plateCache.trimToSize(512)
                     heroArtCache.trimToSize(256)
                     blurredBackdropCache.trimToSize(128)
@@ -485,7 +570,7 @@ internal object MelovishWidgetRenderer {
         }
 
         val textPrimary = if (isDarkSurface) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-        val textSecondary = if (isDarkSurface) Color(0xD6E2E8F0) else Color(0xC8475569)
+        val textSecondary = if (isDarkSurface) Color(0xD8E2E8F0) else Color(0xCC475569)
         val accent = when (cfg.tintMode) {
             WidgetTintMode.PURE_GLASS -> if (isDarkSurface) Color.White else Color(0xFF0F172A)
             WidgetTintMode.ALBUM_AURA -> Color(snap.artGlowArgb)
@@ -505,7 +590,7 @@ internal object MelovishWidgetRenderer {
             WidgetControlStyle.MELOVISH_GLASS -> {
                 playBg = withAlpha(accentArgb, 0.88f)
                 playFg = if (accentIsBright) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt()
-                playRing = withAlpha(AndroidColor.WHITE, 0.65f)
+                playRing = withAlpha(AndroidColor.WHITE, 0.68f)
                 playGlow = accentArgb
             }
             WidgetControlStyle.NEO_CAPSULE -> {
@@ -551,6 +636,1077 @@ internal object MelovishWidgetRenderer {
         )
     }
 
+    /**
+     * Master Unified Renderer: renders the ENTIRE widget card (surface, art, text, progress, controls)
+     * in pure proportional coordinates so Studio Preview & Home Screen Widget are 100% identical
+     * and expand/contract in exact lockstep.
+     *
+     * Static card layer is cached -> 1-second progress ticks & Play/Pause flips take < 1 ms!
+     */
+    fun renderUnifiedCard(
+        cardWDp: Float,
+        cardHDp: Float,
+        cfg: WidgetInstanceConfig,
+        snap: MelovishWidgetSnapshot,
+        artBitmap: Bitmap?,
+        isStudioPreview: Boolean = false
+    ): Bitmap {
+        return try {
+            val safeWDp = cardWDp.coerceIn(110f, 640f)
+            val safeHDp = cardHDp.coerceIn(36f, 680f)
+            val aspect = (safeWDp / safeHDp).coerceIn(0.42f, 5.5f)
+
+            // Binder-safe crispness budget: ~132k px (~528 KB) on Home Screen, ~260k px in Studio
+            val maxPx = if (isStudioPreview) 260_000f else 132_000f
+            val boost = if (isStudioPreview) 2.15f else 1.72f
+            val targetArea = (safeWDp * boost) * (safeHDp * boost)
+            val clampedArea = targetArea.coerceIn(38_000f, maxPx)
+            val w = sqrt(clampedArea * aspect).roundToInt().coerceIn(180, if (isStudioPreview) 760 else 540)
+            val h = (w / aspect).roundToInt().coerceIn(64, if (isStudioPreview) 760 else 520)
+
+            val spec = resolveUnifiedCardSpec(safeWDp, safeHDp, cfg, snap)
+            val palette = resolvePalette(cfg, snap)
+            val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+
+            val refW: Float
+            val refH: Float
+            when (spec.effectiveLayout) {
+                WidgetLayoutTemplate.LIQUID_PILL -> { refW = 310f; refH = 74f }
+                WidgetLayoutTemplate.HERO_POSTER -> { refW = 270f; refH = 340f }
+                WidgetLayoutTemplate.MINIMAL_STACK -> { refW = 300f; refH = 152f }
+                else -> { refW = 310f; refH = 160f }
+            }
+            val unit = minOf(h / refH, w / refW).coerceAtLeast(0.45f)
+            val cornerPx = (cfg.cornerRadiusDp.coerceIn(6, 36) * unit).coerceIn(6f, minOf(w, h) * 0.49f)
+
+            val artToken = safeArt?.let { "${snap.songId}_${System.identityHashCode(it)}" } ?: "none"
+            val upNextToken = if (spec.showQueueOnHero) {
+                snap.upNextTracks.take(spec.queueCountOnHero).joinToString(",") { "${it.id}:${it.title}" }
+            } else ""
+
+            val staticKey = buildString(160) {
+                append(w).append('|').append(h).append('|').append(spec.effectiveLayout.ordinal)
+                append('|').append(cfg.artFitMode.ordinal).append('|').append(cfg.artShape.ordinal)
+                append('|').append(cfg.surfaceStyle.ordinal).append('|').append(cfg.backdropMode.ordinal)
+                append('|').append((cfg.artBlurStrength * 100f).roundToInt())
+                append('|').append((cfg.surfaceOpacity * 100f).roundToInt())
+                append('|').append(cfg.tintMode.ordinal).append('|').append(cfg.customTintArgb)
+                append('|').append((cfg.tintIntensity * 100f).roundToInt())
+                append('|').append(cfg.contrastMode.ordinal).append('|').append(cfg.cornerRadiusDp)
+                append('|').append(cfg.innerPaddingDp).append('|').append((cfg.artScale * 100f).roundToInt())
+                append('|').append(cfg.titleFontSp).append('|').append(cfg.playButtonSizeDp)
+                append('|').append(cfg.actionButtonSizeDp).append('|').append(cfg.showArtwork)
+                append('|').append(cfg.showSourcePill).append('|').append(cfg.showOutputPill)
+                append('|').append(cfg.showFavorite).append('|').append(cfg.showProgressBar)
+                append('|').append(cfg.showTimestamps).append('|').append(cfg.shortSourceChip())
+                append('|').append(snap.songId).append('|').append(snap.title).append('|').append(snap.artist)
+                append('|').append(snap.outputDeviceLabel).append('|').append(snap.isDarkMode)
+                append('|').append(snap.accentArgb).append('|').append(snap.artPrimaryArgb)
+                append('|').append(snap.artSecondaryArgb).append('|').append(snap.artGlowArgb)
+                append('|').append(artToken).append('|').append(spec.showVolOnHero)
+                append('|').append(spec.queueCountOnHero).append('|').append(upNextToken)
+            }
+
+            // 1. Static Layer (Cached across 1s ticks & Play/Pause flips)
+            var staticLayer = staticCardCache.get(staticKey)?.takeIf { !it.isRecycled && it.width == w && it.height == h }
+            if (staticLayer == null) {
+                staticLayer = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val sc = AndroidCanvas(staticLayer)
+                val plate = renderSurfacePlate(w, h, cornerPx, cfg, snap, safeArt)
+                sc.drawBitmap(plate, 0f, 0f, null)
+
+                when (spec.effectiveLayout) {
+                    WidgetLayoutTemplate.LIQUID_PILL -> drawLiquidPillStatic(sc, w, h, unit, cornerPx, cfg, snap, safeArt, palette, spec)
+                    WidgetLayoutTemplate.HERO_POSTER -> drawHeroPosterStatic(sc, w, h, unit, cornerPx, cfg, snap, safeArt, palette, spec)
+                    WidgetLayoutTemplate.MINIMAL_STACK -> drawMinimalStackStatic(sc, w, h, unit, cfg, snap, palette)
+                    else -> drawEdgeArtCardStatic(sc, w, h, unit, cornerPx, cfg, snap, safeArt, palette, spec)
+                }
+                staticCardCache.put(staticKey, staticLayer)
+            }
+
+            // 2. Dynamic Layer (Ultra-fast copy + cached glyphs + live progress bar & timestamps)
+            val out = staticLayer.copy(Bitmap.Config.ARGB_8888, true) ?: staticLayer
+            val dc = AndroidCanvas(out)
+            when (spec.effectiveLayout) {
+                WidgetLayoutTemplate.LIQUID_PILL -> drawLiquidPillDynamic(dc, w, h, unit, cfg, snap, palette, spec)
+                WidgetLayoutTemplate.HERO_POSTER -> drawHeroPosterDynamic(dc, w, h, unit, cfg, snap, palette, spec)
+                WidgetLayoutTemplate.MINIMAL_STACK -> drawMinimalStackDynamic(dc, w, h, unit, cfg, snap, palette)
+                else -> drawEdgeArtCardDynamic(dc, w, h, unit, cfg, snap, palette, spec)
+            }
+            out
+        } catch (_: Throwable) {
+            safeFallbackBitmap()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 1. EDGE ART CARD (4×2 Symmetrical Split — Matches Studio Preview 1:1!)
+    // ---------------------------------------------------------------------
+
+    private fun edgeArtMetrics(
+        w: Int,
+        h: Int,
+        unit: Float,
+        cfg: WidgetInstanceConfig,
+        spec: UnifiedCardSpec
+    ): FloatArray {
+        val pad = (cfg.innerPaddingDp * unit).coerceIn(4f, minOf(w, h) * 0.14f)
+        val isFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
+        val artLeft = if (isFlush) 0f else pad
+        val artTop: Float
+        val artW: Float
+        val artH: Float
+        if (!cfg.showArtwork) {
+            artTop = pad; artW = 0f; artH = 0f
+        } else if (isFlush) {
+            artTop = 0f
+            artW = minOf(h.toFloat(), w * 0.44f).coerceAtLeast(24f)
+            artH = h.toFloat()
+        } else {
+            val availH = (h - pad * 2f).coerceAtLeast(24f)
+            val maxArtW = (w * 0.44f).coerceAtLeast(24f)
+            val side = (availH * cfg.artScale).coerceIn(24f, minOf(availH, maxArtW).coerceAtLeast(24f))
+            artW = side
+            artH = side
+            artTop = (h - side) * 0.5f
+        }
+        val deckLeft = if (cfg.showArtwork) {
+            artLeft + artW + (if (isFlush) pad else pad * 0.95f)
+        } else {
+            pad
+        }
+        val deckRight = w - pad
+        val deckTop = pad
+        val deckBottom = h - pad
+        return floatArrayOf(pad, artLeft, artTop, artW, artH, deckLeft, deckTop, deckRight, deckBottom)
+    }
+
+    private fun drawEdgeArtCardStatic(
+        c: AndroidCanvas,
+        w: Int,
+        h: Int,
+        unit: Float,
+        cornerPx: Float,
+        cfg: WidgetInstanceConfig,
+        snap: MelovishWidgetSnapshot,
+        safeArt: Bitmap?,
+        palette: ResolvedWidgetPalette,
+        spec: UnifiedCardSpec
+    ) {
+        val m = edgeArtMetrics(w, h, unit, cfg, spec)
+        val artLeft = m[1]; val artTop = m[2]; val artW = m[3]; val artH = m[4]
+        val deckLeft = m[5]; val deckTop = m[6]; val deckRight = m[7]; val deckBottom = m[8]
+        val deckW = (deckRight - deckLeft).coerceAtLeast(40f)
+        val deckH = (deckBottom - deckTop).coerceAtLeast(36f)
+        val isFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
+
+        if (cfg.showArtwork && artW > 8f && artH > 8f) {
+            drawAlbumArtOnCanvas(
+                c = c,
+                art = safeArt,
+                rect = RectF(artLeft, artTop, artLeft + artW, artTop + artH),
+                shape = if (isFlush) WidgetArtShapeMode.FLUSH else cfg.artShape,
+                cardCornerPx = cornerPx,
+                unit = unit,
+                accentArgb = palette.accent.toArgb(),
+                isFlushLeft = isFlush
+            )
+        }
+
+        val heartReserve = if (cfg.showFavorite) (28f * unit).coerceAtMost(deckW * 0.22f) else 0f
+        val textMaxW = (deckW - heartReserve).coerceAtLeast(30f)
+
+        val topZoneBottom = deckTop + deckH * 0.42f
+        val showSrc = cfg.showSourcePill && deckH >= 84f * unit * 0.72f
+        val showArtist = deckH >= 64f * unit * 0.70f
+
+        val srcSize = (9.5f * unit).coerceIn(9f, 22f)
+        val titleSize = (cfg.titleFontSp * 1.06f * unit).coerceIn(13f, 44f)
+        val artistSize = ((cfg.titleFontSp - 3.5f) * 1.02f * unit).coerceIn(10f, 30f)
+
+        val srcP = makeTextPaint(palette.accent.toArgb(), srcSize, boldTypeface)
+        val titleP = makeTextPaint(palette.textPrimary.toArgb(), titleSize, boldTypeface)
+        val artistP = makeTextPaint(palette.textSecondary.toArgb(), artistSize, regularTypeface)
+
+        val lineGap = 3.5f * unit
+        val blockH = (if (showSrc) textHeight(srcP) + lineGap * 0.8f else 0f) +
+            textHeight(titleP) +
+            (if (showArtist) lineGap + textHeight(artistP) else 0f)
+        var y = deckTop + ((topZoneBottom - deckTop) - blockH).coerceAtLeast(0f) * 0.5f
+
+        if (showSrc) {
+            drawEllipsizedText(c, "▶ ${cfg.shortSourceChip().uppercase()}", deckLeft, y, textMaxW, srcP)
+            y += textHeight(srcP) + lineGap * 0.8f
+        }
+        drawEllipsizedText(c, snap.title, deckLeft, y, textMaxW, titleP)
+        y += textHeight(titleP) + lineGap
+        if (showArtist) {
+            drawEllipsizedText(c, snap.artist, deckLeft, y, textMaxW, artistP)
+        }
+    }
+
+    private fun drawEdgeArtCardDynamic(
+        c: AndroidCanvas,
+        w: Int,
+        h: Int,
+        unit: Float,
+        cfg: WidgetInstanceConfig,
+        snap: MelovishWidgetSnapshot,
+        palette: ResolvedWidgetPalette,
+        spec: UnifiedCardSpec
+    ) {
+        val m = edgeArtMetrics(w, h, unit, cfg, spec)
+        val deckLeft = m[5]; val deckTop = m[6]; val deckRight = m[7]; val deckBottom = m[8]
+        val deckW = (deckRight - deckLeft).coerceAtLeast(40f)
+        val deckH = (deckBottom - deckTop).coerceAtLeast(36f)
+
+        val topZoneBottom = deckTop + deckH * 0.42f
+        val barCenterY = deckTop + deckH * 0.52f
+        val ctrlTop = deckTop + deckH * 0.62f
+        val ctrlH = (deckBottom - ctrlTop).coerceAtLeast(22f)
+        val ctrlCenterY = ctrlTop + ctrlH * 0.5f
+
+        val btnCount = if (cfg.showShuffleRepeat) 5 else 3
+        val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, deckW, ctrlH, btnCount, unit)
+
+        // Heart aligned cleanly at top-right of deck
+        if (cfg.showFavorite) {
+            val heartSz = cs.heartPx.coerceAtMost((topZoneBottom - deckTop) * 0.85f)
+            val heartGlyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF
+            val heartTint = if (snap.isFavorite) 0xFFFF2A55.toInt() else palette.textSecondary.toArgb()
+            val heartBmp = renderControlGlyph(
+                glyph = heartGlyph,
+                controlStyle = cfg.controlStyle,
+                tintArgb = heartTint,
+                widthPx = 56,
+                heightPx = 56,
+                glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
+            )
+            val hx = deckRight - heartSz
+            val hy = deckTop + ((topZoneBottom - deckTop) - heartSz) * 0.5f
+            c.drawBitmap(heartBmp, null, RectF(hx, hy, hx + heartSz, hy + heartSz), bitmapPaint)
+        }
+
+        // Progress Bar + optional Timestamps
+        if (cfg.showProgressBar) {
+            val barH = (if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 14f else 10f) * unit
+            val barTop = barCenterY - barH * 0.5f
+            drawProgressBarDirect(
+                c = c,
+                rect = RectF(deckLeft, barTop, deckRight, barTop + barH),
+                progressStyle = cfg.progressStyle,
+                fraction = snap.progressFraction,
+                accentArgb = palette.accent.toArgb(),
+                trackArgb = palette.trackBgArgb,
+                barOpacity = cfg.progressOpacity,
+                isDark = palette.isDarkTextSurface,
+                seed = snap.songId
+            )
+            val spaceBelowBar = ctrlTop - (barTop + barH)
+            if (cfg.showTimestamps && spaceBelowBar >= 11f * unit) {
+                val tsSize = (8.8f * unit).coerceIn(8f, 18f)
+                val tsP = makeTextPaint(palette.textSecondary.toArgb(), tsSize, semiBoldTypeface)
+                val tsY = barTop + barH + 2f * unit
+                drawEllipsizedText(c, formatWidgetTime(snap.positionMs), deckLeft, tsY, deckW * 0.48f, tsP)
+                val remText = formatWidgetRemaining(snap.positionMs, snap.durationMs)
+                val remW = tsP.measureText(remText)
+                drawEllipsizedText(c, remText, (deckRight - remW).coerceAtLeast(deckLeft + deckW * 0.5f), tsY, deckW * 0.48f, tsP)
+            }
+        }
+
+        // Transport Controls (Exact Equal-Column Centers matching Glance tap row!)
+        drawTransportControlRow(
+            c = c,
+            left = deckLeft,
+            right = deckRight,
+            centerY = ctrlCenterY,
+            showShuffleRepeat = cfg.showShuffleRepeat,
+            cs = cs,
+            cfg = cfg,
+            snap = snap,
+            palette = palette
+        )
+    }
+
+    // ---------------------------------------------------------------------
+    // 2. LIQUID PILL (4×1 Slim Bar — Exact 4/7 or 4/8 Rational Split!)
+    // ---------------------------------------------------------------------
+
+    private fun drawLiquidPillStatic(
+        c: AndroidCanvas,
+        w: Int,
+        h: Int,
+        unit: Float,
+        cornerPx: Float,
+        cfg: WidgetInstanceConfig,
+        snap: MelovishWidgetSnapshot,
+        safeArt: Bitmap?,
+        palette: ResolvedWidgetPalette,
+        spec: UnifiedCardSpec
+    ) {
+        val pad = (cfg.innerPaddingDp * 0.72f * unit).coerceIn(4f, h * 0.16f)
+        val btnCount = if (spec.showFavOnPill) 4 else 3
+        val totalSlots = 4 + btnCount
+        val splitX = w * (4f / totalSlots.toFloat())
+
+        var textLeft = pad
+        if (cfg.showArtwork) {
+            val availH = (h - pad * 2f).coerceAtLeast(22f)
+            val side = (availH * cfg.artScale).coerceIn(22f, availH)
+            val artTop = (h - side) * 0.5f
+            drawAlbumArtOnCanvas(
+                c = c,
+                art = safeArt,
+                rect = RectF(pad, artTop, pad + side, artTop + side),
+                shape = cfg.artShape,
+                cardCornerPx = cornerPx,
+                unit = unit,
+                accentArgb = palette.accent.toArgb(),
+                isFlushLeft = false
+            )
+            textLeft = pad + side + pad * 0.9f
+        }
+
+        val textMaxW = (splitX - textLeft - pad * 0.4f).coerceAtLeast(30f)
+        val titleSize = (cfg.titleFontSp * 0.96f * unit).coerceIn(12f, 34f)
+        val artistSize = ((cfg.titleFontSp - 4f) * 0.94f * unit).coerceIn(9.5f, 24f)
+        val titleP = makeTextPaint(palette.textPrimary.toArgb(), titleSize, boldTypeface)
+        val artistP = makeTextPaint(palette.textSecondary.toArgb(), artistSize, regularTypeface)
+
+        val showBar = cfg.showProgressBar && h >= 76f
+        val barReserve = if (showBar) 10f * unit else 0f
+        val availTextH = (h - pad * 2f - barReserve).coerceAtLeast(20f)
+        val showArtist = availTextH >= textHeight(titleP) + textHeight(artistP) + 2f * unit
+
+        val blockH = textHeight(titleP) + (if (showArtist) 2.5f * unit + textHeight(artistP) else 0f)
+        var y = pad + (availTextH - blockH).coerceAtLeast(0f) * 0.5f
+        drawEllipsizedText(c, snap.title, textLeft, y, textMaxW, titleP)
+        if (showArtist) {
+            y += textHeight(titleP) + 2.5f * unit
+            val sub = if (cfg.showSourcePill && cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE) {
+                "${cfg.shortSourceChip()} • ${snap.artist}"
+            } else snap.artist
+            drawEllipsizedText(c, sub, textLeft, y, textMaxW, artistP)
+        }
+    }
+
+    private fun drawLiquidPillDynamic(
+        c: AndroidCanvas,
+        w: Int,
+        h: Int,
+        unit: Float,
+        cfg: WidgetInstanceConfig,
+        snap: MelovishWidgetSnapshot,
+        palette: ResolvedWidgetPalette,
+        spec: UnifiedCardSpec
+    ) {
+        val pad = (cfg.innerPaddingDp * 0.72f * unit).coerceIn(4f, h * 0.16f)
+        val btnCount = if (spec.showFavOnPill) 4 else 3
+        val totalSlots = 4 + btnCount
+        val splitX = w * (4f / totalSlots.toFloat())
+        val rightEdge = w - pad * 0.6f
+        val ctrlW = (rightEdge - splitX).coerceAtLeast(48f)
+        val ctrlH = (h - pad * 1.6f).coerceAtLeast(24f)
+        val cy = h * 0.5f
+
+        val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, ctrlW, ctrlH, btnCount, unit)
+
+        // Optional slim progress bar under text
+        if (cfg.showProgressBar && h >= 76f) {
+            val artReserve = if (cfg.showArtwork) ((h - pad * 2f) * cfg.artScale).coerceIn(22f, h - pad * 2f) + pad * 0.9f else 0f
+            val barLeft = pad + artReserve
+            val barRight = splitX - pad * 0.5f
+            if (barRight - barLeft > 24f) {
+                val barH = 5.5f * unit
+                val barTop = h - pad - barH
+                drawProgressBarDirect(
+                    c = c,
+                    rect = RectF(barLeft, barTop, barRight, barTop + barH),
+                    progressStyle = cfg.progressStyle,
+                    fraction = snap.progressFraction,
+                    accentArgb = palette.accent.toArgb(),
+                    trackArgb = palette.trackBgArgb,
+                    barOpacity = cfg.progressOpacity,
+                    isDark = palette.isDarkTextSurface,
+                    seed = snap.songId
+                )
+            }
+        }
+
+        // Draw 3 or 4 buttons centered in exact equal columns inside splitX..w
+        val slotW = (w - splitX) / btnCount.toFloat()
+        val primaryArgb = palette.textPrimary.toArgb()
+        val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
+
+        var idx = 0
+        if (spec.showFavOnPill) {
+            val cx = splitX + (idx + 0.5f) * slotW
+            val heartTint = if (snap.isFavorite) 0xFFFF2A55.toInt() else palette.textSecondary.toArgb()
+            val heartBmp = renderControlGlyph(
+                if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
+                cfg.controlStyle, heartTint, 56, 56,
+                glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
+            )
+            stampCentered(c, heartBmp, cx, cy, cs.secondaryPx, cs.secondaryPx)
+            idx++
+        }
+        val prevBmp = renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, 56, 56)
+        stampCentered(c, prevBmp, splitX + (idx + 0.5f) * slotW, cy, cs.skipPx, cs.skipPx)
+        idx++
+
+        val playBmp = renderControlGlyph(
+            playGlyph, cfg.controlStyle, palette.playFgArgb,
+            widthPx = if (palette.isPlayCapsule) 92 else 68, heightPx = 68,
+            bgArgb = palette.playBgArgb, ringArgb = palette.playRingArgb,
+            glowArgb = palette.playGlowArgb, isCapsule = palette.isPlayCapsule
+        )
+        stampCentered(c, playBmp, splitX + (idx + 0.5f) * slotW, cy, cs.playWPx, cs.playHPx)
+        idx++
+
+        val nextBmp = renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, 56, 56)
+        stampCentered(c, nextBmp, splitX + (idx + 0.5f) * slotW, cy, cs.skipPx, cs.skipPx)
+    }
+
+    // ---------------------------------------------------------------------
+    // 3. HERO POSTER (4×6 Tall — Seamless Alpha Dissolve + Balanced Deck)
+    // ---------------------------------------------------------------------
+
+    private fun drawHeroPosterStatic(
+        c: AndroidCanvas,
+        w: Int,
+        h: Int,
+        unit: Float,
+        cornerPx: Float,
+        cfg: WidgetInstanceConfig,
+        snap: MelovishWidgetSnapshot,
+        safeArt: Bitmap?,
+        palette: ResolvedWidgetPalette,
+        spec: UnifiedCardSpec
+    ) {
+        val pad = (cfg.innerPaddingDp * unit).coerceIn(6f, w * 0.08f)
+        val isEdge = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
+        val artH = if (cfg.showArtwork) h * 0.50f else 0f
+
+        if (cfg.showArtwork && artH > 20f) {
+            if (isEdge) {
+                val heroBmp = renderEdgeHeroArt(
+                    artBitmap = safeArt,
+                    widthPx = w,
+                    heightPx = artH.roundToInt().coerceAtLeast(60),
+                    topCornerPx = cornerPx,
+                    accentArgb = palette.accent.toArgb()
+                )
+                c.drawBitmap(heroBmp, null, RectF(0f, 0f, w.toFloat(), artH), bitmapPaint)
+                // Sleek translucent source / output pills on top corners of hero art
+                val pillH = 22f * unit
+                val pillP = makeTextPaint(0xFFFFFFFF.toInt(), (9.5f * unit).coerceIn(9f, 20f), boldTypeface)
+                if (cfg.showSourcePill) {
+                    drawHeroBadgePill(c, "▶ ${cfg.shortSourceChip()}", pad, pad * 0.85f, pillH, pillP, alignRight = false, maxW = w * 0.55f)
+                }
+                if (cfg.showOutputPill) {
+                    drawHeroBadgePill(c, snap.outputDeviceLabel, w - pad, pad * 0.85f, pillH, pillP, alignRight = true, maxW = w * 0.36f)
+                }
+            } else {
+                val maxBoxW = (w - pad * 2f).coerceAtLeast(40f)
+                val maxBoxH = (artH - pad * 1.4f).coerceAtLeast(40f)
+                val maxSide = minOf(maxBoxW, maxBoxH)
+                val side = (maxSide * cfg.artScale).coerceIn(36f, maxSide)
+                val artLeft = (w - side) * 0.5f
+                val artTop = pad + (artH - pad - side).coerceAtLeast(0f) * 0.5f
+                drawAlbumArtOnCanvas(
+                    c = c,
+                    art = safeArt,
+                    rect = RectF(artLeft, artTop, artLeft + side, artTop + side),
+                    shape = cfg.artShape,
+                    cardCornerPx = cornerPx,
+                    unit = unit,
+                    accentArgb = palette.accent.toArgb(),
+                    isFlushLeft = false
+                )
+            }
+        }
+
+        // Lower Control Deck Static Text + Mini Queue Pills
+        val deckTop = artH + pad * 0.55f
+        val deckBottom = h - pad
+        val deckH = (deckBottom - deckTop).coerceAtLeast(60f)
+        val deckW = (w - pad * 2f).coerceAtLeast(60f)
+
+        val bands = 2 + (if (spec.showVolOnHero) 1 else 0) + spec.queueCountOnHero
+        val bandH = deckH / bands.toFloat()
+
+        // Band 0: Title + Artist (+ Source pill if not overlaid on Edge art)
+        val titleZoneTop = deckTop
+        val titleZoneH = bandH * 0.62f
+        val heartReserve = if (cfg.showFavorite) (34f * unit).coerceAtMost(deckW * 0.22f) else 0f
+        val textMaxW = (deckW - heartReserve).coerceAtLeast(40f)
+
+        val showDeckSrc = cfg.showSourcePill && (!cfg.showArtwork || !isEdge)
+        val srcP = makeTextPaint(palette.accent.toArgb(), (9.5f * unit).coerceIn(9f, 20f), boldTypeface)
+        val titleP = makeTextPaint(palette.textPrimary.toArgb(), (cfg.titleFontSp * 1.04f * unit).coerceIn(13f, 42f), boldTypeface)
+        val artistP = makeTextPaint(palette.textSecondary.toArgb(), ((cfg.titleFontSp - 4f) * 1.0f * unit).coerceIn(10f, 28f), regularTypeface)
+
+        val gap = 3f * unit
+        val blockH = (if (showDeckSrc) textHeight(srcP) + gap else 0f) + textHeight(titleP) + gap + textHeight(artistP)
+        var ty = titleZoneTop + (titleZoneH - blockH).coerceAtLeast(0f) * 0.5f
+        if (showDeckSrc) {
+            drawEllipsizedText(c, "▶ ${cfg.shortSourceChip().uppercase()}", pad, ty, textMaxW, srcP)
+            ty += textHeight(srcP) + gap
+        }
+        drawEllipsizedText(c, snap.title, pad, ty, textMaxW, titleP)
+        ty += textHeight(titleP) + gap
+        drawEllipsizedText(c, snap.artist, pad, ty, textMaxW, artistP)
+
+        // Optional Mini Queue Track Pills
+        if (spec.showQueueOnHero && spec.queueCountOnHero > 0) {
+            val queueStartBand = 2 + (if (spec.showVolOnHero) 1 else 0)
+            val pillBgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.pillBg.toArgb() }
+            val qAccentP = makeTextPaint(palette.accent.toArgb(), (10f * unit).coerceIn(9f, 20f), boldTypeface)
+            val qTextP = makeTextPaint(palette.textPrimary.toArgb(), (10.5f * unit).coerceIn(9.5f, 22f), semiBoldTypeface)
+            val tracks = snap.upNextTracks.take(spec.queueCountOnHero)
+            tracks.forEachIndexed { idx, tr ->
+                val bTop = deckTop + (queueStartBand + idx) * bandH
+                val pillRect = RectF(pad, bTop + bandH * 0.14f, w - pad, bTop + bandH * 0.86f)
+                val pr = (10f * unit).coerceAtMost(pillRect.height() * 0.45f)
+                c.drawRoundRect(pillRect, pr, pr, pillBgP)
+                val innerPad = 9f * unit
+                val textY = pillRect.centerY() - textHeight(qTextP) * 0.5f
+                drawEllipsizedText(c, "▶", pillRect.left + innerPad, textY, 14f * unit, qAccentP)
+                val label = "${tr.title} • ${tr.artist}"
+                drawEllipsizedText(c, label, pillRect.left + innerPad + 13f * unit, textY, (pillRect.width() - innerPad * 2f - 14f * unit).coerceAtLeast(24f), qTextP)
+            }
+        }
+    }
+
+    private fun drawHeroPosterDynamic(
+        c: AndroidCanvas,
+        w: Int,
+        h: Int,
+        unit: Float,
+        cfg: WidgetInstanceConfig,
+        snap: MelovishWidgetSnapshot,
+        palette: ResolvedWidgetPalette,
+        spec: UnifiedCardSpec
+    ) {
+        val pad = (cfg.innerPaddingDp * unit).coerceIn(6f, w * 0.08f)
+        val artH = if (cfg.showArtwork) h * 0.50f else 0f
+        val deckTop = artH + pad * 0.55f
+        val deckBottom = h - pad
+        val deckH = (deckBottom - deckTop).coerceAtLeast(60f)
+        val deckW = (w - pad * 2f).coerceAtLeast(60f)
+
+        val bands = 2 + (if (spec.showVolOnHero) 1 else 0) + spec.queueCountOnHero
+        val bandH = deckH / bands.toFloat()
+
+        val titleZoneH = bandH * 0.62f
+        val ctrlBandTop = deckTop + bandH
+        val ctrlBandH = bandH
+        val btnCount = if (cfg.showShuffleRepeat) 5 else 3
+        val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, deckW, ctrlBandH * 0.90f, btnCount, unit)
+
+        // Heart in Band 0 right
+        if (cfg.showFavorite) {
+            val heartSz = cs.heartPx.coerceAtMost(titleZoneH * 0.85f)
+            val heartTint = if (snap.isFavorite) 0xFFFF2A55.toInt() else palette.textSecondary.toArgb()
+            val heartBmp = renderControlGlyph(
+                if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
+                cfg.controlStyle, heartTint, 56, 56,
+                bgArgb = palette.pillBg.toArgb(),
+                glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
+            )
+            val hx = w - pad - heartSz
+            val hy = deckTop + (titleZoneH - heartSz) * 0.5f
+            c.drawBitmap(heartBmp, null, RectF(hx, hy, hx + heartSz, hy + heartSz), bitmapPaint)
+        }
+
+        // Progress Bar + Timestamps in lower portion of Band 0
+        if (cfg.showProgressBar) {
+            val barZoneTop = deckTop + titleZoneH + 2f * unit
+            val barH = (if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 14f else 9.5f) * unit
+            drawProgressBarDirect(
+                c = c,
+                rect = RectF(pad, barZoneTop, w - pad, barZoneTop + barH),
+                progressStyle = cfg.progressStyle,
+                fraction = snap.progressFraction,
+                accentArgb = palette.accent.toArgb(),
+                trackArgb = palette.trackBgArgb,
+                barOpacity = cfg.progressOpacity,
+                isDark = palette.isDarkTextSurface,
+                seed = snap.songId
+            )
+            if (cfg.showTimestamps) {
+                val tsSize = (8.8f * unit).coerceIn(8f, 18f)
+                val tsP = makeTextPaint(palette.textSecondary.toArgb(), tsSize, semiBoldTypeface)
+                val tsY = barZoneTop + barH + 2.5f * unit
+                drawEllipsizedText(c, formatWidgetTime(snap.positionMs), pad, tsY, deckW * 0.45f, tsP)
+                val rem = formatWidgetRemaining(snap.positionMs, snap.durationMs)
+                val remW = tsP.measureText(rem)
+                drawEllipsizedText(c, rem, (w - pad - remW).coerceAtLeast(pad + deckW * 0.5f), tsY, deckW * 0.45f, tsP)
+            }
+        }
+
+        // Transport Controls in Band 1
+        drawTransportControlRow(
+            c = c,
+            left = pad,
+            right = w - pad,
+            centerY = ctrlBandTop + ctrlBandH * 0.5f,
+            showShuffleRepeat = cfg.showShuffleRepeat,
+            cs = cs,
+            cfg = cfg,
+            snap = snap,
+            palette = palette
+        )
+
+        // Optional Volume Strip in Band 2
+        if (spec.showVolOnHero) {
+            val volTop = deckTop + bandH * 2f
+            val volCy = volTop + bandH * 0.5f
+            val btnSz = (24f * unit).coerceAtMost(bandH * 0.78f)
+            val downBmp = renderControlGlyph(WidgetVectorGlyph.VOL_DOWN, cfg.controlStyle, palette.textSecondary.toArgb(), 48, 48, bgArgb = palette.pillBg.toArgb())
+            val upBmp = renderControlGlyph(WidgetVectorGlyph.VOL_UP, cfg.controlStyle, palette.textSecondary.toArgb(), 48, 48, bgArgb = palette.pillBg.toArgb())
+            stampCentered(c, downBmp, pad + btnSz * 0.5f, volCy, btnSz, btnSz)
+            stampCentered(c, upBmp, w - pad - btnSz * 0.5f, volCy, btnSz, btnSz)
+
+            val vBarLeft = pad + btnSz + 8f * unit
+            val vBarRight = w - pad - btnSz - 8f * unit
+            if (vBarRight > vBarLeft + 20f) {
+                val vBarH = 8.5f * unit
+                drawProgressBarDirect(
+                    c = c,
+                    rect = RectF(vBarLeft, volCy - vBarH * 0.5f, vBarRight, volCy + vBarH * 0.5f),
+                    progressStyle = WidgetProgressStyle.VOLUME_PILL,
+                    fraction = snap.volumeFraction,
+                    accentArgb = palette.accent.toArgb(),
+                    trackArgb = palette.trackBgArgb,
+                    barOpacity = cfg.progressOpacity,
+                    isDark = palette.isDarkTextSurface,
+                    seed = 7L
+                )
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 4. MINIMAL STACK (Centered Typography + Equal-Column Transport Deck)
+    // ---------------------------------------------------------------------
+
+    private fun drawMinimalStackStatic(
+        c: AndroidCanvas,
+        w: Int,
+        h: Int,
+        unit: Float,
+        cfg: WidgetInstanceConfig,
+        snap: MelovishWidgetSnapshot,
+        palette: ResolvedWidgetPalette
+    ) {
+        val pad = (cfg.innerPaddingDp * unit).coerceIn(5f, minOf(w, h) * 0.14f)
+        val innerW = (w - pad * 2f).coerceAtLeast(40f)
+        val topZoneBottom = h * (if (cfg.showProgressBar) 0.46f else 0.52f)
+
+        val showSrc = cfg.showSourcePill && h >= 110f
+        val showArtist = h >= 72f
+
+        val srcP = makeTextPaint(palette.accent.toArgb(), (9.5f * unit).coerceIn(9f, 20f), boldTypeface)
+        val titleP = makeTextPaint(palette.textPrimary.toArgb(), (cfg.titleFontSp * 1.12f * unit).coerceIn(13f, 44f), boldTypeface)
+        val artistP = makeTextPaint(palette.textSecondary.toArgb(), ((cfg.titleFontSp - 4f) * 1.0f * unit).coerceIn(10f, 28f), regularTypeface)
+
+        val gap = 3.5f * unit
+        val blockH = (if (showSrc) textHeight(srcP) + gap else 0f) +
+            textHeight(titleP) +
+            (if (showArtist) gap + textHeight(artistP) else 0f)
+        var y = pad + ((topZoneBottom - pad) - blockH).coerceAtLeast(0f) * 0.5f
+
+        if (showSrc) {
+            drawCenteredEllipsizedText(c, "▶ ${cfg.shortSourceChip().uppercase()}", w * 0.5f, y, innerW, srcP)
+            y += textHeight(srcP) + gap
+        }
+        drawCenteredEllipsizedText(c, snap.title, w * 0.5f, y, innerW, titleP)
+        if (showArtist) {
+            y += textHeight(titleP) + gap
+            drawCenteredEllipsizedText(c, snap.artist, w * 0.5f, y, innerW, artistP)
+        }
+    }
+
+    private fun drawMinimalStackDynamic(
+        c: AndroidCanvas,
+        w: Int,
+        h: Int,
+        unit: Float,
+        cfg: WidgetInstanceConfig,
+        snap: MelovishWidgetSnapshot,
+        palette: ResolvedWidgetPalette
+    ) {
+        val pad = (cfg.innerPaddingDp * unit).coerceIn(5f, minOf(w, h) * 0.14f)
+        val innerW = (w - pad * 2f).coerceAtLeast(40f)
+
+        if (cfg.showProgressBar) {
+            val barH = (if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 14f else 9.5f) * unit
+            val barCy = h * 0.52f
+            drawProgressBarDirect(
+                c = c,
+                rect = RectF(pad, barCy - barH * 0.5f, w - pad, barCy + barH * 0.5f),
+                progressStyle = cfg.progressStyle,
+                fraction = snap.progressFraction,
+                accentArgb = palette.accent.toArgb(),
+                trackArgb = palette.trackBgArgb,
+                barOpacity = cfg.progressOpacity,
+                isDark = palette.isDarkTextSurface,
+                seed = snap.songId
+            )
+        }
+
+        val ctrlTop = h * 0.58f
+        val ctrlH = (h - pad - ctrlTop).coerceAtLeast(22f)
+        val ctrlCy = ctrlTop + ctrlH * 0.5f
+        val btnCount = 3 + (if (cfg.showFavorite) 1 else 0) + (if (cfg.showShuffleRepeat) 1 else 0)
+        val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, innerW, ctrlH, btnCount, unit)
+
+        val slotW = innerW / btnCount.toFloat()
+        val primaryArgb = palette.textPrimary.toArgb()
+        val secondaryArgb = palette.textSecondary.toArgb()
+        val accentArgb = palette.accent.toArgb()
+        val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
+
+        var idx = 0
+        if (cfg.showFavorite) {
+            val heartTint = if (snap.isFavorite) 0xFFFF2A55.toInt() else secondaryArgb
+            val heartBmp = renderControlGlyph(
+                if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
+                cfg.controlStyle, heartTint, 56, 56,
+                glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
+            )
+            stampCentered(c, heartBmp, pad + (idx + 0.5f) * slotW, ctrlCy, cs.secondaryPx, cs.secondaryPx)
+            idx++
+        }
+        val prevBmp = renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, 56, 56)
+        stampCentered(c, prevBmp, pad + (idx + 0.5f) * slotW, ctrlCy, cs.skipPx, cs.skipPx)
+        idx++
+
+        val playBmp = renderControlGlyph(
+            playGlyph, cfg.controlStyle, palette.playFgArgb,
+            widthPx = if (palette.isPlayCapsule) 92 else 68, heightPx = 68,
+            bgArgb = palette.playBgArgb, ringArgb = palette.playRingArgb,
+            glowArgb = palette.playGlowArgb, isCapsule = palette.isPlayCapsule
+        )
+        stampCentered(c, playBmp, pad + (idx + 0.5f) * slotW, ctrlCy, cs.playWPx, cs.playHPx)
+        idx++
+
+        val nextBmp = renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, 56, 56)
+        stampCentered(c, nextBmp, pad + (idx + 0.5f) * slotW, ctrlCy, cs.skipPx, cs.skipPx)
+        idx++
+
+        if (cfg.showShuffleRepeat) {
+            val shufBmp = renderControlGlyph(WidgetVectorGlyph.SHUFFLE, cfg.controlStyle, if (snap.isShuffleOn) accentArgb else secondaryArgb, 52, 52)
+            stampCentered(c, shufBmp, pad + (idx + 0.5f) * slotW, ctrlCy, cs.secondaryPx, cs.secondaryPx)
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // SHARED PIXEL-PRECISION DRAWING HELPERS
+    // ---------------------------------------------------------------------
+
+    private data class ControlSizesPx(
+        val playWPx: Float,
+        val playHPx: Float,
+        val skipPx: Float,
+        val secondaryPx: Float,
+        val heartPx: Float
+    )
+
+    private fun computeProportionalControlsPx(
+        cfg: WidgetInstanceConfig,
+        isCapsule: Boolean,
+        availW: Float,
+        availH: Float,
+        btnCount: Int,
+        unit: Float
+    ): ControlSizesPx {
+        val basePlayH = cfg.playButtonSizeDp.coerceIn(30, 66) * unit
+        val capsuleRatio = if (isCapsule) 1.38f else 1.0f
+        val basePlayW = basePlayH * capsuleRatio
+        val baseSkip = (cfg.actionButtonSizeDp.coerceIn(22, 44) * unit).coerceAtMost(basePlayH * 0.80f)
+        val baseSec = (baseSkip * 0.82f).coerceAtLeast(14f * unit)
+        val minGap = 4.5f * unit
+
+        val safeCount = btnCount.coerceIn(3, 5)
+        val extras = (safeCount - 3).coerceAtLeast(0)
+        val desiredTotalW = basePlayW + (baseSkip * 2f) + (baseSec * extras) + (minGap * (safeCount - 1))
+
+        val widthScale = (availW / desiredTotalW.coerceAtLeast(1f)).coerceAtMost(1f)
+        val heightScale = (availH / basePlayH.coerceAtLeast(1f)).coerceAtMost(1f)
+        val slotWidthCap = ((availW / safeCount.toFloat()) * 0.94f) / basePlayW.coerceAtLeast(1f)
+        val scale = minOf(widthScale, heightScale, slotWidthCap.coerceAtMost(1f)).coerceIn(0.38f, 1f)
+
+        val playH = (basePlayH * scale).coerceAtLeast(18f)
+        return ControlSizesPx(
+            playWPx = playH * capsuleRatio,
+            playHPx = playH,
+            skipPx = (baseSkip * scale).coerceAtLeast(13f),
+            secondaryPx = (baseSec * scale).coerceAtLeast(12f),
+            heartPx = (baseSkip * 0.90f * scale).coerceIn(15f, (playH * 0.86f).coerceAtLeast(15f))
+        )
+    }
+
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    private fun stampCentered(c: AndroidCanvas, bmp: Bitmap, cx: Float, cy: Float, w: Float, h: Float) {
+        if (bmp.isRecycled) return
+        c.drawBitmap(bmp, null, RectF(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f), bitmapPaint)
+    }
+
+    private fun drawTransportControlRow(
+        c: AndroidCanvas,
+        left: Float,
+        right: Float,
+        centerY: Float,
+        showShuffleRepeat: Boolean,
+        cs: ControlSizesPx,
+        cfg: WidgetInstanceConfig,
+        snap: MelovishWidgetSnapshot,
+        palette: ResolvedWidgetPalette
+    ) {
+        val count = if (showShuffleRepeat) 5 else 3
+        val slotW = ((right - left).coerceAtLeast(30f)) / count.toFloat()
+        val primaryArgb = palette.textPrimary.toArgb()
+        val secondaryArgb = palette.textSecondary.toArgb()
+        val accentArgb = palette.accent.toArgb()
+        val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
+        val repeatGlyph = if (snap.repeatMode == Player.REPEAT_MODE_ONE) WidgetVectorGlyph.REPEAT_ONE else WidgetVectorGlyph.REPEAT
+
+        var idx = 0
+        if (showShuffleRepeat) {
+            val shufBmp = renderControlGlyph(WidgetVectorGlyph.SHUFFLE, cfg.controlStyle, if (snap.isShuffleOn) accentArgb else secondaryArgb, 52, 52)
+            stampCentered(c, shufBmp, left + (idx + 0.5f) * slotW, centerY, cs.secondaryPx, cs.secondaryPx)
+            idx++
+        }
+        val prevBmp = renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, 56, 56)
+        stampCentered(c, prevBmp, left + (idx + 0.5f) * slotW, centerY, cs.skipPx, cs.skipPx)
+        idx++
+
+        val playBmp = renderControlGlyph(
+            playGlyph, cfg.controlStyle, palette.playFgArgb,
+            widthPx = if (palette.isPlayCapsule) 92 else 68, heightPx = 68,
+            bgArgb = palette.playBgArgb, ringArgb = palette.playRingArgb,
+            glowArgb = palette.playGlowArgb, isCapsule = palette.isPlayCapsule
+        )
+        stampCentered(c, playBmp, left + (idx + 0.5f) * slotW, centerY, cs.playWPx, cs.playHPx)
+        idx++
+
+        val nextBmp = renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, 56, 56)
+        stampCentered(c, nextBmp, left + (idx + 0.5f) * slotW, centerY, cs.skipPx, cs.skipPx)
+        idx++
+
+        if (showShuffleRepeat) {
+            val repBmp = renderControlGlyph(repeatGlyph, cfg.controlStyle, if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryArgb, 52, 52)
+            stampCentered(c, repBmp, left + (idx + 0.5f) * slotW, centerY, cs.secondaryPx, cs.secondaryPx)
+        }
+    }
+
+    private fun drawAlbumArtOnCanvas(
+        c: AndroidCanvas,
+        art: Bitmap?,
+        rect: RectF,
+        shape: WidgetArtShapeMode,
+        cardCornerPx: Float,
+        unit: Float,
+        accentArgb: Int,
+        isFlushLeft: Boolean
+    ) {
+        val clipPath = AndroidPath()
+        when {
+            isFlushLeft -> {
+                val r = cardCornerPx.coerceIn(4f, minOf(rect.width(), rect.height()) * 0.48f)
+                clipPath.addRoundRect(rect, floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r), AndroidPath.Direction.CW)
+            }
+            shape == WidgetArtShapeMode.CIRCLE -> {
+                clipPath.addOval(rect, AndroidPath.Direction.CW)
+            }
+            shape == WidgetArtShapeMode.FLUSH -> {
+                val r = (cardCornerPx - 4f * unit).coerceIn(4f, minOf(rect.width(), rect.height()) * 0.45f)
+                clipPath.addRoundRect(rect, r, r, AndroidPath.Direction.CW)
+            }
+            else -> {
+                val r = (cardCornerPx - 9f * unit).coerceIn(8f * unit, minOf(rect.width(), rect.height()) * 0.36f)
+                clipPath.addRoundRect(rect, r, r, AndroidPath.Direction.CW)
+            }
+        }
+
+        c.save()
+        c.clipPath(clipPath)
+        if (art != null && !art.isRecycled && art.width > 0 && art.height > 0) {
+            val src = centerCropRect(art.width, art.height, rect.width().roundToInt(), rect.height().roundToInt(), 0.5f)
+            c.drawBitmap(art, src, rect, bitmapPaint)
+        } else {
+            val bgP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    withAlpha(accentArgb, 0.85f), 0xFF0F172A.toInt(), Shader.TileMode.CLAMP
+                )
+            }
+            c.drawRect(rect, bgP)
+            val noteP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xE6FFFFFF.toInt()
+                textSize = minOf(rect.width(), rect.height()) * 0.42f
+                textAlign = Paint.Align.CENTER
+            }
+            val fm = noteP.fontMetrics
+            c.drawText("♪", rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) * 0.5f, noteP)
+        }
+        c.restore()
+
+        // Crisp subtle glass rim on framed covers
+        if (!isFlushLeft) {
+            val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = (1.3f * unit).coerceIn(1f, 2.5f)
+                color = 0x42FFFFFF
+            }
+            c.drawPath(clipPath, rimP)
+        }
+    }
+
+    private fun drawHeroBadgePill(
+        c: AndroidCanvas,
+        text: String,
+        anchorX: Float,
+        topY: Float,
+        pillH: Float,
+        paint: TextPaint,
+        alignRight: Boolean,
+        maxW: Float
+    ) {
+        val hPad = pillH * 0.45f
+        val clipped = TextUtils.ellipsize(text, paint, (maxW - hPad * 2f).coerceAtLeast(24f), TextUtils.TruncateAt.END).toString()
+        val textW = paint.measureText(clipped)
+        val pillW = (textW + hPad * 2f).coerceAtMost(maxW)
+        val left = if (alignRight) anchorX - pillW else anchorX
+        val rect = RectF(left, topY, left + pillW, topY + pillH)
+        val bgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x8A000000.toInt() }
+        c.drawRoundRect(rect, pillH * 0.5f, pillH * 0.5f, bgP)
+        val ty = rect.centerY() - textHeight(paint) * 0.5f
+        c.drawText(clipped, left + hPad, ty - paint.fontMetrics.ascent, paint)
+    }
+
+    private fun drawProgressBarDirect(
+        c: AndroidCanvas,
+        rect: RectF,
+        progressStyle: WidgetProgressStyle,
+        fraction: Float,
+        accentArgb: Int,
+        trackArgb: Int,
+        barOpacity: Float,
+        isDark: Boolean,
+        seed: Long
+    ) {
+        val w = rect.width().coerceAtLeast(20f)
+        val h = rect.height().coerceAtLeast(6f)
+        val cy = rect.centerY()
+        val frac = fraction.coerceIn(0f, 1f)
+        val op = barOpacity.coerceIn(0.15f, 1f)
+        val effAccent = withAlpha(accentArgb, op)
+        val effTrack = withAlpha(trackArgb, (op * 0.42f).coerceIn(0.08f, 0.55f))
+
+        when (progressStyle) {
+            WidgetProgressStyle.WAVEFORM_BARS -> {
+                val count = 30
+                val gap = (w * 0.012f).coerceIn(1.8f, 4.5f)
+                val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(1.8f)
+                val filledCount = (frac * count).roundToInt()
+                val activeP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effAccent }
+                val inactiveP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effTrack }
+                var s = abs((seed * 31L + 7L).toInt())
+                for (i in 0 until count) {
+                    s = (s * 1103515245 + 12345) and 0x7fffffff
+                    val amp = 0.26f + ((s % 72) / 100f)
+                    val bh = (h * amp).coerceAtLeast(3f)
+                    val x = rect.left + i * (barW + gap)
+                    c.drawRoundRect(
+                        RectF(x, cy - bh * 0.5f, x + barW, cy + bh * 0.5f),
+                        barW * 0.5f, barW * 0.5f,
+                        if (i <= filledCount) activeP else inactiveP
+                    )
+                }
+            }
+            WidgetProgressStyle.GLASS_ORB -> {
+                val padX = h * 0.45f
+                val trackH = (h * 0.44f).coerceAtLeast(3.5f)
+                val usableW = (w - padX * 2f).coerceAtLeast(10f)
+                val startX = rect.left + padX
+                val orbX = startX + usableW * frac
+
+                val trackP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effTrack }
+                c.drawRoundRect(RectF(startX, cy - trackH * 0.5f, rect.right - padX, cy + trackH * 0.5f), trackH * 0.5f, trackH * 0.5f, trackP)
+
+                val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(startX, cy, orbX.coerceAtLeast(startX + 2f), cy, effAccent, withAlpha(AndroidColor.WHITE, op * 0.94f), Shader.TileMode.CLAMP)
+                }
+                c.drawRoundRect(RectF(startX, cy - trackH * 0.5f, orbX, cy + trackH * 0.5f), trackH * 0.5f, trackH * 0.5f, fillP)
+
+                val orbR = h * 0.44f
+                val orbBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = withAlpha(if (isDark) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt(), (op * 0.92f).coerceAtLeast(0.4f))
+                }
+                val orbRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = (h * 0.16f).coerceIn(1.5f, 3.2f)
+                    color = withAlpha(AndroidColor.WHITE, op)
+                }
+                c.drawCircle(orbX, cy, orbR, orbBg)
+                c.drawCircle(orbX, cy, orbR, orbRim)
+            }
+            WidgetProgressStyle.SLEEK_PILL, WidgetProgressStyle.VOLUME_PILL -> {
+                val barH = (h * 0.62f).coerceAtLeast(4f)
+                val fillEnd = rect.left + w * frac
+
+                val trackP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effTrack }
+                c.drawRoundRect(RectF(rect.left, cy - barH * 0.5f, rect.right, cy + barH * 0.5f), barH * 0.5f, barH * 0.5f, trackP)
+
+                if (fillEnd > rect.left + 2f) {
+                    val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(
+                            rect.left, cy, fillEnd, cy,
+                            effAccent,
+                            withAlpha(AndroidColor.WHITE, (op * 0.92f).coerceIn(0.25f, 1f)),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    c.drawRoundRect(RectF(rect.left, cy - barH * 0.5f, fillEnd, cy + barH * 0.5f), barH * 0.5f, barH * 0.5f, fillP)
+                }
+            }
+        }
+    }
+
+    private fun makeTextPaint(colorArgb: Int, sizePx: Float, tf: Typeface): TextPaint {
+        return TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = colorArgb
+            textSize = sizePx
+            typeface = tf
+        }
+    }
+
+    private fun textHeight(paint: TextPaint): Float {
+        val fm = paint.fontMetrics
+        return (fm.descent - fm.ascent).coerceAtLeast(1f)
+    }
+
+    private fun drawEllipsizedText(c: AndroidCanvas, text: String, x: Float, topY: Float, maxW: Float, paint: TextPaint) {
+        if (text.isEmpty() || maxW <= 4f) return
+        val out = TextUtils.ellipsize(text, paint, maxW, TextUtils.TruncateAt.END).toString()
+        c.drawText(out, x, topY - paint.fontMetrics.ascent, paint)
+    }
+
+    private fun drawCenteredEllipsizedText(c: AndroidCanvas, text: String, centerX: Float, topY: Float, maxW: Float, paint: TextPaint) {
+        if (text.isEmpty() || maxW <= 4f) return
+        val out = TextUtils.ellipsize(text, paint, maxW, TextUtils.TruncateAt.END).toString()
+        val tw = paint.measureText(out)
+        c.drawText(out, centerX - tw * 0.5f, topY - paint.fontMetrics.ascent, paint)
+    }
+
+    // ---------------------------------------------------------------------
+    // SURFACE PLATE, HERO COVER & 5-SET VECTOR GLYPHS (CACHED)
+    // ---------------------------------------------------------------------
+
     fun renderSurfacePlate(
         widthPx: Int,
         heightPx: Int,
@@ -560,8 +1716,8 @@ internal object MelovishWidgetRenderer {
         artBitmap: Bitmap?
     ): Bitmap {
         return try {
-            val w = widthPx.coerceIn(120, 300)
-            val h = heightPx.coerceIn(56, 280)
+            val w = widthPx.coerceIn(120, 760)
+            val h = heightPx.coerceIn(56, 760)
             val r = cornerRadiusPx.coerceIn(6f, minOf(w, h) * 0.49f)
             val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
 
@@ -591,7 +1747,8 @@ internal object MelovishWidgetRenderer {
 
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = AndroidCanvas(bmp)
-            val rect = RectF(1.5f, 1.5f, w - 1.5f, h - 1.5f)
+            val strokeInset = (minOf(w, h) * 0.008f).coerceIn(1.5f, 3f)
+            val rect = RectF(strokeInset, strokeInset, w - strokeInset, h - strokeInset)
             val clipPath = AndroidPath().apply {
                 addRoundRect(rect, r, r, AndroidPath.Direction.CW)
             }
@@ -719,7 +1876,7 @@ internal object MelovishWidgetRenderer {
 
                     val innerBevel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.style = Paint.Style.STROKE
-                        strokeWidth = 4.0f
+                        strokeWidth = (minOf(w, h) * 0.022f).coerceIn(2.5f, 6f)
                         shader = LinearGradient(
                             0f, 0f, 0f, h.toFloat(),
                             withAlpha(AndroidColor.WHITE, if (dark) 0.44f else 0.78f),
@@ -727,8 +1884,8 @@ internal object MelovishWidgetRenderer {
                             Shader.TileMode.CLAMP
                         )
                     }
-                    val innerRect = RectF(rect.left + 2.5f, rect.top + 2.5f, rect.right - 2.5f, rect.bottom - 2.5f)
-                    canvas.drawRoundRect(innerRect, (r - 2.5f).coerceAtLeast(4f), (r - 2.5f).coerceAtLeast(4f), innerBevel)
+                    val innerRect = RectF(rect.left + 3f, rect.top + 3f, rect.right - 3f, rect.bottom - 3f)
+                    canvas.drawRoundRect(innerRect, (r - 3f).coerceAtLeast(4f), (r - 3f).coerceAtLeast(4f), innerBevel)
                 }
                 WidgetSurfaceStyle.FROSTED_DIALOG -> {
                     val frostVeil = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -749,9 +1906,9 @@ internal object MelovishWidgetRenderer {
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.style = Paint.Style.STROKE
                 strokeWidth = when (cfg.surfaceStyle) {
-                    WidgetSurfaceStyle.FLAT_MINIMAL -> 1.5f
-                    WidgetSurfaceStyle.SCULPTED_3D -> 2.5f
-                    else -> 2.0f
+                    WidgetSurfaceStyle.FLAT_MINIMAL -> (minOf(w, h) * 0.009f).coerceIn(1.4f, 2.5f)
+                    WidgetSurfaceStyle.SCULPTED_3D -> (minOf(w, h) * 0.015f).coerceIn(2.2f, 4.2f)
+                    else -> (minOf(w, h) * 0.012f).coerceIn(1.8f, 3.4f)
                 }
                 shader = when (cfg.surfaceStyle) {
                     WidgetSurfaceStyle.FLAT_MINIMAL -> LinearGradient(
@@ -786,11 +1943,6 @@ internal object MelovishWidgetRenderer {
         }
     }
 
-    /**
-     * Seamless luxury Hero Poster cover: renders at exact target aspect ratio (zero face stretch)
-     * and dissolves the bottom edge into pure transparency via DST_IN so it blends naturally into
-     * any frosted glass / tinted surface with zero harsh seam or white stripe.
-     */
     fun renderEdgeHeroArt(
         artBitmap: Bitmap?,
         widthPx: Int,
@@ -799,12 +1951,12 @@ internal object MelovishWidgetRenderer {
         accentArgb: Int
     ): Bitmap {
         return try {
-            val w = widthPx.coerceIn(110, 260)
-            val h = heightPx.coerceIn(80, 240)
+            val w = widthPx.coerceIn(110, 560)
+            val h = heightPx.coerceIn(72, 420)
             val safeCorner = topCornerPx.coerceIn(0f, minOf(w, h) * 0.46f)
             val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
             val artToken = safeArt?.let { "${System.identityHashCode(it)}_${it.width}x${it.height}" } ?: "none_$accentArgb"
-            val cacheKey = "hero_v2|$w|$h|${safeCorner.roundToInt()}|$artToken"
+            val cacheKey = "hero_v3|$w|$h|${safeCorner.roundToInt()}|$artToken"
 
             heroArtCache.get(cacheKey)?.takeIf { !it.isRecycled && it.width == w && it.height == h }?.let { return it }
 
@@ -817,9 +1969,8 @@ internal object MelovishWidgetRenderer {
             c.save()
             c.clipPath(clip)
             if (safeArt != null) {
-                // Upper-biased center crop preserves faces on album/movie posters cleanly
                 val src = centerCropRect(safeArt.width, safeArt.height, w, h, verticalBias = 0.28f)
-                c.drawBitmap(safeArt, src, rect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                c.drawBitmap(safeArt, src, rect, bitmapPaint)
             } else {
                 val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = LinearGradient(
@@ -833,7 +1984,6 @@ internal object MelovishWidgetRenderer {
             }
             c.restore()
 
-            // Silky alpha-channel dissolve into the frosted glass deck below (zero white band!)
             val fadeStart = h * 0.62f
             val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
@@ -857,16 +2007,16 @@ internal object MelovishWidgetRenderer {
         glyph: WidgetVectorGlyph,
         controlStyle: WidgetControlStyle,
         tintArgb: Int,
-        widthPx: Int = 52,
-        heightPx: Int = 52,
+        widthPx: Int = 56,
+        heightPx: Int = 56,
         bgArgb: Int? = null,
         ringArgb: Int? = null,
         glowArgb: Int? = null,
         isCapsule: Boolean = false
     ): Bitmap {
         return try {
-            val w = widthPx.coerceIn(32, 92)
-            val h = heightPx.coerceIn(32, 68)
+            val w = widthPx.coerceIn(32, 96)
+            val h = heightPx.coerceIn(32, 72)
             val cacheKey = "${glyph.ordinal}|${controlStyle.ordinal}|$tintArgb|$w|$h|${bgArgb ?: 0}|${ringArgb ?: 0}|${glowArgb ?: 0}|$isCapsule"
             glyphCache.get(cacheKey)?.takeIf { !it.isRecycled && it.width == w && it.height == h }?.let { return it }
 
@@ -1114,104 +2264,6 @@ internal object MelovishWidgetRenderer {
             }
 
             glyphCache.put(cacheKey, bmp)
-            bmp
-        } catch (_: Throwable) {
-            safeFallbackBitmap()
-        }
-    }
-
-    fun renderProgressBar(
-        progressStyle: WidgetProgressStyle,
-        fraction: Float,
-        accentArgb: Int,
-        trackArgb: Int,
-        barOpacity: Float,
-        isDark: Boolean,
-        widthPx: Int = 200,
-        heightPx: Int = 18,
-        seed: Long = 42L
-    ): Bitmap {
-        return try {
-            val w = widthPx.coerceIn(120, 220)
-            val h = heightPx.coerceIn(12, 24)
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val c = AndroidCanvas(bmp)
-            val frac = fraction.coerceIn(0f, 1f)
-            val op = barOpacity.coerceIn(0.15f, 1f)
-            val cy = h * 0.5f
-
-            val effAccent = withAlpha(accentArgb, op)
-            val effTrack = withAlpha(trackArgb, (op * 0.42f).coerceIn(0.08f, 0.55f))
-
-            when (progressStyle) {
-                WidgetProgressStyle.WAVEFORM_BARS -> {
-                    val count = 30
-                    val gap = 2.6f
-                    val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(2.0f)
-                    val filledCount = (frac * count).roundToInt()
-                    val activeP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effAccent }
-                    val inactiveP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effTrack }
-                    var s = abs((seed * 31L + 7L).toInt())
-                    for (i in 0 until count) {
-                        s = (s * 1103515245 + 12345) and 0x7fffffff
-                        val amp = 0.24f + ((s % 74) / 100f)
-                        val bh = (h * 0.88f * amp).coerceAtLeast(3.5f)
-                        val x = i * (barW + gap)
-                        c.drawRoundRect(
-                            RectF(x, cy - bh / 2f, x + barW, cy + bh / 2f),
-                            barW / 2f, barW / 2f,
-                            if (i <= filledCount) activeP else inactiveP
-                        )
-                    }
-                }
-                WidgetProgressStyle.GLASS_ORB -> {
-                    val padX = h * 0.42f
-                    val trackH = 5.5f
-                    val usableW = (w - padX * 2f).coerceAtLeast(10f)
-                    val orbX = padX + usableW * frac
-
-                    val trackP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effTrack }
-                    c.drawRoundRect(RectF(padX, cy - trackH / 2f, w - padX, cy + trackH / 2f), trackH / 2f, trackH / 2f, trackP)
-
-                    val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        shader = LinearGradient(padX, cy, orbX.coerceAtLeast(padX + 2f), cy, effAccent, withAlpha(AndroidColor.WHITE, op * 0.94f), Shader.TileMode.CLAMP)
-                    }
-                    c.drawRoundRect(RectF(padX, cy - trackH / 2f, orbX, cy + trackH / 2f), trackH / 2f, trackH / 2f, fillP)
-
-                    val orbR = h * 0.38f
-                    val orbBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = withAlpha(if (isDark) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt(), (op * 0.92f).coerceAtLeast(0.4f))
-                    }
-                    val orbRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        this.style = Paint.Style.STROKE
-                        strokeWidth = 2.0f
-                        color = withAlpha(AndroidColor.WHITE, op)
-                    }
-                    c.drawCircle(orbX, cy, orbR, orbBg)
-                    c.drawCircle(orbX, cy, orbR, orbRim)
-                }
-                WidgetProgressStyle.SLEEK_PILL, WidgetProgressStyle.VOLUME_PILL -> {
-                    val padX = 3f
-                    val barH = if (progressStyle == WidgetProgressStyle.VOLUME_PILL) 7.5f else 8.0f
-                    val usableW = (w - padX * 2f).coerceAtLeast(10f)
-                    val fillEnd = padX + usableW * frac
-
-                    val trackP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effTrack }
-                    c.drawRoundRect(RectF(padX, cy - barH / 2f, w - padX, cy + barH / 2f), barH / 2f, barH / 2f, trackP)
-
-                    if (fillEnd > padX + 2f) {
-                        val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            shader = LinearGradient(
-                                padX, cy, fillEnd, cy,
-                                effAccent,
-                                withAlpha(AndroidColor.WHITE, (op * 0.92f).coerceIn(0.25f, 1f)),
-                                Shader.TileMode.CLAMP
-                            )
-                        }
-                        c.drawRoundRect(RectF(padX, cy - barH / 2f, fillEnd, cy + barH / 2f), barH / 2f, barH / 2f, fillP)
-                    }
-                }
-            }
             bmp
         } catch (_: Throwable) {
             safeFallbackBitmap()
@@ -2186,10 +3238,6 @@ object MelovishWidgetStore {
         }
     }
 
-    /**
-     * Pushes live state into PreferencesGlanceStateDefinition with a fresh monotonic REV so
-     * every active Glance session recomposes immediately (zero frozen Play/Pause icon).
-     */
     private suspend fun pushStateAndUpdateSingle(
         context: Context,
         widget: GlanceAppWidget,
@@ -2223,7 +3271,6 @@ object MelovishWidgetStore {
     ) {
         if (!isWidgetStorageUnlocked(context)) return
 
-        // Fast-path: if user just tapped a specific widget, flip that widget immediately before batching
         if (priorityGlanceId != null) {
             try {
                 val snap = loadSnapshot(context)
@@ -2277,13 +3324,13 @@ object MelovishWidgetStore {
         var scaled: Bitmap? = null
         try {
             if (source.isRecycled || source.width <= 0 || source.height <= 0) return
-            scaled = if (source.width > 220 || source.height > 220) {
-                Bitmap.createScaledBitmap(source, 220, 220, true)
+            scaled = if (source.width > 240 || source.height > 240) {
+                Bitmap.createScaledBitmap(source, 240, 240, true)
             } else {
                 source
             }
             FileOutputStream(outFile).use { fos ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                scaled.compress(Bitmap.CompressFormat.JPEG, 90, fos)
             }
             invalidateDiskArtCache()
         } catch (_: Throwable) {
@@ -2645,7 +3692,7 @@ class MelovishWidgetConfigActivity : ComponentActivity() {
 }
 
 // =========================================================================
-// 📌 TRUE PORTRAIT/LANDSCAPE BOUNDS & PROPORTIONAL CONTROL SCALER
+// 📌 TRUE PORTRAIT / LANDSCAPE BOUNDS RESOLVER
 // =========================================================================
 
 private fun resolveTrueWidgetSize(
@@ -2681,7 +3728,6 @@ private fun resolveTrueWidgetSize(
                     optW = if (maxW > 40f) maxW else minW
                     optH = if (minH > 30f) minH else maxH
                 } else {
-                    // Android stores portrait width in MIN_WIDTH and portrait height in MAX_HEIGHT
                     optW = if (minW > 40f) minW else maxW
                     optH = if (maxH > 30f) maxH else minH
                 }
@@ -2702,147 +3748,9 @@ private fun resolveTrueWidgetSize(
     return resolvedW.dp to resolvedH.dp
 }
 
-@Immutable
-private data class ResolvedControlSizes(
-    val playW: Dp,
-    val playH: Dp,
-    val skipSize: Dp,
-    val secondarySize: Dp,
-    val heartSize: Dp
-)
-
-private fun resolveProportionalControls(
-    desiredPlayDp: Int,
-    desiredActionDp: Int,
-    isCapsule: Boolean,
-    availableRowWidthDp: Float,
-    availableRowHeightDp: Float,
-    buttonCount: Int,
-    minGapDp: Float = 5f
-): ResolvedControlSizes {
-    val basePlayH = desiredPlayDp.toFloat().coerceIn(30f, 66f)
-    val capsuleRatio = if (isCapsule) 1.38f else 1.0f
-    val basePlayW = basePlayH * capsuleRatio
-    val baseSkip = desiredActionDp.toFloat().coerceIn(22f, 44f).coerceAtMost(basePlayH * 0.84f)
-    val baseSec = (baseSkip * 0.84f).coerceAtLeast(18f)
-
-    val safeCount = buttonCount.coerceIn(3, 5)
-    val extraButtons = (safeCount - 3).coerceAtLeast(0)
-    val desiredTotalW = basePlayW + (baseSkip * 2f) + (baseSec * extraButtons) + (minGapDp * (safeCount - 1))
-
-    val safeAvailW = availableRowWidthDp.coerceAtLeast(88f)
-    val safeAvailH = availableRowHeightDp.coerceAtLeast(22f)
-
-    val widthScale = (safeAvailW / desiredTotalW.coerceAtLeast(1f)).coerceAtMost(1f)
-    val heightScale = (safeAvailH / basePlayH.coerceAtLeast(1f)).coerceAtMost(1f)
-    // Unified aspect-locked scale so circles stay true circles & capsules stay 1.38:1
-    val scale = minOf(widthScale, heightScale).coerceIn(0.40f, 1f)
-
-    val finalPlayH = (basePlayH * scale).coerceAtLeast(20f)
-    val finalPlayW = finalPlayH * capsuleRatio
-    val finalSkip = (baseSkip * scale).coerceAtLeast(15f)
-    val finalSec = (baseSec * scale).coerceAtLeast(14f)
-    val finalHeart = (baseSkip * 0.92f * scale).coerceIn(16f, (finalPlayH * 0.90f).coerceAtLeast(16f))
-
-    return ResolvedControlSizes(
-        playW = finalPlayW.dp,
-        playH = finalPlayH.dp,
-        skipSize = finalSkip.dp,
-        secondarySize = finalSec.dp,
-        heartSize = finalHeart.dp
-    )
-}
-
 // =========================================================================
-// 📌 GLANCE LUXURY WIDGET COMPOSABLES (4×1, 4×2, 4×6 HERO POSTER, CUSTOM)
+// 📌 UNIFIED GLANCE WIDGET ROOT (1:1 CANVAS BITMAP + RATIO-LOCKED TAP ZONES)
 // =========================================================================
-
-@UnstableApi
-@Composable
-private fun LuxuryGlanceControl(
-    glyph: WidgetVectorGlyph,
-    controlStyle: WidgetControlStyle,
-    tintArgb: Int,
-    widthDp: Dp,
-    heightDp: Dp = widthDp,
-    bgArgb: Int? = null,
-    ringArgb: Int? = null,
-    glowArgb: Int? = null,
-    isCapsule: Boolean = false,
-    action: androidx.glance.action.Action
-) {
-    val safeW = widthDp.coerceAtLeast(14.dp)
-    val safeH = heightDp.coerceAtLeast(14.dp)
-    val bmpW = if (isCapsule && safeW > safeH) 86 else if (safeH >= 42.dp) 62 else 44
-    val bmpH = if (safeH >= 42.dp) 62 else 44
-    val bmp = MelovishWidgetRenderer.renderControlGlyph(
-        glyph = glyph,
-        controlStyle = controlStyle,
-        tintArgb = tintArgb,
-        widthPx = bmpW,
-        heightPx = bmpH,
-        bgArgb = bgArgb,
-        ringArgb = ringArgb,
-        glowArgb = glowArgb,
-        isCapsule = isCapsule
-    )
-    GlanceBox(
-        modifier = GlanceModifier.width(safeW).height(safeH).clickable(action),
-        contentAlignment = GlanceAlignment.Center
-    ) {
-        GlanceImage(
-            provider = ImageProvider(bmp),
-            contentDescription = glyph.name,
-            modifier = GlanceModifier.fillMaxSize(),
-            contentScale = GlanceContentScale.Fit
-        )
-    }
-}
-
-@UnstableApi
-@Composable
-private fun LuxuryGlanceArt(
-    artBitmap: Bitmap?,
-    widthDp: Dp,
-    heightDp: Dp,
-    artShape: WidgetArtShapeMode,
-    cornerRadiusDp: Int,
-    fallbackBg: Color
-) {
-    val safeW = widthDp.coerceAtLeast(24.dp)
-    val safeH = heightDp.coerceAtLeast(24.dp)
-    val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-    val corner = when (artShape) {
-        WidgetArtShapeMode.CIRCLE -> minOf(safeW, safeH) / 2
-        WidgetArtShapeMode.FLUSH -> (cornerRadiusDp - 4).coerceAtLeast(6).dp
-        WidgetArtShapeMode.ROUNDED -> (cornerRadiusDp - 10).coerceAtLeast(8).dp
-    }
-    GlanceBox(
-        modifier = GlanceModifier
-            .width(safeW)
-            .height(safeH)
-            .cornerRadius(corner)
-            .background(fallbackBg)
-            .clickable(actionStartActivity<MainActivity>()),
-        contentAlignment = GlanceAlignment.Center
-    ) {
-        if (safeArt != null) {
-            GlanceImage(
-                provider = ImageProvider(safeArt),
-                contentDescription = "Album Art",
-                modifier = GlanceModifier.fillMaxSize().cornerRadius(corner),
-                contentScale = GlanceContentScale.Crop
-            )
-        } else {
-            GlanceImage(
-                provider = ImageProvider(R.drawable.app_logo),
-                contentDescription = "Melovish",
-                modifier = GlanceModifier.fillMaxSize().cornerRadius(corner),
-                contentScale = GlanceContentScale.Crop
-            )
-        }
-    }
-}
 
 @UnstableApi
 @Composable
@@ -2854,48 +3762,27 @@ private fun MelovishGlanceWidgetRoot(
     snap: MelovishWidgetSnapshot,
     art: Bitmap?
 ) {
-    val palette = MelovishWidgetRenderer.resolvePalette(cfg, snap)
     val safeArt = art?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-
     val (trueW, trueH) = resolveTrueWidgetSize(context, appWidgetId, slotKind, LocalSize.current)
 
-    // Symmetric outer padding around a fillMaxSize() glass card guarantees dead-center alignment
-    // inside the launcher's blue resize handles at every widthPercent / heightPercent setting.
+    // Symmetric outer padding around a fillMaxSize() card guarantees dead-center alignment
+    // inside Android's blue resize box at every widthPercent / heightPercent setting.
     val padHVal = if (cfg.widthPercent >= 100) 0f else ((trueW.value * (1f - cfg.widthPercent / 100f)) / 2f).coerceAtLeast(0f)
     val padVVal = if (cfg.heightPercent >= 100) 0f else ((trueH.value * (1f - cfg.heightPercent / 100f)) / 2f).coerceAtLeast(0f)
-    val cardW = (trueW.value - padHVal * 2f).coerceAtLeast(136f).dp
-    val cardH = (trueH.value - padVVal * 2f).coerceAtLeast(36f).dp
+    val cardW = (trueW.value - padHVal * 2f).coerceAtLeast(136f)
+    val cardH = (trueH.value - padVVal * 2f).coerceAtLeast(36f)
 
-    val isUltraSlim = cardH < 90.dp
-    val isTall = cardH >= 240.dp
-    val effectiveLayout = when {
-        isUltraSlim && cfg.layout != WidgetLayoutTemplate.MINIMAL_STACK -> WidgetLayoutTemplate.LIQUID_PILL
-        else -> cfg.layout
-    }
-
-    // Aspect-true glass plate prevents stretched borders and warped corner curves
-    val plateAspect = (cardW.value / cardH.value.coerceAtLeast(1f)).coerceIn(0.48f, 4.5f)
-    val plateW: Int
-    val plateH: Int
-    if (plateAspect >= 1f) {
-        plateW = 280
-        plateH = (plateW / plateAspect).roundToInt().coerceIn(58, 260)
-    } else {
-        plateH = 260
-        plateW = (plateH * plateAspect).roundToInt().coerceIn(124, 260)
-    }
-    val plateCornerPx = (cfg.cornerRadiusDp * (plateW.toFloat() / cardW.value.coerceAtLeast(120f)))
-        .coerceIn(6f, minOf(plateW, plateH) * 0.49f)
-
-    val surfacePlate = MelovishWidgetRenderer.renderSurfacePlate(
-        widthPx = plateW,
-        heightPx = plateH,
-        cornerRadiusPx = plateCornerPx,
+    val spec = resolveUnifiedCardSpec(cardW, cardH, cfg, snap)
+    val cardBitmap = MelovishWidgetRenderer.renderUnifiedCard(
+        cardWDp = cardW,
+        cardHDp = cardH,
         cfg = cfg,
         snap = snap,
-        artBitmap = safeArt
+        artBitmap = safeArt,
+        isStudioPreview = false
     )
 
+    val openAppAction = actionStartActivity<MainActivity>()
     val playAction = actionRunCallback<MelovishPresetActionCallback>(
         actionParametersOf(
             MelovishPresetActionCallback.KEY_MODE to MelovishPresetActionCallback.MODE_PLAY_SOURCE,
@@ -2931,14 +3818,6 @@ private fun MelovishGlanceWidgetRoot(
     )
 
     val cornerDp = cfg.cornerRadiusDp.coerceIn(6, 36).dp
-    val padDp = cfg.innerPaddingDp.coerceIn(4, 22).dp
-
-    val primaryArgb = palette.textPrimary.toArgb()
-    val secondaryArgb = palette.textSecondary.toArgb()
-    val accentArgb = palette.accent.toArgb()
-    val heartArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else secondaryArgb
-    val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
-    val repeatGlyph = if (snap.repeatMode == Player.REPEAT_MODE_ONE) WidgetVectorGlyph.REPEAT_ONE else WidgetVectorGlyph.REPEAT
 
     GlanceBox(
         modifier = GlanceModifier
@@ -2952,441 +3831,131 @@ private fun MelovishGlanceWidgetRoot(
                 .cornerRadius(cornerDp),
             contentAlignment = GlanceAlignment.Center
         ) {
+            // Layer 1: Exact Unified Rendered Card (100% Identical to Studio Preview)
             GlanceImage(
-                provider = ImageProvider(surfacePlate),
-                contentDescription = null,
+                provider = ImageProvider(cardBitmap),
+                contentDescription = snap.title,
                 modifier = GlanceModifier.fillMaxSize().cornerRadius(cornerDp),
                 contentScale = GlanceContentScale.FillBounds
             )
 
-            when (effectiveLayout) {
-                // =================================================================
-                // 1. LIQUID PILL (4×1 Slim / Ultra-Thin Bar — Auto-Scaled Controls)
-                // =================================================================
+            // Layer 2: Transparent Ratio-Locked Tap Overlay Matching Exact Canvas Coordinates
+            when (spec.effectiveLayout) {
+                // -----------------------------------------------------------------
+                // 1. LIQUID PILL OVERLAY (Exact 4 Info Slots + 3 or 4 Button Slots)
+                // -----------------------------------------------------------------
                 WidgetLayoutTemplate.LIQUID_PILL -> {
-                    val vPadVal = (padDp.value * (cardH.value / 72f).coerceIn(0.35f, 1f)).coerceIn(3f, 10f)
-                    val hPadVal = (padDp.value * (cardW.value / 280f).coerceIn(0.65f, 1f)).coerceIn(6f, 16f)
-                    val innerH = (cardH.value - vPadVal * 2f).coerceAtLeast(24f)
-                    val artSide = (innerH * cfg.artScale).coerceIn(24f, innerH).dp
-
-                    val showFavPill = cfg.showFavorite && cardW >= 290.dp
-                    val btnCount = if (showFavPill) 4 else 3
-                    val maxControlsW = (cardW.value - hPadVal * 2f - (if (cfg.showArtwork) artSide.value + 10f else 0f)) * 0.50f
-                    val ctrl = resolveProportionalControls(
-                        desiredPlayDp = cfg.playButtonSizeDp,
-                        desiredActionDp = cfg.actionButtonSizeDp,
-                        isCapsule = palette.isPlayCapsule,
-                        availableRowWidthDp = maxControlsW.coerceAtLeast(92f),
-                        availableRowHeightDp = (innerH - 2f).coerceAtLeast(22f),
-                        buttonCount = btnCount,
-                        minGapDp = 4f
-                    )
-
-                    val fontScale = (innerH / 54f).coerceIn(0.76f, 1f)
-                    val effTitleSp = (cfg.titleFontSp * fontScale).roundToInt().coerceIn(11, 22).sp
-                    val effArtistSp = ((cfg.titleFontSp - 4) * fontScale).roundToInt().coerceIn(9, 15).sp
-
-                    GlanceRow(
-                        modifier = GlanceModifier
-                            .fillMaxSize()
-                            .padding(horizontal = hPadVal.dp, vertical = vPadVal.dp),
-                        verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                    ) {
-                        if (cfg.showArtwork) {
-                            LuxuryGlanceArt(safeArt, artSide, artSide, cfg.artShape, cfg.cornerRadiusDp, palette.pillBg)
-                            GlanceSpacer(GlanceModifier.width(8.dp))
+                    GlanceRow(modifier = GlanceModifier.fillMaxSize()) {
+                        repeat(4) {
+                            GlanceBox(
+                                modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(openAppAction)
+                            ) {}
                         }
-
-                        GlanceColumn(
-                            modifier = GlanceModifier
-                                .defaultWeight()
-                                .clickable(actionStartActivity<MainActivity>()),
-                            verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                        ) {
-                            GlanceText(
-                                text = snap.title,
-                                style = GlanceTextStyle(
-                                    color = ColorProvider(palette.textPrimary),
-                                    fontSize = effTitleSp,
-                                    fontWeight = GlanceFontWeight.Bold
-                                ),
-                                maxLines = 1
-                            )
-                            if (cardH >= 48.dp) {
-                                GlanceText(
-                                    text = if (cfg.showSourcePill && cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE) {
-                                        "${cfg.shortSourceChip()} • ${snap.artist}"
-                                    } else snap.artist,
-                                    style = GlanceTextStyle(
-                                        color = ColorProvider(palette.textSecondary),
-                                        fontSize = effArtistSp
-                                    ),
-                                    maxLines = 1
-                                )
-                            }
-                            if (cfg.showProgressBar && cardH >= 74.dp) {
-                                GlanceSpacer(GlanceModifier.height(3.dp))
-                                val barBmp = MelovishWidgetRenderer.renderProgressBar(
-                                    progressStyle = cfg.progressStyle,
-                                    fraction = snap.progressFraction,
-                                    accentArgb = accentArgb,
-                                    trackArgb = palette.trackBgArgb,
-                                    barOpacity = cfg.progressOpacity,
-                                    isDark = palette.isDarkTextSurface,
-                                    widthPx = 180,
-                                    heightPx = 14,
-                                    seed = snap.songId
-                                )
-                                GlanceImage(
-                                    provider = ImageProvider(barBmp),
-                                    contentDescription = null,
-                                    modifier = GlanceModifier.fillMaxWidth().height(9.dp),
-                                    contentScale = GlanceContentScale.FillBounds
-                                )
-                            }
+                        if (spec.showFavOnPill) {
+                            GlanceBox(
+                                modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(favAction)
+                            ) {}
                         }
-
-                        GlanceSpacer(GlanceModifier.width(6.dp))
-
-                        if (showFavPill) {
-                            LuxuryGlanceControl(
-                                glyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-                                controlStyle = cfg.controlStyle,
-                                tintArgb = heartArgb,
-                                widthDp = ctrl.secondarySize,
-                                glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
-                                action = favAction
-                            )
-                            GlanceSpacer(GlanceModifier.width(4.dp))
-                        }
-                        LuxuryGlanceControl(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, ctrl.skipSize, action = prevAction)
-                        GlanceSpacer(GlanceModifier.width(4.dp))
-                        LuxuryGlanceControl(
-                            glyph = playGlyph,
-                            controlStyle = cfg.controlStyle,
-                            tintArgb = palette.playFgArgb,
-                            widthDp = ctrl.playW,
-                            heightDp = ctrl.playH,
-                            bgArgb = palette.playBgArgb,
-                            ringArgb = palette.playRingArgb,
-                            glowArgb = palette.playGlowArgb,
-                            isCapsule = palette.isPlayCapsule,
-                            action = playAction
-                        )
-                        GlanceSpacer(GlanceModifier.width(4.dp))
-                        LuxuryGlanceControl(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, ctrl.skipSize, action = nextAction)
+                        GlanceBox(
+                            modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(prevAction)
+                        ) {}
+                        GlanceBox(
+                            modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(playAction)
+                        ) {}
+                        GlanceBox(
+                            modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(nextAction)
+                        ) {}
                     }
                 }
 
-                // =================================================================
-                // 2. HERO POSTER (4×6 Tall — Seamless Aspect-True Art + Scaled Deck)
-                // =================================================================
+                // -----------------------------------------------------------------
+                // 2. HERO POSTER OVERLAY (Exact 50% Top Art + Equal Fractional Bands)
+                // -----------------------------------------------------------------
                 WidgetLayoutTemplate.HERO_POSTER -> {
-                    val isEdgeToEdge = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
-                    val effPadVal = (padDp.value * (cardH.value / 320f).coerceIn(0.55f, 1f)).coerceIn(6f, padDp.value)
-                    val effPad = effPadVal.dp
+                    val isEdge = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
+                    val padDp = (cfg.innerPaddingDp * (cardW / 270f).coerceIn(0.6f, 1.3f)).coerceIn(6f, 18f).dp
 
-                    val showQueueRow = cardH >= 340.dp && cfg.showMiniQueue && snap.upNextTracks.isNotEmpty()
-                    val showVolRow = cardH >= 300.dp && cfg.showVolumeControls
-                    val showTimesRow = cfg.showProgressBar && cfg.showTimestamps && cardH >= 205.dp
-                    val showSourceInDeck = cfg.showSourcePill && (!cfg.showArtwork || !isEdgeToEdge) && cardH >= 210.dp
-
-                    val deckMinReserve = when {
-                        showQueueRow && showVolRow -> 225f
-                        showQueueRow -> 195f
-                        showVolRow -> 170f
-                        cardH >= 260.dp -> 148f
-                        else -> 114f
-                    }
-                    val targetArtRatio = if (cardH >= 320.dp) 0.54f else 0.48f
-                    val maxArtH = (cardH.value - deckMinReserve).coerceAtLeast(64f)
-                    val heroArtHVal = if (cfg.showArtwork) {
-                        (cardH.value * targetArtRatio).coerceIn(64f, maxArtH.coerceAtLeast(64f))
-                    } else 0f
-                    val heroArtH = heroArtHVal.dp
-
-                    val deckH = (cardH.value - heroArtHVal).coerceAtLeast(92f)
-                    val deckInnerH = (deckH - effPadVal * 1.6f).coerceAtLeast(76f)
-                    val deckInnerW = (cardW.value - effPadVal * 2f).coerceAtLeast(120f)
-
-                    val fontScale = (deckInnerH / 138f).coerceIn(0.76f, 1f)
-                    val effTitleSp = (cfg.titleFontSp * fontScale).roundToInt().coerceIn(12, 24).sp
-                    val effArtistSp = ((cfg.titleFontSp - 4) * fontScale).roundToInt().coerceIn(10, 16).sp
-
-                    val titleBlockH = (effTitleSp.value * 1.32f) + (effArtistSp.value * 1.30f) + (if (showSourceInDeck) 14f else 0f)
-                    val barH = if (cfg.showProgressBar) (if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 18f else 12f) + (if (showTimesRow) 15f else 0f) + 10f else 0f
-                    val volH = if (showVolRow) 34f else 0f
-                    val queueH = if (showQueueRow) (snap.upNextTracks.take(2).size * 30f + 10f) else 0f
-                    val availCtrlH = (deckInnerH - titleBlockH - barH - volH - queueH - 12f).coerceAtLeast(24f)
-
-                    val ctrlCount = if (cfg.showShuffleRepeat) 5 else 3
-                    val ctrl = resolveProportionalControls(
-                        desiredPlayDp = cfg.playButtonSizeDp,
-                        desiredActionDp = cfg.actionButtonSizeDp,
-                        isCapsule = palette.isPlayCapsule,
-                        availableRowWidthDp = deckInnerW,
-                        availableRowHeightDp = availCtrlH,
-                        buttonCount = ctrlCount,
-                        minGapDp = 6f
-                    )
-
-                    GlanceColumn(
-                        modifier = GlanceModifier.fillMaxSize(),
-                        horizontalAlignment = GlanceAlignment.Horizontal.CenterHorizontally
-                    ) {
+                    GlanceColumn(modifier = GlanceModifier.fillMaxSize()) {
+                        // Top 50%: Album Art + Top-Left Source Switch Pill
                         if (cfg.showArtwork) {
-                            if (isEdgeToEdge) {
-                                val heroAspect = (cardW.value / heroArtHVal.coerceAtLeast(1f)).coerceIn(0.65f, 2.4f)
-                                val heroWpx = 260
-                                val heroHpx = (heroWpx / heroAspect).roundToInt().coerceIn(84, 240)
-                                val topCornerPx = (cfg.cornerRadiusDp * (heroWpx / cardW.value.coerceAtLeast(120f)))
-                                    .coerceIn(4f, minOf(heroWpx, heroHpx) * 0.45f)
-                                val heroBmp = MelovishWidgetRenderer.renderEdgeHeroArt(
-                                    artBitmap = safeArt,
-                                    widthPx = heroWpx,
-                                    heightPx = heroHpx,
-                                    topCornerPx = topCornerPx,
-                                    accentArgb = accentArgb
-                                )
-                                GlanceBox(
-                                    modifier = GlanceModifier
-                                        .fillMaxWidth()
-                                        .height(heroArtH)
-                                        .clickable(actionStartActivity<MainActivity>()),
-                                    contentAlignment = GlanceAlignment.TopCenter
-                                ) {
-                                    GlanceImage(
-                                        provider = ImageProvider(heroBmp),
-                                        contentDescription = "Hero Cover",
-                                        modifier = GlanceModifier.fillMaxSize(),
-                                        contentScale = GlanceContentScale.FillBounds
-                                    )
-                                    if (cfg.showSourcePill || cfg.showOutputPill) {
-                                        GlanceRow(
-                                            modifier = GlanceModifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = effPad, vertical = 10.dp),
-                                            verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                                        ) {
-                                            if (cfg.showSourcePill) {
-                                                GlanceBox(
-                                                    modifier = GlanceModifier
-                                                        .cornerRadius(12.dp)
-                                                        .background(Color(0x88000000))
-                                                        .clickable(switchSourceAction)
-                                                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                                                ) {
-                                                    GlanceText(
-                                                        text = "▶ ${cfg.shortSourceChip()}",
-                                                        style = GlanceTextStyle(ColorProvider(Color.White), 10.sp, GlanceFontWeight.Bold),
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                            }
-                                            GlanceSpacer(GlanceModifier.defaultWeight())
-                                            if (cfg.showOutputPill) {
-                                                GlanceBox(
-                                                    modifier = GlanceModifier
-                                                        .cornerRadius(12.dp)
-                                                        .background(Color(0x88000000))
-                                                        .clickable(actionStartActivity<MainActivity>())
-                                                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                                                ) {
-                                                    GlanceText(
-                                                        text = snap.outputDeviceLabel,
-                                                        style = GlanceTextStyle(ColorProvider(Color.White), 10.sp, GlanceFontWeight.Bold),
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                val maxBoxW = (cardW.value - effPadVal * 2f).coerceAtLeast(60f)
-                                val maxBoxH = (heroArtHVal - effPadVal).coerceAtLeast(60f)
-                                val maxSide = minOf(maxBoxW, maxBoxH).coerceAtLeast(60f)
-                                val finalSide = (maxSide * cfg.artScale).coerceIn(60f, maxSide).dp
-                                GlanceBox(
-                                    modifier = GlanceModifier
-                                        .fillMaxWidth()
-                                        .height(heroArtH)
-                                        .padding(top = effPad, start = effPad, end = effPad),
-                                    contentAlignment = GlanceAlignment.Center
-                                ) {
-                                    LuxuryGlanceArt(safeArt, finalSide, finalSide, cfg.artShape, cfg.cornerRadiusDp, palette.pillBg)
+                            GlanceBox(
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .defaultWeight()
+                                    .clickable(openAppAction),
+                                contentAlignment = GlanceAlignment.TopStart
+                            ) {
+                                if (isEdge && cfg.showSourcePill) {
+                                    GlanceBox(
+                                        modifier = GlanceModifier
+                                            .width(120.dp)
+                                            .height(42.dp)
+                                            .clickable(switchSourceAction)
+                                    ) {}
                                 }
                             }
                         }
 
-                        // Lower Spacious Control Deck
+                        // Bottom 50%: Lower Control Deck Divided into Equal Fractional Bands
                         GlanceColumn(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
                                 .defaultWeight()
-                                .padding(horizontal = effPad, vertical = (effPadVal * 0.78f).coerceAtLeast(6f).dp),
-                            verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                                .padding(horizontal = padDp, vertical = 4.dp)
                         ) {
+                            // Band 0: Title / Source / Heart
                             GlanceRow(
-                                modifier = GlanceModifier.fillMaxWidth(),
+                                modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
                                 verticalAlignment = GlanceAlignment.Vertical.CenterVertically
                             ) {
-                                GlanceColumn(
+                                GlanceBox(
                                     modifier = GlanceModifier
                                         .defaultWeight()
-                                        .clickable(actionStartActivity<MainActivity>())
-                                ) {
-                                    if (showSourceInDeck) {
-                                        GlanceText(
-                                            text = "▶ ${cfg.shortSourceChip().uppercase()}",
-                                            style = GlanceTextStyle(ColorProvider(palette.accent), 9.5.sp, GlanceFontWeight.Bold),
-                                            maxLines = 1,
-                                            modifier = GlanceModifier.clickable(switchSourceAction)
-                                        )
-                                    }
-                                    GlanceText(
-                                        text = snap.title,
-                                        style = GlanceTextStyle(ColorProvider(palette.textPrimary), effTitleSp, GlanceFontWeight.Bold),
-                                        maxLines = 1
-                                    )
-                                    GlanceText(
-                                        text = snap.artist,
-                                        style = GlanceTextStyle(ColorProvider(palette.textSecondary), effArtistSp),
-                                        maxLines = 1
-                                    )
-                                }
+                                        .fillMaxHeight()
+                                        .clickable(if (cfg.showSourcePill && (!cfg.showArtwork || !isEdge)) switchSourceAction else openAppAction)
+                                ) {}
                                 if (cfg.showFavorite) {
-                                    GlanceSpacer(GlanceModifier.width(6.dp))
-                                    LuxuryGlanceControl(
-                                        glyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-                                        controlStyle = cfg.controlStyle,
-                                        tintArgb = heartArgb,
-                                        widthDp = ctrl.heartSize,
-                                        bgArgb = palette.pillBg.toArgb(),
-                                        glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
-                                        action = favAction
-                                    )
+                                    GlanceBox(
+                                        modifier = GlanceModifier.width(44.dp).fillMaxHeight().clickable(favAction)
+                                    ) {}
                                 }
                             }
 
-                            if (cfg.showProgressBar) {
-                                GlanceSpacer(GlanceModifier.defaultWeight())
-                                val barBmp = MelovishWidgetRenderer.renderProgressBar(
-                                    progressStyle = cfg.progressStyle,
-                                    fraction = snap.progressFraction,
-                                    accentArgb = accentArgb,
-                                    trackArgb = palette.trackBgArgb,
-                                    barOpacity = cfg.progressOpacity,
-                                    isDark = palette.isDarkTextSurface,
-                                    widthPx = 200,
-                                    heightPx = if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 20 else 16,
-                                    seed = snap.songId
-                                )
-                                GlanceImage(
-                                    provider = ImageProvider(barBmp),
-                                    contentDescription = null,
-                                    modifier = GlanceModifier
-                                        .fillMaxWidth()
-                                        .height(if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 17.dp else 12.dp),
-                                    contentScale = GlanceContentScale.FillBounds
-                                )
-                                if (showTimesRow) {
-                                    GlanceSpacer(GlanceModifier.height(2.dp))
-                                    GlanceRow(modifier = GlanceModifier.fillMaxWidth()) {
-                                        GlanceText(
-                                            text = formatWidgetTime(snap.positionMs),
-                                            style = GlanceTextStyle(ColorProvider(palette.textSecondary), 10.sp, GlanceFontWeight.Medium)
-                                        )
-                                        GlanceSpacer(GlanceModifier.defaultWeight())
-                                        GlanceText(
-                                            text = formatWidgetRemaining(snap.positionMs, snap.durationMs),
-                                            style = GlanceTextStyle(ColorProvider(palette.textSecondary), 10.sp, GlanceFontWeight.Medium)
-                                        )
-                                    }
-                                }
-                            }
-
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-
+                            // Band 1: Equal-Width Transport Controls Row
                             GlanceRow(
-                                modifier = GlanceModifier.fillMaxWidth(),
+                                modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
                                 verticalAlignment = GlanceAlignment.Vertical.CenterVertically
                             ) {
                                 if (cfg.showShuffleRepeat) {
-                                    LuxuryGlanceControl(
-                                        WidgetVectorGlyph.SHUFFLE,
-                                        cfg.controlStyle,
-                                        if (snap.isShuffleOn) accentArgb else secondaryArgb,
-                                        ctrl.secondarySize,
-                                        action = shuffleAction
-                                    )
-                                    GlanceSpacer(GlanceModifier.defaultWeight())
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(shuffleAction)) {}
                                 }
-                                LuxuryGlanceControl(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, ctrl.skipSize, action = prevAction)
-                                GlanceSpacer(GlanceModifier.defaultWeight())
-                                LuxuryGlanceControl(
-                                    glyph = playGlyph,
-                                    controlStyle = cfg.controlStyle,
-                                    tintArgb = palette.playFgArgb,
-                                    widthDp = ctrl.playW,
-                                    heightDp = ctrl.playH,
-                                    bgArgb = palette.playBgArgb,
-                                    ringArgb = palette.playRingArgb,
-                                    glowArgb = palette.playGlowArgb,
-                                    isCapsule = palette.isPlayCapsule,
-                                    action = playAction
-                                )
-                                GlanceSpacer(GlanceModifier.defaultWeight())
-                                LuxuryGlanceControl(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, ctrl.skipSize, action = nextAction)
+                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(prevAction)) {}
+                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(playAction)) {}
+                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(nextAction)) {}
                                 if (cfg.showShuffleRepeat) {
-                                    GlanceSpacer(GlanceModifier.defaultWeight())
-                                    LuxuryGlanceControl(
-                                        repeatGlyph,
-                                        cfg.controlStyle,
-                                        if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryArgb,
-                                        ctrl.secondarySize,
-                                        action = repeatAction
-                                    )
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(repeatAction)) {}
                                 }
                             }
 
-                            if (showVolRow) {
-                                GlanceSpacer(GlanceModifier.height(8.dp))
+                            // Optional Band 2: Volume − / + Strip
+                            if (spec.showVolOnHero) {
                                 GlanceRow(
-                                    modifier = GlanceModifier.fillMaxWidth(),
+                                    modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
                                     verticalAlignment = GlanceAlignment.Vertical.CenterVertically
                                 ) {
-                                    LuxuryGlanceControl(WidgetVectorGlyph.VOL_DOWN, cfg.controlStyle, secondaryArgb, 24.dp, bgArgb = palette.pillBg.toArgb(), action = volDownAction)
-                                    GlanceSpacer(GlanceModifier.width(8.dp))
-                                    val volBmp = MelovishWidgetRenderer.renderProgressBar(
-                                        progressStyle = WidgetProgressStyle.VOLUME_PILL,
-                                        fraction = snap.volumeFraction,
-                                        accentArgb = accentArgb,
-                                        trackArgb = palette.trackBgArgb,
-                                        barOpacity = cfg.progressOpacity,
-                                        isDark = palette.isDarkTextSurface,
-                                        widthPx = 160,
-                                        heightPx = 12
-                                    )
-                                    GlanceImage(
-                                        provider = ImageProvider(volBmp),
-                                        contentDescription = null,
-                                        modifier = GlanceModifier.defaultWeight().height(10.dp),
-                                        contentScale = GlanceContentScale.FillBounds
-                                    )
-                                    GlanceSpacer(GlanceModifier.width(8.dp))
-                                    LuxuryGlanceControl(WidgetVectorGlyph.VOL_UP, cfg.controlStyle, secondaryArgb, 24.dp, bgArgb = palette.pillBg.toArgb(), action = volUpAction)
+                                    GlanceBox(modifier = GlanceModifier.width(46.dp).fillMaxHeight().clickable(volDownAction)) {}
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(openAppAction)) {}
+                                    GlanceBox(modifier = GlanceModifier.width(46.dp).fillMaxHeight().clickable(volUpAction)) {}
                                 }
                             }
 
-                            if (showQueueRow) {
-                                GlanceSpacer(GlanceModifier.height(8.dp))
-                                snap.upNextTracks.take(2).forEachIndexed { idx, tr ->
-                                    GlanceRow(
+                            // Optional Mini Queue Track Bands
+                            if (spec.showQueueOnHero && spec.queueCountOnHero > 0) {
+                                snap.upNextTracks.take(spec.queueCountOnHero).forEach { tr ->
+                                    GlanceBox(
                                         modifier = GlanceModifier
                                             .fillMaxWidth()
-                                            .cornerRadius(11.dp)
-                                            .background(palette.pillBg)
+                                            .defaultWeight()
                                             .clickable(
                                                 actionRunCallback<MelovishWidgetActionCallback>(
                                                     actionParametersOf(
@@ -3395,241 +3964,66 @@ private fun MelovishGlanceWidgetRoot(
                                                     )
                                                 )
                                             )
-                                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                                    ) {
-                                        GlanceText("▶ ", style = GlanceTextStyle(ColorProvider(palette.accent), 10.sp, GlanceFontWeight.Bold))
-                                        GlanceText(
-                                            text = "${tr.title} • ${tr.artist}",
-                                            style = GlanceTextStyle(ColorProvider(palette.textPrimary), 11.sp, GlanceFontWeight.Medium),
-                                            maxLines = 1
-                                        )
-                                    }
-                                    if (idx == 0) GlanceSpacer(GlanceModifier.height(4.dp))
+                                    ) {}
                                 }
                             }
                         }
                     }
                 }
 
-                // =================================================================
-                // 3. MINIMAL STACK (Typography-First Centered Clean Deck)
-                // =================================================================
+                // -----------------------------------------------------------------
+                // 3. MINIMAL STACK OVERLAY (Top 50% Info + Bottom 50% Equal Controls)
+                // -----------------------------------------------------------------
                 WidgetLayoutTemplate.MINIMAL_STACK -> {
-                    val effPadVal = (padDp.value * (cardH.value / 136f).coerceIn(0.45f, 1f)).coerceIn(4f, padDp.value)
-                    val innerH = (cardH.value - effPadVal * 2f).coerceAtLeast(32f)
-                    val innerW = (cardW.value - effPadVal * 2f).coerceAtLeast(110f)
-
-                    val showSrc = cfg.showSourcePill && cardH >= 112.dp
-                    val showArtist = cardH >= 72.dp
-                    val showProg = cfg.showProgressBar && cardH >= 88.dp
-
-                    val fontScale = (innerH / 108f).coerceIn(0.74f, 1f)
-                    val effTitleSp = (cfg.titleFontSp * fontScale).roundToInt().coerceIn(11, 24).sp
-                    val effArtistSp = ((cfg.titleFontSp - 4) * fontScale).roundToInt().coerceIn(9, 16).sp
-
-                    val textH = (effTitleSp.value * 1.32f) + (if (showArtist) effArtistSp.value * 1.30f else 0f) + (if (showSrc) 14f else 0f)
-                    val barH = if (showProg) (if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 16f else 11f) + 8f else 0f
-                    val availCtrlH = (innerH - textH - barH - 8f).coerceAtLeast(22f)
-
-                    val ctrlCount = 3 + (if (cfg.showFavorite) 1 else 0) + (if (cfg.showShuffleRepeat) 1 else 0)
-                    val ctrl = resolveProportionalControls(
-                        desiredPlayDp = cfg.playButtonSizeDp,
-                        desiredActionDp = cfg.actionButtonSizeDp,
-                        isCapsule = palette.isPlayCapsule,
-                        availableRowWidthDp = innerW,
-                        availableRowHeightDp = availCtrlH,
-                        buttonCount = ctrlCount,
-                        minGapDp = 6f
-                    )
-
+                    val padDp = (cfg.innerPaddingDp * (cardH / 152f).coerceIn(0.5f, 1.3f)).coerceIn(4f, 18f).dp
                     GlanceColumn(
-                        modifier = GlanceModifier.fillMaxSize().padding(effPadVal.dp),
-                        verticalAlignment = GlanceAlignment.Vertical.CenterVertically,
-                        horizontalAlignment = GlanceAlignment.Horizontal.CenterHorizontally
+                        modifier = GlanceModifier.fillMaxSize().padding(horizontal = padDp)
                     ) {
-                        if (showSrc) {
-                            GlanceText(
-                                text = "▶ ${cfg.shortSourceChip().uppercase()}",
-                                style = GlanceTextStyle(
-                                    color = ColorProvider(palette.accent),
-                                    fontSize = 9.5.sp,
-                                    fontWeight = GlanceFontWeight.Bold,
-                                    textAlign = GlanceTextAlign.Center
-                                ),
-                                maxLines = 1,
-                                modifier = GlanceModifier.clickable(switchSourceAction)
-                            )
-                            GlanceSpacer(GlanceModifier.height(2.dp))
-                        }
-                        GlanceText(
-                            text = snap.title,
-                            style = GlanceTextStyle(
-                                color = ColorProvider(palette.textPrimary),
-                                fontSize = effTitleSp,
-                                fontWeight = GlanceFontWeight.Bold,
-                                textAlign = GlanceTextAlign.Center
-                            ),
-                            maxLines = 1,
-                            modifier = GlanceModifier.fillMaxWidth().clickable(actionStartActivity<MainActivity>())
-                        )
-                        if (showArtist) {
-                            GlanceText(
-                                text = snap.artist,
-                                style = GlanceTextStyle(
-                                    color = ColorProvider(palette.textSecondary),
-                                    fontSize = effArtistSp,
-                                    textAlign = GlanceTextAlign.Center
-                                ),
-                                maxLines = 1,
-                                modifier = GlanceModifier.fillMaxWidth().clickable(actionStartActivity<MainActivity>())
-                            )
-                        }
-
-                        if (showProg) {
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                            val barBmp = MelovishWidgetRenderer.renderProgressBar(
-                                progressStyle = cfg.progressStyle,
-                                fraction = snap.progressFraction,
-                                accentArgb = accentArgb,
-                                trackArgb = palette.trackBgArgb,
-                                barOpacity = cfg.progressOpacity,
-                                isDark = palette.isDarkTextSurface,
-                                widthPx = 190,
-                                heightPx = if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 18 else 14,
-                                seed = snap.songId
-                            )
-                            GlanceImage(
-                                provider = ImageProvider(barBmp),
-                                contentDescription = null,
-                                modifier = GlanceModifier.fillMaxWidth().height(if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 15.dp else 11.dp),
-                                contentScale = GlanceContentScale.FillBounds
-                            )
-                        }
-
-                        GlanceSpacer(GlanceModifier.defaultWeight())
-
+                        GlanceBox(
+                            modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)
+                        ) {}
                         GlanceRow(
-                            modifier = GlanceModifier.fillMaxWidth(),
+                            modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
                             verticalAlignment = GlanceAlignment.Vertical.CenterVertically
                         ) {
                             if (cfg.showFavorite) {
-                                LuxuryGlanceControl(
-                                    if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-                                    cfg.controlStyle,
-                                    heartArgb,
-                                    ctrl.secondarySize,
-                                    glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
-                                    action = favAction
-                                )
-                                GlanceSpacer(GlanceModifier.defaultWeight())
+                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(favAction)) {}
                             }
-                            LuxuryGlanceControl(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, ctrl.skipSize, action = prevAction)
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                            LuxuryGlanceControl(
-                                glyph = playGlyph,
-                                controlStyle = cfg.controlStyle,
-                                tintArgb = palette.playFgArgb,
-                                widthDp = ctrl.playW,
-                                heightDp = ctrl.playH,
-                                bgArgb = palette.playBgArgb,
-                                ringArgb = palette.playRingArgb,
-                                glowArgb = palette.playGlowArgb,
-                                isCapsule = palette.isPlayCapsule,
-                                action = playAction
-                            )
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                            LuxuryGlanceControl(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, ctrl.skipSize, action = nextAction)
+                            GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(prevAction)) {}
+                            GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(playAction)) {}
+                            GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(nextAction)) {}
                             if (cfg.showShuffleRepeat) {
-                                GlanceSpacer(GlanceModifier.defaultWeight())
-                                LuxuryGlanceControl(
-                                    WidgetVectorGlyph.SHUFFLE,
-                                    cfg.controlStyle,
-                                    if (snap.isShuffleOn) accentArgb else secondaryArgb,
-                                    ctrl.secondarySize,
-                                    action = shuffleAction
-                                )
+                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(shuffleAction)) {}
                             }
                         }
                     }
                 }
 
-                // =================================================================
-                // 4. EDGE ART CARD (4×2 Symmetrical Split — 1:1 Studio Parity!)
-                // =================================================================
+                // -----------------------------------------------------------------
+                // 4. EDGE ART CARD OVERLAY (Exact Art Column + Top/Bottom Deck Split)
+                // -----------------------------------------------------------------
                 else -> {
-                    val isEdgeFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
-                    val effPadVal = (padDp.value * (cardH.value / 146f).coerceIn(0.45f, 1f)).coerceIn(5f, padDp.value)
-                    val effPad = effPadVal.dp
-                    val outerPad = if (isEdgeFlush) 0.dp else effPad
-
-                    val maxArtW = (cardW.value * 0.44f).coerceAtLeast(44f)
-                    val availArtH = (cardH.value - effPadVal * 2f).coerceAtLeast(44f)
-                    val maxArtSide = minOf(availArtH, maxArtW).coerceAtLeast(44f)
-                    val symArtSideVal = if (isEdgeFlush) {
-                        minOf(cardH.value, maxArtW).coerceAtLeast(44f)
+                    val unit = minOf(cardH / 160f, cardW / 310f).coerceAtLeast(0.45f)
+                    val padVal = (cfg.innerPaddingDp * unit).coerceIn(4f, minOf(cardW, cardH) * 0.14f)
+                    val isFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
+                    val artZoneW = if (!cfg.showArtwork) {
+                        0f
+                    } else if (isFlush) {
+                        minOf(cardH, cardW * 0.44f).coerceAtLeast(24f) + padVal
                     } else {
-                        (availArtH * cfg.artScale).coerceIn(44f, maxArtSide)
+                        val availH = (cardH - padVal * 2f).coerceAtLeast(24f)
+                        val side = (availH * cfg.artScale).coerceIn(24f, minOf(availH, cardW * 0.44f).coerceAtLeast(24f))
+                        padVal + side + padVal * 0.95f
                     }
-                    val symArtSide = symArtSideVal.dp
 
-                    val artGap = if (isEdgeFlush) 0f else (11f * (cardW.value / 290f).coerceIn(0.75f, 1f))
-                    val rightColW = (
-                        cardW.value -
-                            (if (cfg.showArtwork) symArtSideVal + artGap else 0f) -
-                            (effPadVal * 2f)
-                        ).coerceAtLeast(100f)
-                    val rightColH = (cardH.value - effPadVal * 2f).coerceAtLeast(60f)
-
-                    val showSrc = cfg.showSourcePill && cardH >= 112.dp
-                    val showArtist = cardH >= 96.dp
-                    val showTimes = cfg.showProgressBar && cfg.showTimestamps && cardH >= 146.dp
-
-                    val fontScale = (rightColH / 124f).coerceIn(0.76f, 1f)
-                    val effTitleSp = (cfg.titleFontSp * fontScale).roundToInt().coerceIn(11, 22).sp
-                    val effArtistSp = ((cfg.titleFontSp - 4) * fontScale).roundToInt().coerceIn(9, 15).sp
-
-                    val titleBlockH = (effTitleSp.value * 1.30f) + (if (showArtist) effArtistSp.value * 1.26f else 0f) + (if (showSrc) 13f else 0f)
-                    val barVisualH = if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 14f else 10f
-                    val barTotalH = if (cfg.showProgressBar) barVisualH + (if (showTimes) 13f else 0f) + 6f else 0f
-                    val availCtrlH = (rightColH - titleBlockH - barTotalH - 8f).coerceAtLeast(24f)
-
-                    val ctrlCount = if (cfg.showShuffleRepeat) 5 else 3
-                    val ctrl = resolveProportionalControls(
-                        desiredPlayDp = cfg.playButtonSizeDp,
-                        desiredActionDp = cfg.actionButtonSizeDp,
-                        isCapsule = palette.isPlayCapsule,
-                        availableRowWidthDp = rightColW,
-                        availableRowHeightDp = availCtrlH,
-                        buttonCount = ctrlCount,
-                        minGapDp = 4f
-                    )
-
-                    GlanceRow(
-                        modifier = GlanceModifier.fillMaxSize().padding(outerPad),
-                        verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                    ) {
-                        if (cfg.showArtwork) {
-                            if (isEdgeFlush) {
-                                LuxuryGlanceArt(
-                                    artBitmap = safeArt,
-                                    widthDp = symArtSide,
-                                    heightDp = cardH,
-                                    artShape = WidgetArtShapeMode.FLUSH,
-                                    cornerRadiusDp = cfg.cornerRadiusDp,
-                                    fallbackBg = palette.pillBg
-                                )
-                            } else {
-                                LuxuryGlanceArt(
-                                    artBitmap = safeArt,
-                                    widthDp = symArtSide,
-                                    heightDp = symArtSide,
-                                    artShape = cfg.artShape,
-                                    cornerRadiusDp = cfg.cornerRadiusDp,
-                                    fallbackBg = palette.pillBg
-                                )
-                            }
-                            if (artGap > 0f) GlanceSpacer(GlanceModifier.width(artGap.dp))
+                    GlanceRow(modifier = GlanceModifier.fillMaxSize()) {
+                        if (cfg.showArtwork && artZoneW > 8f) {
+                            GlanceBox(
+                                modifier = GlanceModifier
+                                    .width(artZoneW.dp)
+                                    .fillMaxHeight()
+                                    .clickable(openAppAction)
+                            ) {}
                         }
 
                         GlanceColumn(
@@ -3637,129 +4031,47 @@ private fun MelovishGlanceWidgetRoot(
                                 .defaultWeight()
                                 .fillMaxHeight()
                                 .padding(
-                                    start = if (isEdgeFlush) effPad else 0.dp,
-                                    end = if (isEdgeFlush) effPad else 0.dp,
-                                    top = if (isEdgeFlush) effPad else 0.dp,
-                                    bottom = if (isEdgeFlush) effPad else 0.dp
-                                ),
-                            verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                                    start = if (cfg.showArtwork) 0.dp else padVal.dp,
+                                    end = padVal.dp,
+                                    top = padVal.dp,
+                                    bottom = padVal.dp
+                                )
                         ) {
+                            // Top 50% of Deck: Source Pill / Title on left + Heart on right
                             GlanceRow(
-                                modifier = GlanceModifier.fillMaxWidth(),
+                                modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
                                 verticalAlignment = GlanceAlignment.Vertical.CenterVertically
                             ) {
-                                GlanceColumn(
-                                    modifier = GlanceModifier
-                                        .defaultWeight()
-                                        .clickable(actionStartActivity<MainActivity>())
-                                ) {
-                                    if (showSrc) {
-                                        GlanceText(
-                                            text = "▶ ${cfg.shortSourceChip().uppercase()}",
-                                            style = GlanceTextStyle(ColorProvider(palette.accent), 9.sp, GlanceFontWeight.Bold),
-                                            maxLines = 1,
-                                            modifier = GlanceModifier.clickable(switchSourceAction)
-                                        )
+                                GlanceColumn(modifier = GlanceModifier.defaultWeight().fillMaxHeight()) {
+                                    if (cfg.showSourcePill) {
+                                        GlanceBox(
+                                            modifier = GlanceModifier.fillMaxWidth().height(18.dp).clickable(switchSourceAction)
+                                        ) {}
                                     }
-                                    GlanceText(
-                                        text = snap.title,
-                                        style = GlanceTextStyle(ColorProvider(palette.textPrimary), effTitleSp, GlanceFontWeight.Bold),
-                                        maxLines = 1
-                                    )
-                                    if (showArtist) {
-                                        GlanceText(
-                                            text = snap.artist,
-                                            style = GlanceTextStyle(ColorProvider(palette.textSecondary), effArtistSp),
-                                            maxLines = 1
-                                        )
-                                    }
+                                    GlanceBox(
+                                        modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)
+                                    ) {}
                                 }
-
                                 if (cfg.showFavorite) {
-                                    GlanceSpacer(GlanceModifier.width(5.dp))
-                                    LuxuryGlanceControl(
-                                        glyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-                                        controlStyle = cfg.controlStyle,
-                                        tintArgb = heartArgb,
-                                        widthDp = ctrl.heartSize,
-                                        glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
-                                        action = favAction
-                                    )
+                                    GlanceBox(
+                                        modifier = GlanceModifier.width(38.dp).fillMaxHeight().clickable(favAction)
+                                    ) {}
                                 }
                             }
 
-                            if (cfg.showProgressBar) {
-                                GlanceSpacer(GlanceModifier.defaultWeight())
-                                val barBmp = MelovishWidgetRenderer.renderProgressBar(
-                                    progressStyle = cfg.progressStyle,
-                                    fraction = snap.progressFraction,
-                                    accentArgb = accentArgb,
-                                    trackArgb = palette.trackBgArgb,
-                                    barOpacity = cfg.progressOpacity,
-                                    isDark = palette.isDarkTextSurface,
-                                    widthPx = 190,
-                                    heightPx = if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 18 else 14,
-                                    seed = snap.songId
-                                )
-                                GlanceImage(
-                                    provider = ImageProvider(barBmp),
-                                    contentDescription = null,
-                                    modifier = GlanceModifier
-                                        .fillMaxWidth()
-                                        .height(barVisualH.dp),
-                                    contentScale = GlanceContentScale.FillBounds
-                                )
-                                if (showTimes) {
-                                    GlanceSpacer(GlanceModifier.height(2.dp))
-                                    GlanceRow(modifier = GlanceModifier.fillMaxWidth()) {
-                                        GlanceText(formatWidgetTime(snap.positionMs), style = GlanceTextStyle(ColorProvider(palette.textSecondary), 9.5.sp))
-                                        GlanceSpacer(GlanceModifier.defaultWeight())
-                                        GlanceText(formatWidgetTime(snap.durationMs), style = GlanceTextStyle(ColorProvider(palette.textSecondary), 9.5.sp))
-                                    }
-                                }
-                            }
-
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-
+                            // Bottom 50% of Deck: Exact Equal-Column Controls Row
                             GlanceRow(
-                                modifier = GlanceModifier.fillMaxWidth(),
+                                modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
                                 verticalAlignment = GlanceAlignment.Vertical.CenterVertically
                             ) {
                                 if (cfg.showShuffleRepeat) {
-                                    LuxuryGlanceControl(
-                                        WidgetVectorGlyph.SHUFFLE,
-                                        cfg.controlStyle,
-                                        if (snap.isShuffleOn) accentArgb else secondaryArgb,
-                                        ctrl.secondarySize,
-                                        action = shuffleAction
-                                    )
-                                    GlanceSpacer(GlanceModifier.defaultWeight())
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(shuffleAction)) {}
                                 }
-                                LuxuryGlanceControl(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, ctrl.skipSize, action = prevAction)
-                                GlanceSpacer(GlanceModifier.defaultWeight())
-                                LuxuryGlanceControl(
-                                    glyph = playGlyph,
-                                    controlStyle = cfg.controlStyle,
-                                    tintArgb = palette.playFgArgb,
-                                    widthDp = ctrl.playW,
-                                    heightDp = ctrl.playH,
-                                    bgArgb = palette.playBgArgb,
-                                    ringArgb = palette.playRingArgb,
-                                    glowArgb = palette.playGlowArgb,
-                                    isCapsule = palette.isPlayCapsule,
-                                    action = playAction
-                                )
-                                GlanceSpacer(GlanceModifier.defaultWeight())
-                                LuxuryGlanceControl(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, ctrl.skipSize, action = nextAction)
+                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(prevAction)) {}
+                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(playAction)) {}
+                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(nextAction)) {}
                                 if (cfg.showShuffleRepeat) {
-                                    GlanceSpacer(GlanceModifier.defaultWeight())
-                                    LuxuryGlanceControl(
-                                        repeatGlyph,
-                                        cfg.controlStyle,
-                                        if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryArgb,
-                                        ctrl.secondarySize,
-                                        action = repeatAction
-                                    )
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(repeatAction)) {}
                                 }
                             }
                         }
@@ -4174,7 +4486,7 @@ fun WidgetStudioCustomizerScreen(
                     }
                 }
 
-                // 3. STICKY LIVE PREVIEW (Locked at Top When Pinned)
+                // 3. STICKY LIVE PREVIEW (Calls Exact Same Unified Renderer as Home Screen!)
                 if (isPreviewPinned) {
                     WidgetLiveStudioPreviewCard(
                         cfg = cfg,
@@ -4856,7 +5168,7 @@ fun WidgetStudioCustomizerScreen(
 }
 
 // =========================================================================
-// 📌 REAL-TIME WYSIWYG STICKY PREVIEW CARD (1:1 ASPECT & PROPORTIONAL PARITY)
+// 📌 1:1 UNIFIED LIVE STUDIO PREVIEW (RENDERS EXACT SAME BITMAP AS HOME SCREEN)
 // =========================================================================
 
 @UnstableApi
@@ -4875,90 +5187,27 @@ private fun WidgetLiveStudioPreviewCard(
 
     val maxBoxH = when {
         isTallPreview -> 252.dp
-        isSlimPreview -> 96.dp
+        isSlimPreview -> 88.dp
         else -> 162.dp
     }
-    val cardHeight = (maxBoxH * (cfg.heightPercent / 100f)).coerceAtLeast(48.dp)
+    val cardHeight = (maxBoxH * (cfg.heightPercent / 100f)).coerceAtLeast(44.dp)
     val baseWidthFrac = (cfg.widthPercent / 100f).coerceIn(0.72f, 1f)
     val previewWidthFrac = if (isTallPreview && cfg.layout == WidgetLayoutTemplate.HERO_POSTER) {
         (baseWidthFrac * 0.78f).coerceIn(0.62f, 0.86f)
     } else {
         baseWidthFrac
     }
-    val estCardW = 310f * previewWidthFrac
 
-    val plateAspect = (estCardW / cardHeight.value.coerceAtLeast(1f)).coerceIn(0.48f, 4.5f)
-    val plateW = if (plateAspect >= 1f) 280 else (260 * plateAspect).roundToInt().coerceIn(124, 260)
-    val plateH = if (plateAspect >= 1f) (280 / plateAspect).roundToInt().coerceIn(58, 260) else 260
-    val plateCornerPx = (cfg.cornerRadiusDp * (plateW.toFloat() / estCardW.coerceAtLeast(120f)))
-        .coerceIn(6f, minOf(plateW, plateH) * 0.49f)
-
-    val surfacePlate = remember(cfg, snap.songId, snap.artPrimaryArgb, snap.accentArgb, safeArt, plateW, plateH, plateCornerPx) {
-        MelovishWidgetRenderer.renderSurfacePlate(
-            widthPx = plateW,
-            heightPx = plateH,
-            cornerRadiusPx = plateCornerPx,
-            cfg = cfg,
-            snap = snap,
-            artBitmap = safeArt
-        )
+    val previewSnap = remember(snap) {
+        if (snap.progressFraction <= 0.01f && !snap.isPlaying) {
+            snap.copy(progressFraction = 0.38f)
+        } else {
+            snap
+        }
     }
-
-    val barBmp = remember(cfg.progressStyle, cfg.progressOpacity, palette.accent, palette.trackBgArgb, snap.progressFraction, snap.songId) {
-        MelovishWidgetRenderer.renderProgressBar(
-            progressStyle = cfg.progressStyle,
-            fraction = snap.progressFraction.coerceAtLeast(0.38f),
-            accentArgb = palette.accent.toArgb(),
-            trackArgb = palette.trackBgArgb,
-            barOpacity = cfg.progressOpacity,
-            isDark = palette.isDarkTextSurface,
-            widthPx = 200,
-            heightPx = if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 20 else 16,
-            seed = snap.songId
-        )
-    }
-
-    val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
-    val playBmp = remember(cfg.controlStyle, playGlyph, palette) {
-        MelovishWidgetRenderer.renderControlGlyph(
-            glyph = playGlyph,
-            controlStyle = cfg.controlStyle,
-            tintArgb = palette.playFgArgb,
-            widthPx = if (palette.isPlayCapsule) 86 else 62,
-            heightPx = 62,
-            bgArgb = palette.playBgArgb,
-            ringArgb = palette.playRingArgb,
-            glowArgb = palette.playGlowArgb,
-            isCapsule = palette.isPlayCapsule
-        )
-    }
-    val prevBmp = remember(cfg.controlStyle, palette.textPrimary) {
-        MelovishWidgetRenderer.renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, palette.textPrimary.toArgb(), 48, 48)
-    }
-    val nextBmp = remember(cfg.controlStyle, palette.textPrimary) {
-        MelovishWidgetRenderer.renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, palette.textPrimary.toArgb(), 48, 48)
-    }
-    val heartBmp = remember(cfg.controlStyle, snap.isFavorite, palette.textSecondary) {
-        MelovishWidgetRenderer.renderControlGlyph(
-            if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-            cfg.controlStyle,
-            if (snap.isFavorite) 0xFFFF2A55.toInt() else palette.textSecondary.toArgb(),
-            44, 44,
-            glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
-        )
-    }
-    val shufBmp = remember(cfg.controlStyle, palette.textSecondary) {
-        MelovishWidgetRenderer.renderControlGlyph(WidgetVectorGlyph.SHUFFLE, cfg.controlStyle, palette.textSecondary.toArgb(), 44, 44)
-    }
-    val repBmp = remember(cfg.controlStyle, palette.accent) {
-        MelovishWidgetRenderer.renderControlGlyph(WidgetVectorGlyph.REPEAT, cfg.controlStyle, palette.accent.toArgb(), 44, 44)
-    }
-
     val cornerShape = RoundedCornerShape(cfg.cornerRadiusDp.coerceIn(6, 36).dp)
-    val padVal = (cfg.innerPaddingDp * (cardHeight.value / 150f).coerceIn(0.48f, 1f)).coerceIn(4f, 16f)
-    val padDp = padVal.dp
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(maxBoxH + 20.dp)
@@ -4975,191 +5224,33 @@ private fun WidgetLiveStudioPreviewCard(
             .padding(10.dp),
         contentAlignment = Alignment.Center
     ) {
+        val cardW = (maxWidth.value * previewWidthFrac).coerceAtLeast(136f)
+        val cardH = cardHeight.value
+
+        val unifiedCardBmp = remember(cfg, previewSnap, safeArt, cardW, cardH) {
+            MelovishWidgetRenderer.renderUnifiedCard(
+                cardWDp = cardW,
+                cardHDp = cardH,
+                cfg = cfg,
+                snap = previewSnap,
+                artBitmap = safeArt,
+                isStudioPreview = true
+            )
+        }
+
         Box(
             modifier = Modifier
-                .fillMaxWidth(previewWidthFrac)
-                .height(cardHeight)
+                .width(cardW.dp)
+                .height(cardH.dp)
                 .shadow(14.dp, cornerShape, spotColor = palette.accent.copy(alpha = 0.35f))
                 .clip(cornerShape)
         ) {
             Image(
-                bitmap = surfacePlate.asImageBitmap(),
-                contentDescription = null,
+                bitmap = unifiedCardBmp.asImageBitmap(),
+                contentDescription = "Widget Live Preview",
                 contentScale = ContentScale.FillBounds,
                 modifier = Modifier.fillMaxSize()
             )
-
-            if (isTallPreview && cfg.layout == WidgetLayoutTemplate.HERO_POSTER) {
-                val isEdge = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
-                val artHVal = if (cfg.showArtwork) (cardHeight.value * 0.50f).coerceIn(58f, (cardHeight.value - 96f).coerceAtLeast(58f)) else 0f
-                val deckH = (cardHeight.value - artHVal).coerceAtLeast(80f)
-                val ctrl = resolveProportionalControls(
-                    desiredPlayDp = cfg.playButtonSizeDp,
-                    desiredActionDp = cfg.actionButtonSizeDp,
-                    isCapsule = palette.isPlayCapsule,
-                    availableRowWidthDp = (estCardW - padVal * 2f).coerceAtLeast(110f),
-                    availableRowHeightDp = (deckH - 52f).coerceAtLeast(22f),
-                    buttonCount = if (cfg.showShuffleRepeat) 5 else 3
-                )
-                Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (cfg.showArtwork) {
-                        if (isEdge) {
-                            val heroAspect = (estCardW / artHVal.coerceAtLeast(1f)).coerceIn(0.65f, 2.4f)
-                            val heroWpx = 240
-                            val heroHpx = (heroWpx / heroAspect).roundToInt().coerceIn(84, 230)
-                            val topCornerPx = (cfg.cornerRadiusDp * (heroWpx / estCardW.coerceAtLeast(120f)))
-                                .coerceIn(4f, minOf(heroWpx, heroHpx) * 0.45f)
-                            val accentArgb = palette.accent.toArgb()
-                            val heroBmp = remember(safeArt, heroWpx, heroHpx, topCornerPx, accentArgb) {
-                                MelovishWidgetRenderer.renderEdgeHeroArt(safeArt, heroWpx, heroHpx, topCornerPx, accentArgb)
-                            }
-                            Image(heroBmp.asImageBitmap(), null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxWidth().height(artHVal.dp))
-                        } else {
-                            val maxSide = minOf(estCardW - padVal * 2f, artHVal - padVal).coerceAtLeast(44f)
-                            val side = (maxSide * cfg.artScale).coerceIn(44f, maxSide).dp
-                            val artSh = if (cfg.artShape == WidgetArtShapeMode.CIRCLE) CircleShape else RoundedCornerShape((cfg.cornerRadiusDp - 10).coerceAtLeast(8).dp)
-                            Box(
-                                modifier = Modifier.fillMaxWidth().height(artHVal.dp).padding(top = padDp, start = padDp, end = padDp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(modifier = Modifier.size(side).clip(artSh).background(Color(0xFF1E293B)), contentAlignment = Alignment.Center) {
-                                    if (safeArt != null) Image(safeArt.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                                    else Text("🎵", fontSize = 20.sp)
-                                }
-                            }
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = padDp, vertical = 5.dp),
-                        verticalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                if (cfg.showSourcePill && (!cfg.showArtwork || !isEdge)) {
-                                    Text("▶ ${cfg.shortSourceChip().uppercase()}", color = palette.accent, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-                                }
-                                Text(snap.title, color = palette.textPrimary, fontSize = (cfg.titleFontSp - 1).coerceIn(11, 19).sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(snap.artist, color = palette.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (cfg.showFavorite) {
-                                Image(heartBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.heartSize))
-                            }
-                        }
-                        if (cfg.showProgressBar) {
-                            Image(barBmp.asImageBitmap(), null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxWidth().height(10.dp))
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                            if (cfg.showShuffleRepeat) Image(shufBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.secondarySize))
-                            Image(prevBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.skipSize))
-                            Image(playBmp.asImageBitmap(), null, modifier = Modifier.width(ctrl.playW).height(ctrl.playH))
-                            Image(nextBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.skipSize))
-                            if (cfg.showShuffleRepeat) Image(repBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.secondarySize))
-                        }
-                    }
-                }
-            } else if (isSlimPreview || cardHeight < 86.dp) {
-                val sz = (cardHeight.value - 12f).coerceIn(26f, 54f)
-                val ctrl = resolveProportionalControls(
-                    desiredPlayDp = cfg.playButtonSizeDp,
-                    desiredActionDp = cfg.actionButtonSizeDp,
-                    isCapsule = palette.isPlayCapsule,
-                    availableRowWidthDp = (estCardW * 0.46f).coerceAtLeast(88f),
-                    availableRowHeightDp = (cardHeight.value - 10f).coerceAtLeast(22f),
-                    buttonCount = 3,
-                    minGapDp = 4f
-                )
-                Row(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = padDp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (cfg.showArtwork) {
-                        val sh = if (cfg.artShape == WidgetArtShapeMode.CIRCLE) CircleShape else RoundedCornerShape(10.dp)
-                        Box(modifier = Modifier.size(sz.dp).clip(sh).background(Color(0xFF1E293B)), contentAlignment = Alignment.Center) {
-                            if (safeArt != null) Image(safeArt.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            else Text("🎵", fontSize = 14.sp)
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(snap.title, color = palette.textPrimary, fontSize = (cfg.titleFontSp - 1).coerceIn(11, 18).sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(snap.artist, color = palette.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Image(prevBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.skipSize))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Image(playBmp.asImageBitmap(), null, modifier = Modifier.width(ctrl.playW).height(ctrl.playH))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Image(nextBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.skipSize))
-                }
-            } else {
-                // Symmetrical 4×2 Card Preview
-                val isFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
-                val availSide = (cardHeight.value - padVal * 2f).coerceAtLeast(42f)
-                val sideVal = if (isFlush) {
-                    minOf(cardHeight.value, estCardW * 0.44f).coerceAtLeast(42f)
-                } else {
-                    (availSide * cfg.artScale).coerceIn(42f, minOf(availSide, estCardW * 0.44f).coerceAtLeast(42f))
-                }
-                val rightW = (estCardW - (if (cfg.showArtwork) sideVal + (if (isFlush) 0f else 10f) else 0f) - padVal * 2f).coerceAtLeast(100f)
-                val ctrl = resolveProportionalControls(
-                    desiredPlayDp = cfg.playButtonSizeDp,
-                    desiredActionDp = cfg.actionButtonSizeDp,
-                    isCapsule = palette.isPlayCapsule,
-                    availableRowWidthDp = rightW,
-                    availableRowHeightDp = (cardHeight.value - padVal * 2f - 54f).coerceAtLeast(22f),
-                    buttonCount = if (cfg.showShuffleRepeat) 5 else 3,
-                    minGapDp = 4f
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxSize().padding(if (isFlush) 0.dp else padDp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (cfg.showArtwork) {
-                        val sh = when {
-                            isFlush -> RoundedCornerShape(topStart = cfg.cornerRadiusDp.dp, bottomStart = cfg.cornerRadiusDp.dp)
-                            cfg.artShape == WidgetArtShapeMode.CIRCLE -> CircleShape
-                            else -> RoundedCornerShape((cfg.cornerRadiusDp - 10).coerceAtLeast(8).dp)
-                        }
-                        Box(
-                            modifier = Modifier.width(sideVal.dp).height(if (isFlush) cardHeight else sideVal.dp).clip(sh).background(Color(0xFF1E293B)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (safeArt != null) Image(safeArt.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            else Text("🎵", fontSize = 20.sp)
-                        }
-                        Spacer(modifier = Modifier.width(if (isFlush) 0.dp else 10.dp))
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f).fillMaxHeight().padding(if (isFlush) padDp else 0.dp),
-                        verticalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                if (cfg.showSourcePill && cardHeight >= 112.dp) {
-                                    Text("▶ ${cfg.shortSourceChip().uppercase()}", color = palette.accent, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-                                }
-                                Text(snap.title, color = palette.textPrimary, fontSize = (cfg.titleFontSp - 1).coerceIn(11, 19).sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (cardHeight >= 96.dp) {
-                                    Text(snap.artist, color = palette.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            if (cfg.showFavorite) Image(heartBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.heartSize))
-                        }
-                        if (cfg.showProgressBar) {
-                            Image(barBmp.asImageBitmap(), null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxWidth().height(10.dp))
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                            if (cfg.showShuffleRepeat) Image(shufBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.secondarySize))
-                            Image(prevBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.skipSize))
-                            Image(playBmp.asImageBitmap(), null, modifier = Modifier.width(ctrl.playW).height(ctrl.playH))
-                            Image(nextBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.skipSize))
-                            if (cfg.showShuffleRepeat) Image(repBmp.asImageBitmap(), null, modifier = Modifier.size(ctrl.secondarySize))
-                        }
-                    }
-                }
-            }
         }
     }
 }
