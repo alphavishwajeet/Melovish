@@ -110,7 +110,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- Jetpack Glance Luxury Optical Glass Home Screen Widgets -->
+        <!-- Jetpack Glance Melovish Home Screen Widgets -->
         <receiver
             android:name=".MelovishWidget4x1Receiver"
             android:label="Melovish Glass Bar (4×1)"
@@ -137,7 +137,7 @@
 
         <receiver
             android:name=".MelovishWidget4x4Receiver"
-            android:label="Melovish Hero Poster (4×4)"
+            android:label="Melovish Hero Poster (4×6)"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

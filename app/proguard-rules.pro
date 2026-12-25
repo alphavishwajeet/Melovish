@@ -47,8 +47,7 @@
 -keep class com.melovish.player.NamedQueueSlot { *; }
 -keep class com.melovish.player.RecentQueueSnapshot { *; }
 -keep class com.melovish.player.WidgetInstanceConfig { *; }
--keep class com.melovish.player.FreeformLayoutSpec { *; }
--keep class com.melovish.player.PlacedWidgetInfo { *; }
+-keep class com.melovish.player.PlacedWidgetEntry { *; }
 -keep class com.melovish.player.MelovishWidgetSnapshot { *; }
 -keep class com.melovish.player.WidgetTrackEntry { *; }
 
@@ -83,15 +82,17 @@
 -keep enum com.melovish.player.StudioEqPreset { *; }
 -keep enum com.melovish.player.StudioMergeTransition { *; }
 -keep enum com.melovish.player.LyricsProviderSource { *; }
--keep enum com.melovish.player.WidgetTemplateStyle { *; }
--keep enum com.melovish.player.WidgetSurfaceMaterial { *; }
+-keep enum com.melovish.player.WidgetSlotKind { *; }
+-keep enum com.melovish.player.WidgetLayoutTemplate { *; }
+-keep enum com.melovish.player.WidgetArtFitMode { *; }
+-keep enum com.melovish.player.WidgetArtShapeMode { *; }
+-keep enum com.melovish.player.WidgetSurfaceStyle { *; }
 -keep enum com.melovish.player.WidgetBackdropMode { *; }
 -keep enum com.melovish.player.WidgetTintMode { *; }
--keep enum com.melovish.player.WidgetButtonStyle { *; }
+-keep enum com.melovish.player.WidgetContrastMode { *; }
+-keep enum com.melovish.player.WidgetControlStyle { *; }
 -keep enum com.melovish.player.WidgetProgressStyle { *; }
 -keep enum com.melovish.player.WidgetSourceType { *; }
--keep enum com.melovish.player.WidgetPinTargetSize { *; }
--keep enum com.melovish.player.FreeformElementKey { *; }
 -keep enum com.melovish.player.AutoEqDeviceCategory { *; }
 -keep enum com.melovish.player.StatsTimePeriod { *; }
 

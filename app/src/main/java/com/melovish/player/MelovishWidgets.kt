@@ -1,9 +1,9 @@
 package com.melovish.player
 
-import android.app.Activity
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -13,16 +13,17 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path as AndroidPath
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.SweepGradient
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.os.UserManager
 import android.util.LruCache
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -33,16 +34,12 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -51,8 +48,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -64,52 +59,36 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.PointerInputChange
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image as GlanceImage
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
-import androidx.glance.action.Action
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.actionStartActivity
@@ -122,9 +101,8 @@ import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
-import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.appwidget.updateAll
 import androidx.glance.background
-import androidx.glance.currentState
 import androidx.glance.layout.Alignment as GlanceAlignment
 import androidx.glance.layout.Box as GlanceBox
 import androidx.glance.layout.Column as GlanceColumn
@@ -138,8 +116,6 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
-import androidx.glance.state.GlanceStateDefinition
-import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight as GlanceFontWeight
 import androidx.glance.text.Text as GlanceText
 import androidx.glance.text.TextAlign as GlanceTextAlign
@@ -154,49 +130,84 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import kotlin.math.PI
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 // =========================================================================
-// 📌 1. ENUMS & COMPLETE GRANULAR PER-WIDGET CONFIGURATION MODELS
+// 📌 DIRECT-BOOT & STORAGE SAFETY GUARD
 // =========================================================================
 
-enum class WidgetTemplateStyle(val label: String, val subtitle: String) {
-    EDGE_CARD("Edge Art Card", "Large cover & full-width deck"),
-    LIQUID_PILL("Liquid Pill", "Bold compact 4×1 control bar"),
-    HERO_POSTER("Hero Poster", "Big top artwork & frosted dock"),
-    FULL_BLEED_AURA("Full-Bleed Aura", "Blurred art & floating controls"),
-    SMART_COLLECTION("Smart Card", "Luminous tonal card & crisp deck")
+internal fun isWidgetStorageUnlocked(context: Context): Boolean {
+    return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val um = context.applicationContext.getSystemService(Context.USER_SERVICE) as? UserManager
+            um?.isUserUnlocked ?: true
+        } else {
+            true
+        }
+    } catch (_: Throwable) {
+        false
+    }
 }
 
-enum class WidgetSurfaceMaterial(val label: String, val defaultDark: Boolean) {
-    FLAT_MINIMAL("Flat Minimal", true),
-    LIQUID_GLASS("Liquid Glass", true),
-    GLASS_3D("3D Sculpted Glass", true),
-    FROSTED_DIALOG("Frosted Dialog", true),
-    FROSTED_ICE("Frosted Ice", false),
-    CERAMIC_LIGHT("Ceramic Light", false),
-    OBSIDIAN_DARK("Obsidian Dark", true),
-    SMART_CARD("Smart Card", true)
+internal fun safeWidgetPrefs(context: Context, name: String): SharedPreferences? {
+    if (!isWidgetStorageUnlocked(context)) return null
+    return try {
+        context.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+// =========================================================================
+// 📌 MELOVISH WIDGET ENGINE v3 — ENUMS & PER-WIDGET CONFIGURATION MODEL
+// =========================================================================
+
+enum class WidgetSlotKind(val shortLabel: String, val displayName: String) {
+    BAR_4X1("4×1 BAR", "4×1 Glass Bar"),
+    CARD_4X2("4×2 CARD", "4×2 Glass Card"),
+    POSTER_4X6("4×6 POSTER", "4×6 Hero Poster"),
+    CUSTOM("CUSTOM", "Custom Resizable")
+}
+
+enum class WidgetLayoutTemplate(val label: String, val subtitle: String) {
+    EDGE_ART_CARD("Edge Art Card", "Symmetrical cover & bold control deck"),
+    LIQUID_PILL("Liquid Pill", "Sleek compact 4×1 horizontal bar"),
+    HERO_POSTER("Hero Poster", "Big upper-half art & deck below (4×6)"),
+    MINIMAL_STACK("Minimal Stack", "Clean centered typography & controls")
+}
+
+enum class WidgetArtFitMode(val label: String) {
+    FRAMED_SYMMETRY("Framed Symmetry"),
+    EDGE_TO_EDGE("Edge-to-Edge")
+}
+
+enum class WidgetArtShapeMode(val label: String) {
+    ROUNDED("Rounded"),
+    CIRCLE("Vinyl Disc"),
+    FLUSH("Flush")
+}
+
+enum class WidgetSurfaceStyle(val label: String) {
+    FLAT_MINIMAL("Flat Minimal"),
+    LIQUID_GLASS("Liquid Glass"),
+    SCULPTED_3D("3D Sculpted"),
+    FROSTED_DIALOG("Frosted Dialog")
 }
 
 enum class WidgetBackdropMode(val label: String) {
-    NONE("Wallpaper Through"),
-    ALBUM_BLUR("Blurred Art"),
-    AURA_ORBS("Ambient Orbs")
+    WALLPAPER_THROUGH("Wallpaper Through"),
+    BLURRED_ART("Blurred Art"),
+    AMBIENT_ORBS("Ambient Orbs")
 }
 
 enum class WidgetTintMode(val label: String) {
@@ -206,48 +217,34 @@ enum class WidgetTintMode(val label: String) {
     CUSTOM_COLOR("Custom Colour")
 }
 
-enum class WidgetButtonStyle(val label: String) {
-    LIQUID_RING("Liquid Ring"),
-    SOLID_CAPSULE("Solid Capsule"),
-    NEON_GLOW("Neon Glow"),
-    CERAMIC_SQUIRCLE("Ceramic Squircle"),
-    MINIMAL_GLASS("Minimal Glass")
+enum class WidgetContrastMode(val label: String) {
+    AUTO("Auto"),
+    LIGHT_TEXT("Light Text"),
+    DARK_TEXT("Dark Text")
+}
+
+enum class WidgetControlStyle(val label: String, val subtitle: String) {
+    MELOVISH_GLASS("Glass Glow", "Frosted disc & soft halo"),
+    NEO_CAPSULE("Neo Capsule", "Wide pill play & sharp skips"),
+    RING_HALO("Ring Halo", "Luminous rim & sleek icons"),
+    SOLID_STUDIO("Solid Studio", "Bold studio disc & chevrons"),
+    MINIMAL_PURE("Minimal Pure", "Frameless clean vectors")
 }
 
 enum class WidgetProgressStyle(val label: String) {
+    SLEEK_PILL("Sleek Pill"),
     GLASS_ORB("Glass Orb"),
     WAVEFORM_BARS("Waveform"),
-    SLEEK_PILL("Sleek Pill"),
     VOLUME_PILL("Volume")
 }
 
-enum class WidgetSourceType(val label: String, val badge: String) {
-    ACTIVE_QUEUE("Active Queue", "QUEUE"),
-    SAVED_QUEUE("Saved Queue", "SAVED Q"),
-    FOLDER("Folder", "FOLDER"),
-    PLAYLIST("Playlist", "PLAYLIST"),
-    FAVORITES("Favourites", "FAVS"),
-    ALL_SONGS("All Songs", "LIBRARY")
-}
-
-enum class WidgetPinTargetSize(val label: String, val gridLabel: String) {
-    SIZE_4X1("Compact Bar", "4×1"),
-    SIZE_4X2("Luxury Card", "4×2"),
-    SIZE_4X4("Hero Poster", "4×4"),
-    SIZE_CUSTOM("Studio Custom", "Free")
-}
-
-internal enum class WidgetVectorGlyph {
-    PLAY, PAUSE, PREV, NEXT, HEART_ON, HEART_OFF, SHUFFLE, REPEAT, REPEAT_ONE, WAVE_BADGE, VOL_DOWN, VOL_UP, AUDIO_OUTPUT
-}
-
-enum class FreeformElementKey(val label: String) {
-    ART("Album Art"),
-    META("Title & Artist"),
-    PROGRESS("Progress Bar"),
-    CONTROLS("Controls"),
-    HEART("Heart"),
-    BADGE("Source Pill")
+enum class WidgetSourceType(val label: String) {
+    ACTIVE_QUEUE("Active Queue"),
+    SAVED_QUEUE("Saved Queue"),
+    FOLDER("Folder"),
+    PLAYLIST("Playlist"),
+    FAVORITES("Favourites"),
+    ALL_SONGS("All Songs")
 }
 
 @Immutable
@@ -258,80 +255,48 @@ data class WidgetTrackEntry(
 )
 
 @Immutable
-data class FreeformLayoutSpec(
-    val artX: Float = 0.04f,
-    val artY: Float = 0.14f,
-    val metaX: Float = 0.36f,
-    val metaY: Float = 0.12f,
-    val metaWidthPct: Float = 0.56f,
-    val metaAlignCenter: Boolean = false,
-    val progressX: Float = 0.36f,
-    val progressY: Float = 0.44f,
-    val progressWidthPct: Float = 0.60f,
-    val controlsX: Float = 0.34f,
-    val controlsY: Float = 0.58f,
-    val controlsWidthPct: Float = 0.62f,
-    val heartX: Float = 0.87f,
-    val heartY: Float = 0.10f,
-    val badgeX: Float = 0.36f,
-    val badgeY: Float = 0.03f
+data class PlacedWidgetEntry(
+    val appWidgetId: Int,
+    val slotKind: WidgetSlotKind,
+    val config: WidgetInstanceConfig
 )
 
 @Immutable
 data class WidgetInstanceConfig(
-    val appWidgetId: Int = -1,
-    val label: String = "Luxury Glass",
-    val template: WidgetTemplateStyle = WidgetTemplateStyle.EDGE_CARD,
-    val material: WidgetSurfaceMaterial = WidgetSurfaceMaterial.LIQUID_GLASS,
-    val backdropMode: WidgetBackdropMode = WidgetBackdropMode.AURA_ORBS,
+    val layout: WidgetLayoutTemplate = WidgetLayoutTemplate.EDGE_ART_CARD,
+    val artFitMode: WidgetArtFitMode = WidgetArtFitMode.FRAMED_SYMMETRY,
+    val artShape: WidgetArtShapeMode = WidgetArtShapeMode.ROUNDED,
+    val surfaceStyle: WidgetSurfaceStyle = WidgetSurfaceStyle.FROSTED_DIALOG,
+    val backdropMode: WidgetBackdropMode = WidgetBackdropMode.BLURRED_ART,
+    val artBlurStrength: Float = 0.68f,
+    val surfaceOpacity: Float = 0.56f,
     val tintMode: WidgetTintMode = WidgetTintMode.ALBUM_AURA,
     val customTintArgb: Int = 0xFF7C3AED.toInt(),
-    val tintStrength: Float = 0.55f,
-    val buttonStyle: WidgetButtonStyle = WidgetButtonStyle.LIQUID_RING,
-    val progressStyle: WidgetProgressStyle = WidgetProgressStyle.GLASS_ORB,
-    val textColorMode: Int = 0, // 0 = Auto, 1 = Force Light Text, 2 = Force Dark Text
-
-    // Optical Glass, Frosted Blur & 3D Light Physics
-    val surfaceOpacity: Float = 0.54f,
-    val frostGrain: Float = 0.40f,
-    val depth3D: Float = 0.68f,
-    val blurIntensity: Float = 0.65f,
-    val lightAngleDeg: Float = 132f,
-    val autoShiftLightOnTrack: Boolean = true,
-    val prismSheen: Float = 0.72f,
-    val borderWidthDp: Float = 1.6f,
+    val tintIntensity: Float = 0.50f,
+    val contrastMode: WidgetContrastMode = WidgetContrastMode.AUTO,
     val cornerRadiusDp: Int = 26,
+    val widthPercent: Int = 100,
+    val heightPercent: Int = 100,
     val innerPaddingDp: Int = 12,
-
-    // Granular Element Sizing (Bold, Generous Defaults — Zero Dead Space)
-    val artSizeDp: Int = 104,
-    val artCornerPercent: Int = 22, // 0 = square, 50 = circle/vinyl
-    val titleFontSp: Int = 18,
-    val artistFontSp: Int = 13,
-    val playBtnSizeDp: Int = 52,
-    val actionIconSizeDp: Int = 34,
-    val controlSpacingDp: Int = 10,
-    val progressThicknessDp: Int = 16,
-
-    // Visible Controls
-    val showAlbumArt: Boolean = true,
+    val artScale: Float = 1.0f,
+    val titleFontSp: Int = 16,
+    val playButtonSizeDp: Int = 46,
+    val actionButtonSizeDp: Int = 32,
+    val controlStyle: WidgetControlStyle = WidgetControlStyle.MELOVISH_GLASS,
+    val progressStyle: WidgetProgressStyle = WidgetProgressStyle.SLEEK_PILL,
+    val progressOpacity: Float = 0.85f,
+    val showArtwork: Boolean = true,
+    val showSourcePill: Boolean = true,
     val showProgressBar: Boolean = true,
     val showTimestamps: Boolean = true,
     val showFavorite: Boolean = true,
     val showShuffleRepeat: Boolean = true,
     val showOutputPill: Boolean = false,
     val showVolumeControls: Boolean = false,
-    val showMiniQueue: Boolean = false,
-    val showSourceBadge: Boolean = true,
-
-    // Freeform Drag-and-Drop Mode
-    val freeformEnabled: Boolean = false,
-    val freeform: FreeformLayoutSpec = FreeformLayoutSpec(),
-
-    // Independent Playback Source
+    val showMiniQueue: Boolean = true,
     val sourceType: WidgetSourceType = WidgetSourceType.ACTIVE_QUEUE,
     val sourceValue: String = "",
-    val sourceDisplayLabel: String = "Active Queue",
+    val sourceDisplayLabel: String = "Queue",
     val shuffleOnPlay: Boolean = false
 ) {
     fun shortSourceChip(): String {
@@ -347,13 +312,6 @@ data class WidgetInstanceConfig(
 }
 
 @Immutable
-data class PlacedWidgetInfo(
-    val appWidgetId: Int,
-    val sizeLabel: String,
-    val config: WidgetInstanceConfig
-)
-
-@Immutable
 data class MelovishWidgetSnapshot(
     val songId: Long = -1L,
     val title: String = "Melovish",
@@ -367,7 +325,7 @@ data class MelovishWidgetSnapshot(
     val durationMs: Long = 0L,
     val progressFraction: Float = 0f,
     val isDarkMode: Boolean = true,
-    val accentArgb: Int = 0xFF00B4D8.toInt(),
+    val accentArgb: Int = 0xFF7C3AED.toInt(),
     val frostedOpacity: Float = 0.52f,
     val artPrimaryArgb: Int = 0xFF1E293B.toInt(),
     val artSecondaryArgb: Int = 0xFF334155.toInt(),
@@ -393,887 +351,1502 @@ internal fun formatWidgetRemaining(posMs: Long, durMs: Long): String {
 }
 
 // =========================================================================
-// 📌 2. OPTICAL GLASS, 3D SCULPTED, FROSTED BLUR, SMART CARD & ICON RENDERER
+// 📌 CACHED, CRASH-PROOF, OEM-BINDER-SAFE GLASS & 5-SET VECTOR RENDERER
 // =========================================================================
 
-internal object MelovishGlassPlateRenderer {
+internal enum class WidgetVectorGlyph {
+    PLAY, PAUSE, PREV, NEXT, HEART_ON, HEART_OFF, SHUFFLE, REPEAT, REPEAT_ONE, VOL_DOWN, VOL_UP, AUDIO_OUTPUT
+}
 
-    private val plateCache = object : LruCache<String, Bitmap>(16) {}
-    private val iconCache = object : LruCache<String, Bitmap>(48) {}
-    private val blurArtCache = object : LruCache<String, Bitmap>(6) {}
+@Immutable
+internal data class ResolvedWidgetPalette(
+    val isDarkTextSurface: Boolean,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val accent: Color,
+    val tintColor: Color,
+    val pillBg: Color,
+    val trackBgArgb: Int,
+    val playBgArgb: Int?,
+    val playFgArgb: Int,
+    val playRingArgb: Int?,
+    val playGlowArgb: Int?,
+    val isPlayCapsule: Boolean
+)
+
+internal object MelovishWidgetRenderer {
+
+    // KB-bounded thread-safe LRU caches (~4.2 MB max total; GC-managed, zero manual recycle)
+    private val plateCache = object : LruCache<String, Bitmap>(2048) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val heroArtCache = object : LruCache<String, Bitmap>(1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val blurredBackdropCache = object : LruCache<String, Bitmap>(256) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val glyphCache = object : LruCache<String, Bitmap>(1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    init {
+        try {
+            MelovishApp.registerTrimMemoryListener { level ->
+                trimMemory(level)
+            }
+        } catch (_: Throwable) {}
+    }
 
     fun clearArtCaches() {
-        blurArtCache.evictAll()
-        plateCache.evictAll()
+        try {
+            plateCache.evictAll()
+            heroArtCache.evictAll()
+            blurredBackdropCache.evictAll()
+        } catch (_: Throwable) {}
     }
 
-    fun effectiveLightAngle(baseDeg: Float, songId: Long, autoShift: Boolean): Float {
-        if (!autoShift || songId <= 0L) return ((baseDeg % 360f) + 360f) % 360f
-        val delta = ((abs(songId * 37L) % 90L).toFloat() - 45f)
-        return ((baseDeg + delta) % 360f + 360f) % 360f
+    fun trimMemory(level: Int) {
+        try {
+            when {
+                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                    level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                    plateCache.evictAll()
+                    heroArtCache.evictAll()
+                    blurredBackdropCache.evictAll()
+                    glyphCache.evictAll()
+                }
+                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                    level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                    plateCache.trimToSize(512)
+                    heroArtCache.trimToSize(256)
+                    blurredBackdropCache.trimToSize(128)
+                    glyphCache.trimToSize(512)
+                }
+            }
+        } catch (_: Throwable) {}
     }
 
-    fun isSurfaceDark(cfg: WidgetInstanceConfig, snapshotIsDark: Boolean): Boolean {
-        if (cfg.textColorMode == 1) return true
-        if (cfg.textColorMode == 2) return false
-        return when (cfg.material) {
-            WidgetSurfaceMaterial.CERAMIC_LIGHT -> false
-            WidgetSurfaceMaterial.FROSTED_ICE -> snapshotIsDark
-            WidgetSurfaceMaterial.FROSTED_DIALOG -> snapshotIsDark
-            WidgetSurfaceMaterial.FLAT_MINIMAL -> snapshotIsDark
-            WidgetSurfaceMaterial.OBSIDIAN_DARK,
-            WidgetSurfaceMaterial.LIQUID_GLASS,
-            WidgetSurfaceMaterial.GLASS_3D,
-            WidgetSurfaceMaterial.SMART_CARD -> true
-        }
+    private fun safeFallbackBitmap(): Bitmap {
+        return Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
     }
 
-    fun resolveTintArgb(cfg: WidgetInstanceConfig, snap: MelovishWidgetSnapshot, dark: Boolean): Int {
+    fun resolveTintArgb(cfg: WidgetInstanceConfig, snap: MelovishWidgetSnapshot): Int {
         return when (cfg.tintMode) {
-            WidgetTintMode.ALBUM_AURA -> snap.artPrimaryArgb
-            WidgetTintMode.APP_ACCENT -> snap.accentArgb
-            WidgetTintMode.CUSTOM_COLOR -> cfg.customTintArgb
-            WidgetTintMode.PURE_GLASS -> if (dark) 0xFF334155.toInt() else 0xFFE2E8F0.toInt()
-        }
-    }
-
-    fun resolveAccentArgb(cfg: WidgetInstanceConfig, snap: MelovishWidgetSnapshot, dark: Boolean): Int {
-        return when (cfg.tintMode) {
+            WidgetTintMode.PURE_GLASS -> if (snap.isDarkMode) 0xFFCBD5E1.toInt() else 0xFF64748B.toInt()
             WidgetTintMode.ALBUM_AURA -> snap.artGlowArgb
             WidgetTintMode.APP_ACCENT -> snap.accentArgb
-            WidgetTintMode.CUSTOM_COLOR -> brightenColor(cfg.customTintArgb, if (dark) 1.15f else 0.92f)
-            WidgetTintMode.PURE_GLASS -> if (dark) 0xFFFFFFFF.toInt() else 0xFF0F172A.toInt()
+            WidgetTintMode.CUSTOM_COLOR -> cfg.customTintArgb
         }
     }
 
-    /**
-     * Fast separable box-blur approximation of Gaussian blur (CPU-safe, ~2ms on 88×88px).
-     */
-    private fun getBlurredAlbumArt(art: Bitmap, songId: Long, blurIntensity: Float): Bitmap {
-        val radius = (blurIntensity * 14f).roundToInt().coerceIn(2, 16)
-        val key = "blur_${songId}_${radius}"
-        blurArtCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+    fun resolvePalette(cfg: WidgetInstanceConfig, snap: MelovishWidgetSnapshot): ResolvedWidgetPalette {
+        val tintArgb = resolveTintArgb(cfg, snap)
+        val tintCol = Color(tintArgb)
 
-        val targetSize = 84
-        val scaled = Bitmap.createScaledBitmap(art, targetSize, targetSize, true)
-        val w = scaled.width
-        val h = scaled.height
-        val pix = IntArray(w * h)
-        scaled.getPixels(pix, 0, w, 0, 0, w, h)
-        if (scaled !== art && !scaled.isRecycled) scaled.recycle()
+        val autoDarkSurface = when {
+            cfg.backdropMode == WidgetBackdropMode.BLURRED_ART -> true
+            cfg.tintMode == WidgetTintMode.CUSTOM_COLOR && cfg.tintIntensity >= 0.45f -> luminance(tintArgb) < 0.56f
+            cfg.surfaceStyle == WidgetSurfaceStyle.FLAT_MINIMAL && !snap.isDarkMode -> false
+            cfg.surfaceStyle == WidgetSurfaceStyle.FROSTED_DIALOG && !snap.isDarkMode && cfg.backdropMode == WidgetBackdropMode.WALLPAPER_THROUGH -> false
+            else -> snap.isDarkMode
+        }
 
-        val temp = IntArray(w * h)
-        // 2 passes of horizontal + vertical box blur => silky Gaussian approximation
-        repeat(2) {
-            // Horizontal pass
-            for (y in 0 until h) {
-                val rowOff = y * w
-                var rSum = 0; var gSum = 0; var bSum = 0; var cnt = 0
-                for (dx in -radius..radius) {
-                    val px = pix[rowOff + dx.coerceIn(0, w - 1)]
-                    rSum += (px shr 16) and 0xFF
-                    gSum += (px shr 8) and 0xFF
-                    bSum += px and 0xFF
-                    cnt++
-                }
-                for (x in 0 until w) {
-                    temp[rowOff + x] = (0xFF shl 24) or ((rSum / cnt) shl 16) or ((gSum / cnt) shl 8) or (bSum / cnt)
-                    val outPx = pix[rowOff + (x - radius).coerceIn(0, w - 1)]
-                    val inPx = pix[rowOff + (x + radius + 1).coerceIn(0, w - 1)]
-                    rSum += ((inPx shr 16) and 0xFF) - ((outPx shr 16) and 0xFF)
-                    gSum += ((inPx shr 8) and 0xFF) - ((outPx shr 8) and 0xFF)
-                    bSum += (inPx and 0xFF) - (outPx and 0xFF)
-                }
+        val isDarkSurface = when (cfg.contrastMode) {
+            WidgetContrastMode.LIGHT_TEXT -> true
+            WidgetContrastMode.DARK_TEXT -> false
+            WidgetContrastMode.AUTO -> autoDarkSurface
+        }
+
+        val textPrimary = if (isDarkSurface) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+        val textSecondary = if (isDarkSurface) Color(0xD6E2E8F0) else Color(0xC8475569)
+        val accent = when (cfg.tintMode) {
+            WidgetTintMode.PURE_GLASS -> if (isDarkSurface) Color.White else Color(0xFF0F172A)
+            WidgetTintMode.ALBUM_AURA -> Color(snap.artGlowArgb)
+            WidgetTintMode.APP_ACCENT -> Color(snap.accentArgb)
+            WidgetTintMode.CUSTOM_COLOR -> tintCol
+        }
+        val accentArgb = accent.toArgb()
+        val accentIsBright = luminance(accentArgb) > 0.62f
+
+        val playBg: Int?
+        val playFg: Int
+        val playRing: Int?
+        val playGlow: Int?
+        var isCapsule = false
+
+        when (cfg.controlStyle) {
+            WidgetControlStyle.MELOVISH_GLASS -> {
+                playBg = withAlpha(accentArgb, 0.88f)
+                playFg = if (accentIsBright) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt()
+                playRing = withAlpha(AndroidColor.WHITE, 0.65f)
+                playGlow = accentArgb
             }
-            // Vertical pass
-            for (x in 0 until w) {
-                var rSum = 0; var gSum = 0; var bSum = 0; var cnt = 0
-                for (dy in -radius..radius) {
-                    val px = temp[dy.coerceIn(0, h - 1) * w + x]
-                    rSum += (px shr 16) and 0xFF
-                    gSum += (px shr 8) and 0xFF
-                    bSum += px and 0xFF
-                    cnt++
-                }
-                for (y in 0 until h) {
-                    pix[y * w + x] = (0xFF shl 24) or ((rSum / cnt) shl 16) or ((gSum / cnt) shl 8) or (bSum / cnt)
-                    val outPx = temp[(y - radius).coerceIn(0, h - 1) * w + x]
-                    val inPx = temp[(y + radius + 1).coerceIn(0, h - 1) * w + x]
-                    rSum += ((inPx shr 16) and 0xFF) - ((outPx shr 16) and 0xFF)
-                    gSum += ((inPx shr 8) and 0xFF) - ((outPx shr 8) and 0xFF)
-                    bSum += (inPx and 0xFF) - (outPx and 0xFF)
-                }
+            WidgetControlStyle.NEO_CAPSULE -> {
+                isCapsule = true
+                playBg = if (isDarkSurface) 0xF0FFFFFF.toInt() else 0xEE0F172A.toInt()
+                playFg = if (isDarkSurface) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt()
+                playRing = withAlpha(accentArgb, 0.72f)
+                playGlow = accentArgb
+            }
+            WidgetControlStyle.RING_HALO -> {
+                playBg = if (isDarkSurface) 0x26FFFFFF else 0x160F172A
+                playFg = if (isDarkSurface) 0xFFFFFFFF.toInt() else 0xFF0F172A.toInt()
+                playRing = accentArgb
+                playGlow = withAlpha(accentArgb, 0.70f)
+            }
+            WidgetControlStyle.SOLID_STUDIO -> {
+                playBg = accentArgb
+                playFg = if (accentIsBright) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt()
+                playRing = null
+                playGlow = null
+            }
+            WidgetControlStyle.MINIMAL_PURE -> {
+                playBg = null
+                playFg = textPrimary.toArgb()
+                playRing = null
+                playGlow = null
             }
         }
 
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        out.setPixels(pix, 0, w, 0, 0, w, h)
-        blurArtCache.put(key, out)
-        return out
+        return ResolvedWidgetPalette(
+            isDarkTextSurface = isDarkSurface,
+            textPrimary = textPrimary,
+            textSecondary = textSecondary,
+            accent = accent,
+            tintColor = tintCol,
+            pillBg = if (isDarkSurface) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f),
+            trackBgArgb = if (isDarkSurface) 0x4DFFFFFF else 0x330F172A,
+            playBgArgb = playBg,
+            playFgArgb = playFg,
+            playRingArgb = playRing,
+            playGlowArgb = playGlow,
+            isPlayCapsule = isCapsule
+        )
     }
 
-    /**
-     * Exact-aspect-ratio optical glass / 3D glass / frosted dialog / Smart Card / flat plate renderer.
-     * Supports 0%–100% transparency, optional blurred album art, custom HSV colour tint, 360° light bounce & 3D bevel.
-     */
-    fun renderGlassPlate(
+    fun renderSurfacePlate(
         widthPx: Int,
         heightPx: Int,
+        cornerRadiusPx: Float,
         cfg: WidgetInstanceConfig,
-        snapshot: MelovishWidgetSnapshot,
+        snap: MelovishWidgetSnapshot,
         artBitmap: Bitmap?
     ): Bitmap {
-        val w = widthPx.coerceIn(140, 380)
-        val h = heightPx.coerceIn(58, 380)
-        val angle = effectiveLightAngle(cfg.lightAngleDeg, snapshot.songId, cfg.autoShiftLightOnTrack)
-        val dark = isSurfaceDark(cfg, snapshot.isDarkMode)
-        val tintArgb = resolveTintArgb(cfg, snapshot, dark)
-        val secondaryTint = if (cfg.tintMode == WidgetTintMode.CUSTOM_COLOR) {
-            shiftHue(cfg.customTintArgb, 32f)
-        } else {
-            snapshot.artSecondaryArgb
-        }
+        return try {
+            val w = widthPx.coerceIn(120, 300)
+            val h = heightPx.coerceIn(56, 280)
+            val r = cornerRadiusPx.coerceIn(6f, minOf(w, h) * 0.49f)
+            val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
 
-        val cacheKey = buildString {
-            append(w).append('x').append(h)
-            append('_').append(cfg.material.ordinal)
-            append('_').append(cfg.backdropMode.ordinal)
-            append('_').append(cfg.tintMode.ordinal)
-            append('_').append(tintArgb)
-            append('_').append((cfg.tintStrength * 20).roundToInt())
-            append('_').append((cfg.surfaceOpacity * 25).roundToInt())
-            append('_').append((cfg.frostGrain * 20).roundToInt())
-            append('_').append((cfg.depth3D * 20).roundToInt())
-            append('_').append((cfg.blurIntensity * 15).roundToInt())
-            append('_').append((angle / 4f).roundToInt())
-            append('_').append((cfg.prismSheen * 20).roundToInt())
-            append('_').append((cfg.borderWidthDp * 10).roundToInt())
-            append('_').append(cfg.cornerRadiusDp)
-            append('_').append(if (dark) 1 else 0)
-            if (cfg.backdropMode == WidgetBackdropMode.ALBUM_BLUR) {
-                append('_').append(snapshot.songId)
-            }
-        }
-        plateCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+            val palette = resolvePalette(cfg, snap)
+            val dark = palette.isDarkTextSurface
+            val opacity = cfg.surfaceOpacity.coerceIn(0f, 1f)
+            val tintIntensity = cfg.tintIntensity.coerceIn(0f, 1f)
+            val tintArgb = resolveTintArgb(cfg, snap)
 
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = AndroidCanvas(bmp)
-        val borderPx = (cfg.borderWidthDp * 1.15f).coerceIn(0f, 5f)
-        val inset = (borderPx * 0.5f).coerceAtLeast(0.75f)
-        val rect = RectF(inset, inset, w - inset, h - inset)
-        val radius = (cfg.cornerRadiusDp * 1.15f).coerceIn(0f, min(w, h) * 0.49f)
-
-        val clipPath = AndroidPath().apply {
-            addRoundRect(rect, radius, radius, AndroidPath.Direction.CW)
-        }
-
-        val opacity = cfg.surfaceOpacity.coerceIn(0f, 1f)
-        val tintStr = if (cfg.tintMode == WidgetTintMode.PURE_GLASS) 0f else cfg.tintStrength.coerceIn(0f, 1f)
-        val depth = if (cfg.material == WidgetSurfaceMaterial.FLAT_MINIMAL) 0f else cfg.depth3D.coerceIn(0f, 1f)
-        val sheen = if (cfg.material == WidgetSurfaceMaterial.FLAT_MINIMAL) 0f else cfg.prismSheen.coerceIn(0f, 1f)
-        val grain = if (cfg.material == WidgetSurfaceMaterial.FLAT_MINIMAL) 0f else cfg.frostGrain.coerceIn(0f, 1f)
-
-        val rad = angle * PI / 180.0
-        val cosA = cos(rad).toFloat()
-        val sinA = sin(rad).toFloat()
-
-        canvas.save()
-        canvas.clipPath(clipPath)
-
-        // 1. Optional Real Blurred Album Art Backdrop
-        if (cfg.backdropMode == WidgetBackdropMode.ALBUM_BLUR && artBitmap != null && !artBitmap.isRecycled) {
-            val blurred = getBlurredAlbumArt(artBitmap, snapshot.songId, cfg.blurIntensity)
-            val artAlpha = ((0.35f + opacity * 0.65f) * 255f).roundToInt().coerceIn(30, 255)
-            val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                alpha = artAlpha
-            }
-            // Center-crop blurred bitmap into widget aspect ratio so it never squishes
-            val scale = max(w.toFloat() / blurred.width.toFloat(), h.toFloat() / blurred.height.toFloat())
-            val drawW = blurred.width * scale
-            val drawH = blurred.height * scale
-            val dst = RectF((w - drawW) / 2f, (h - drawH) / 2f, (w + drawW) / 2f, (h + drawH) / 2f)
-            canvas.drawBitmap(blurred, null, dst, artPaint)
-        }
-
-        // 2. Base Material Fill (Flat / Frosted Dialog / Liquid / 3D / Smart Card / Ceramic / Obsidian)
-        val neutralTop = when (cfg.material) {
-            WidgetSurfaceMaterial.CERAMIC_LIGHT -> 0xFFFFFBF7.toInt()
-            WidgetSurfaceMaterial.FROSTED_ICE -> if (dark) 0xFF142033.toInt() else 0xFFF4F8FC.toInt()
-            WidgetSurfaceMaterial.FROSTED_DIALOG -> if (dark) 0xFF0F172A.toInt() else 0xFFF8FAFC.toInt()
-            WidgetSurfaceMaterial.OBSIDIAN_DARK -> 0xFF070A12.toInt()
-            WidgetSurfaceMaterial.SMART_CARD -> if (dark) 0xFF111827.toInt() else 0xFFF5F7FB.toInt()
-            WidgetSurfaceMaterial.FLAT_MINIMAL -> if (dark) 0xFF12161F.toInt() else 0xFFF8FAFC.toInt()
-            else -> if (dark) 0xFF0E172A.toInt() else 0xFFF8FAFC.toInt()
-        }
-        val neutralBot = when (cfg.material) {
-            WidgetSurfaceMaterial.CERAMIC_LIGHT -> 0xFFF1ECE6.toInt()
-            WidgetSurfaceMaterial.OBSIDIAN_DARK -> 0xFF020409.toInt()
-            WidgetSurfaceMaterial.FLAT_MINIMAL -> neutralTop
-            else -> if (dark) 0xFF060A14.toInt() else 0xFFE6ECF5.toInt()
-        }
-
-        val blendedTop = if (tintStr > 0.01f) {
-            val factor = when (cfg.material) {
-                WidgetSurfaceMaterial.SMART_CARD -> (0.34f + tintStr * 0.48f).coerceAtMost(0.84f)
-                WidgetSurfaceMaterial.CERAMIC_LIGHT -> tintStr * 0.24f
-                else -> tintStr * 0.56f
-            }
-            blendColors(neutralTop, tintArgb, factor)
-        } else neutralTop
-
-        val blendedBot = if (tintStr > 0.01f) {
-            val factor = when (cfg.material) {
-                WidgetSurfaceMaterial.SMART_CARD -> (0.24f + tintStr * 0.36f).coerceAtMost(0.70f)
-                WidgetSurfaceMaterial.CERAMIC_LIGHT -> tintStr * 0.16f
-                else -> tintStr * 0.42f
-            }
-            blendColors(neutralBot, secondaryTint, factor)
-        } else neutralBot
-
-        val fillAlpha = when {
-            cfg.backdropMode == WidgetBackdropMode.ALBUM_BLUR -> (0.22f + opacity * 0.54f).coerceIn(0.14f, 0.80f)
-            cfg.material == WidgetSurfaceMaterial.CERAMIC_LIGHT -> (0.18f + opacity * 0.80f).coerceIn(0.06f, 0.98f)
-            else -> opacity.coerceIn(0.02f, 0.98f)
-        }
-
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                w * (0.5f - cosA * 0.52f),
-                h * (0.5f - sinA * 0.52f),
-                w * (0.5f + cosA * 0.52f),
-                h * (0.5f + sinA * 0.52f),
-                withAlpha(blendedTop, fillAlpha),
-                withAlpha(blendedBot, (fillAlpha + 0.05f).coerceAtMost(0.99f)),
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRoundRect(rect, radius, radius, bgPaint)
-
-        // 3. Smart Card Signature Luminous Corner Bloom & Layered Tonal Glow (Matches SearchScreen Smart Collection Cards)
-        if (cfg.material == WidgetSurfaceMaterial.SMART_CARD) {
-            val bloomColor = if (cfg.tintMode == WidgetTintMode.PURE_GLASS) snapshot.accentArgb else tintArgb
-            val bloomR = max(w, h) * 0.78f
-            val bloomX = w * (0.18f + (0.5f - cosA * 0.35f) * 0.35f)
-            val bloomY = h * (0.16f + (0.5f - sinA * 0.35f) * 0.35f)
-            val smartBloom = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    bloomX, bloomY, bloomR,
-                    intArrayOf(
-                        withAlpha(brightenColor(bloomColor, 1.32f), (0.36f + tintStr * 0.28f).coerceAtMost(0.68f)),
-                        withAlpha(bloomColor, 0.18f),
-                        AndroidColor.TRANSPARENT
-                    ),
-                    floatArrayOf(0f, 0.50f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawCircle(bloomX, bloomY, bloomR, smartBloom)
-        }
-
-        // 4. Optional Ambient Bokeh Orbs (Light-angle reactive)
-        if (cfg.backdropMode == WidgetBackdropMode.AURA_ORBS && cfg.material != WidgetSurfaceMaterial.FLAT_MINIMAL) {
-            val orbStrength = ((0.18f + tintStr * 0.36f) * (0.45f + opacity * 0.55f)).coerceIn(0.08f, 0.55f)
-            val orb1X = w * (0.50f - cosA * 0.32f)
-            val orb1Y = h * (0.50f - sinA * 0.30f)
-            val orb1R = max(w, h) * 0.64f
-            val p1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    orb1X, orb1Y, orb1R,
-                    intArrayOf(withAlpha(tintArgb, orbStrength), withAlpha(tintArgb, orbStrength * 0.32f), AndroidColor.TRANSPARENT),
-                    floatArrayOf(0f, 0.55f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawCircle(orb1X, orb1Y, orb1R, p1)
-
-            val orb2X = w * (0.50f + cosA * 0.34f)
-            val orb2Y = h * (0.50f + sinA * 0.30f)
-            val orb2R = max(w, h) * 0.56f
-            val p2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    orb2X, orb2Y, orb2R,
-                    intArrayOf(withAlpha(secondaryTint, orbStrength * 0.80f), AndroidColor.TRANSPARENT),
-                    floatArrayOf(0f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawCircle(orb2X, orb2Y, orb2R, p2)
-        }
-
-        // 5. Directional Specular Light Bounce + 3D Sculpted Convex Highlight & Inner Shadow
-        if (cfg.material != WidgetSurfaceMaterial.FLAT_MINIMAL && (depth > 0.03f || sheen > 0.03f)) {
-            val sheenAlpha = when (cfg.material) {
-                WidgetSurfaceMaterial.GLASS_3D -> 0.28f + depth * 0.24f
-                WidgetSurfaceMaterial.LIQUID_GLASS -> 0.22f + sheen * 0.18f
-                WidgetSurfaceMaterial.FROSTED_DIALOG -> 0.12f + depth * 0.10f
-                else -> 0.16f + depth * 0.14f
-            }.coerceAtMost(0.56f)
-
-            val specularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    w * (0.5f - cosA * 0.65f),
-                    h * (0.5f - sinA * 0.65f),
-                    w * (0.5f + cosA * 0.65f),
-                    h * (0.5f + sinA * 0.65f),
-                    intArrayOf(
-                        withAlpha(AndroidColor.WHITE, sheenAlpha),
-                        withAlpha(AndroidColor.WHITE, sheenAlpha * 0.28f),
-                        AndroidColor.TRANSPARENT,
-                        withAlpha(AndroidColor.WHITE, sheenAlpha * 0.14f),
-                        withAlpha(AndroidColor.BLACK, if (dark) depth * 0.28f else depth * 0.10f)
-                    ),
-                    floatArrayOf(0f, 0.22f, 0.50f, 0.76f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawRoundRect(rect, radius, radius, specularPaint)
-
-            // Signature 3D Sculpted Glass: upper dome reflection + recessed lower lip shadow
-            if (cfg.material == WidgetSurfaceMaterial.GLASS_3D || depth >= 0.45f) {
-                val domeAlpha = (depth * (if (cfg.material == WidgetSurfaceMaterial.GLASS_3D) 0.34f else 0.16f)).coerceAtMost(0.38f)
-                val domeRect = RectF(-w * 0.15f, -h * 0.58f, w * 1.15f, h * 0.44f)
-                val domePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    shader = LinearGradient(
-                        0f, 0f, 0f, h * 0.46f,
-                        withAlpha(AndroidColor.WHITE, domeAlpha),
-                        AndroidColor.TRANSPARENT,
-                        Shader.TileMode.CLAMP
-                    )
-                }
-                canvas.drawOval(domeRect, domePaint)
-
-                // Recessed inner bottom bevel shadow for true 3D thickness
-                val shadowStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = 3.5f + depth * 3.5f
-                    shader = LinearGradient(
-                        w * (0.5f - cosA * 0.5f),
-                        h * (0.5f - sinA * 0.5f),
-                        w * (0.5f + cosA * 0.5f),
-                        h * (0.5f + sinA * 0.5f),
-                        intArrayOf(
-                            withAlpha(AndroidColor.WHITE, depth * 0.32f),
-                            AndroidColor.TRANSPARENT,
-                            withAlpha(AndroidColor.BLACK, depth * (if (dark) 0.42f else 0.18f))
-                        ),
-                        floatArrayOf(0f, 0.48f, 1f),
-                        Shader.TileMode.CLAMP
-                    )
-                }
-                val innerBevel = RectF(rect.left + 2.5f, rect.top + 2.5f, rect.right - 2.5f, rect.bottom - 2.5f)
-                canvas.drawRoundRect(innerBevel, (radius - 2f).coerceAtLeast(0f), (radius - 2f).coerceAtLeast(0f), shadowStroke)
-            }
-        }
-
-        // 6. Tactile Frosted Glass Micro-Grain Diffusion (Matches Melovish Frosted Dialogs)
-        if (grain > 0.04f) {
-            val gAlpha = (grain * (if (cfg.material == WidgetSurfaceMaterial.FROSTED_DIALOG || cfg.material == WidgetSurfaceMaterial.FROSTED_ICE) 0.08f else 0.045f))
-                .coerceIn(0.01f, 0.09f)
-            val grainPaint = Paint().apply {
-                color = withAlpha(if (dark) AndroidColor.WHITE else 0xFF0F172A.toInt(), gAlpha)
-            }
-            var seed = 4099
-            val count = ((w * h) / 180).coerceIn(100, 520)
-            for (i in 0 until count) {
-                seed = (seed * 1103515245 + 12345) and 0x7fffffff
-                val gx = (seed % w).toFloat()
-                seed = (seed * 1103515245 + 12345) and 0x7fffffff
-                val gy = (seed % h).toFloat()
-                canvas.drawPoint(gx, gy, grainPaint)
-            }
-        }
-
-        // 7. Prismatic Chromatic Dispersion Rim
-        if (sheen > 0.08f && cfg.material != WidgetSurfaceMaterial.FLAT_MINIMAL) {
-            val pAlpha = (sheen * (if (dark) 0.44f else 0.30f)).coerceIn(0.04f, 0.48f)
-            val sweepColors = intArrayOf(
-                withAlpha(0xFF7DD3FC.toInt(), pAlpha),
-                withAlpha(AndroidColor.WHITE, pAlpha * 1.15f),
-                withAlpha(0xFFFDBA74.toInt(), pAlpha * 0.90f),
-                AndroidColor.TRANSPARENT,
-                withAlpha(0xFFC084FC.toInt(), pAlpha * 0.88f),
-                withAlpha(AndroidColor.WHITE, pAlpha * 0.80f),
-                withAlpha(0xFF7DD3FC.toInt(), pAlpha)
-            )
-            val sweep = SweepGradient(w * 0.5f, h * 0.5f, sweepColors, null)
-            val mat = Matrix().apply { postRotate(angle, w * 0.5f, h * 0.5f) }
-            sweep.setLocalMatrix(mat)
-            val prismPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.style = Paint.Style.STROKE
-                strokeWidth = 5.5f
-                shader = sweep
-            }
-            val innerRect = RectF(rect.left + 2f, rect.top + 2f, rect.right - 2f, rect.bottom - 2f)
-            canvas.drawRoundRect(innerRect, (radius - 2f).coerceAtLeast(0f), (radius - 2f).coerceAtLeast(0f), prismPaint)
-        }
-
-        canvas.restore()
-
-        // 8. Razor-Sharp Outer Bevel Border (0dp–3dp controllable)
-        if (borderPx > 0.2f) {
-            val rimAlpha = if (cfg.material == WidgetSurfaceMaterial.FLAT_MINIMAL) {
-                if (dark) 0.18f else 0.16f
+            val artToken = if (cfg.backdropMode == WidgetBackdropMode.BLURRED_ART && safeArt != null) {
+                "${snap.songId}_${System.identityHashCode(safeArt)}"
             } else {
-                (0.45f + max(sheen, depth) * 0.45f).coerceIn(0.35f, 0.94f)
+                "noart"
             }
-            val rimShadow = if (dark) 0.14f else 0.24f
-            val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.style = Paint.Style.STROKE
-                strokeWidth = borderPx
-                if (cfg.material == WidgetSurfaceMaterial.FLAT_MINIMAL) {
-                    color = withAlpha(if (dark) AndroidColor.WHITE else 0xFF0F172A.toInt(), rimAlpha)
-                } else {
+            val cacheKey = buildString(96) {
+                append(w).append('|').append(h).append('|').append(r.roundToInt())
+                append('|').append(cfg.surfaceStyle.ordinal).append('|').append(cfg.backdropMode.ordinal)
+                append('|').append((cfg.artBlurStrength.coerceIn(0f, 1f) * 100f).roundToInt())
+                append('|').append((opacity * 100f).roundToInt())
+                append('|').append(cfg.tintMode.ordinal).append('|').append(tintArgb)
+                append('|').append((tintIntensity * 100f).roundToInt())
+                append('|').append(dark).append('|').append(snap.artPrimaryArgb).append('|').append(snap.artSecondaryArgb)
+                append('|').append(artToken)
+            }
+
+            plateCache.get(cacheKey)?.takeIf { !it.isRecycled && it.width == w && it.height == h }?.let { return it }
+
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = AndroidCanvas(bmp)
+            val rect = RectF(1.5f, 1.5f, w - 1.5f, h - 1.5f)
+            val clipPath = AndroidPath().apply {
+                addRoundRect(rect, r, r, AndroidPath.Direction.CW)
+            }
+
+            canvas.save()
+            canvas.clipPath(clipPath)
+
+            // 1. Backdrop Layer (Wallpaper Through / Cached Blurred Art / Ambient Orbs)
+            when (cfg.backdropMode) {
+                WidgetBackdropMode.BLURRED_ART -> {
+                    if (safeArt != null) {
+                        val blurRad = (cfg.artBlurStrength.coerceIn(0f, 1f) * 14f).roundToInt().coerceIn(0, 14)
+                        val blurred = createFastBlurredBackdrop(safeArt, blurRad)
+                        if (!blurred.isRecycled && blurred.width > 0 && blurred.height > 0) {
+                            val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                                alpha = ((0.35f + opacity * 0.65f).coerceIn(0.25f, 1f) * 255f).roundToInt()
+                            }
+                            val srcRect = centerCropRect(blurred.width, blurred.height, w, h)
+                            canvas.drawBitmap(blurred, srcRect, rect, artPaint)
+                        }
+                        val scrimAlpha = (0.24f + opacity * 0.34f).coerceIn(0.18f, 0.72f)
+                        val scrimColor = if (dark) 0xFF070B14.toInt() else 0xFFF8FAFC.toInt()
+                        canvas.drawRect(rect, Paint().apply { color = withAlpha(scrimColor, scrimAlpha) })
+                    } else {
+                        val fallbackBase = if (dark) 0xFF0F172A.toInt() else 0xFFF8FAFC.toInt()
+                        canvas.drawRect(rect, Paint().apply { color = withAlpha(fallbackBase, (0.28f + opacity * 0.68f).coerceIn(0.10f, 0.98f)) })
+                    }
+                }
+                WidgetBackdropMode.AMBIENT_ORBS -> {
+                    val baseFill = if (dark) 0xFF0B101D.toInt() else 0xFFF8FAFC.toInt()
+                    val baseAlpha = (0.14f + opacity * 0.80f).coerceIn(0.06f, 0.96f)
+                    canvas.drawRect(rect, Paint().apply { color = withAlpha(baseFill, baseAlpha) })
+
+                    val orb1Color = if (cfg.tintMode == WidgetTintMode.PURE_GLASS) snap.artPrimaryArgb else tintArgb
+                    val orb2Color = if (cfg.tintMode == WidgetTintMode.CUSTOM_COLOR) shiftHue(tintArgb, 38f) else snap.artSecondaryArgb
+                    val orbAlpha = (0.20f + tintIntensity * 0.44f).coerceIn(0.12f, 0.68f)
+
+                    val r1 = (maxOf(w, h) * 0.68f).coerceAtLeast(10f)
+                    val orb1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = RadialGradient(
+                            w * 0.18f, h * 0.22f, r1,
+                            intArrayOf(withAlpha(orb1Color, orbAlpha), AndroidColor.TRANSPARENT),
+                            floatArrayOf(0f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawCircle(w * 0.18f, h * 0.22f, r1, orb1)
+
+                    val r2 = (maxOf(w, h) * 0.64f).coerceAtLeast(10f)
+                    val orb2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = RadialGradient(
+                            w * 0.84f, h * 0.80f, r2,
+                            intArrayOf(withAlpha(orb2Color, orbAlpha * 0.88f), AndroidColor.TRANSPARENT),
+                            floatArrayOf(0f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawCircle(w * 0.84f, h * 0.80f, r2, orb2)
+                }
+                WidgetBackdropMode.WALLPAPER_THROUGH -> {
+                    val baseColor = if (dark) 0xFF0B1120.toInt() else 0xFFFFFFFF.toInt()
+                    val fillAlpha = when (cfg.surfaceStyle) {
+                        WidgetSurfaceStyle.FLAT_MINIMAL -> opacity
+                        WidgetSurfaceStyle.FROSTED_DIALOG -> (opacity * 0.88f).coerceIn(0f, 0.96f)
+                        WidgetSurfaceStyle.LIQUID_GLASS -> (opacity * 0.66f).coerceIn(0f, 0.92f)
+                        WidgetSurfaceStyle.SCULPTED_3D -> (opacity * 0.78f).coerceIn(0f, 0.95f)
+                    }
+                    if (fillAlpha > 0.01f) {
+                        canvas.drawRect(rect, Paint().apply { color = withAlpha(baseColor, fillAlpha) })
+                    }
+                }
+            }
+
+            // 2. Colour Tint Wash (Smart Collection Card Glow)
+            if (cfg.tintMode != WidgetTintMode.PURE_GLASS && tintIntensity > 0.02f) {
+                val topTintAlpha = when (cfg.surfaceStyle) {
+                    WidgetSurfaceStyle.FROSTED_DIALOG -> (0.10f + tintIntensity * (if (dark) 0.44f else 0.36f)).coerceIn(0.05f, 0.78f)
+                    WidgetSurfaceStyle.FLAT_MINIMAL -> (0.12f + tintIntensity * 0.68f).coerceIn(0.08f, 0.92f)
+                    else -> (0.08f + tintIntensity * 0.46f).coerceIn(0.05f, 0.72f)
+                }
+                val botTintAlpha = if (cfg.surfaceStyle == WidgetSurfaceStyle.FLAT_MINIMAL) topTintAlpha * 0.86f else topTintAlpha * 0.24f
+                val washPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = LinearGradient(
-                        w * (0.5f - cosA * 0.55f),
-                        h * (0.5f - sinA * 0.55f),
-                        w * (0.5f + cosA * 0.55f),
-                        h * (0.5f + sinA * 0.55f),
-                        intArrayOf(
-                            withAlpha(AndroidColor.WHITE, rimAlpha),
-                            withAlpha(if (sheen > 0.25f) 0xFFBAE6FD.toInt() else AndroidColor.WHITE, rimAlpha * 0.55f),
-                            withAlpha(AndroidColor.WHITE, rimShadow),
-                            withAlpha(if (sheen > 0.35f) 0xFFFDE68A.toInt() else AndroidColor.WHITE, rimAlpha * 0.62f)
-                        ),
-                        floatArrayOf(0f, 0.32f, 0.68f, 1f),
+                        0f, 0f, w.toFloat(), h.toFloat(),
+                        withAlpha(tintArgb, topTintAlpha),
+                        withAlpha(tintArgb, botTintAlpha),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawRoundRect(rect, r, r, washPaint)
+            }
+
+            // 3. Surface Style Highlights
+            when (cfg.surfaceStyle) {
+                WidgetSurfaceStyle.FLAT_MINIMAL -> Unit
+                WidgetSurfaceStyle.LIQUID_GLASS -> {
+                    val topSheen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(
+                            0f, 0f, 0f, h * 0.56f,
+                            intArrayOf(
+                                withAlpha(AndroidColor.WHITE, if (dark) 0.26f else 0.46f),
+                                withAlpha(AndroidColor.WHITE, if (dark) 0.06f else 0.14f),
+                                AndroidColor.TRANSPARENT
+                            ),
+                            floatArrayOf(0f, 0.42f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawRoundRect(rect, r, r, topSheen)
+                }
+                WidgetSurfaceStyle.SCULPTED_3D -> {
+                    val depthSheen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(
+                            0f, 0f, w.toFloat(), h.toFloat(),
+                            intArrayOf(
+                                withAlpha(AndroidColor.WHITE, if (dark) 0.30f else 0.55f),
+                                AndroidColor.TRANSPARENT,
+                                withAlpha(0xFF000000.toInt(), if (dark) 0.34f else 0.16f)
+                            ),
+                            floatArrayOf(0f, 0.48f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawRoundRect(rect, r, r, depthSheen)
+
+                    val innerBevel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        this.style = Paint.Style.STROKE
+                        strokeWidth = 4.0f
+                        shader = LinearGradient(
+                            0f, 0f, 0f, h.toFloat(),
+                            withAlpha(AndroidColor.WHITE, if (dark) 0.44f else 0.78f),
+                            withAlpha(0xFF000000.toInt(), if (dark) 0.32f else 0.12f),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    val innerRect = RectF(rect.left + 2.5f, rect.top + 2.5f, rect.right - 2.5f, rect.bottom - 2.5f)
+                    canvas.drawRoundRect(innerRect, (r - 2.5f).coerceAtLeast(4f), (r - 2.5f).coerceAtLeast(4f), innerBevel)
+                }
+                WidgetSurfaceStyle.FROSTED_DIALOG -> {
+                    val frostVeil = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(
+                            0f, 0f, w.toFloat(), h.toFloat(),
+                            withAlpha(AndroidColor.WHITE, if (dark) 0.14f else 0.36f),
+                            withAlpha(AndroidColor.WHITE, if (dark) 0.03f else 0.10f),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawRoundRect(rect, r, r, frostVeil)
+                }
+            }
+
+            canvas.restore()
+
+            // 4. Crisp Rim Border
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                strokeWidth = when (cfg.surfaceStyle) {
+                    WidgetSurfaceStyle.FLAT_MINIMAL -> 1.5f
+                    WidgetSurfaceStyle.SCULPTED_3D -> 2.5f
+                    else -> 2.0f
+                }
+                shader = when (cfg.surfaceStyle) {
+                    WidgetSurfaceStyle.FLAT_MINIMAL -> LinearGradient(
+                        0f, 0f, w.toFloat(), h.toFloat(),
+                        withAlpha(if (dark) AndroidColor.WHITE else 0xFF0F172A.toInt(), if (dark) 0.20f else 0.14f),
+                        withAlpha(if (dark) AndroidColor.WHITE else 0xFF0F172A.toInt(), if (dark) 0.10f else 0.08f),
+                        Shader.TileMode.CLAMP
+                    )
+                    WidgetSurfaceStyle.FROSTED_DIALOG -> {
+                        val cTop = if (cfg.tintMode != WidgetTintMode.PURE_GLASS) {
+                            withAlpha(tintArgb, if (dark) 0.62f else 0.50f)
+                        } else {
+                            withAlpha(AndroidColor.WHITE, if (dark) 0.42f else 0.85f)
+                        }
+                        val cBot = withAlpha(AndroidColor.WHITE, if (dark) 0.22f else 0.72f)
+                        LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), cTop, cBot, Shader.TileMode.CLAMP)
+                    }
+                    else -> LinearGradient(
+                        0f, 0f, w.toFloat(), h.toFloat(),
+                        withAlpha(AndroidColor.WHITE, if (dark) 0.65f else 0.90f),
+                        withAlpha(if (cfg.tintMode != WidgetTintMode.PURE_GLASS) tintArgb else AndroidColor.WHITE, if (dark) 0.30f else 0.42f),
                         Shader.TileMode.CLAMP
                     )
                 }
             }
-            canvas.drawRoundRect(rect, radius, radius, rimPaint)
-        }
+            canvas.drawRoundRect(rect, r, r, borderPaint)
 
-        plateCache.put(cacheKey, bmp)
-        return bmp
+            plateCache.put(cacheKey, bmp)
+            bmp
+        } catch (_: Throwable) {
+            safeFallbackBitmap()
+        }
     }
 
-    /**
-     * Renders crisp, high-contrast vector buttons for all 5 Modern Button Sets.
-     */
-    fun renderVectorIcon(
-        glyph: WidgetVectorGlyph,
-        tintArgb: Int,
-        sizePx: Int = 64,
-        buttonStyle: WidgetButtonStyle = WidgetButtonStyle.LIQUID_RING,
-        isHeroPlay: Boolean = false,
-        bgArgb: Int? = null,
-        ringStrokeArgb: Int? = null,
-        glowArgb: Int? = null
+    fun renderEdgeHeroArt(
+        artBitmap: Bitmap?,
+        widthPx: Int,
+        heightPx: Int,
+        topCornerPx: Float,
+        fadeToArgb: Int
     ): Bitmap {
-        val s = sizePx.coerceIn(40, 108)
-        val cacheKey = "${glyph.ordinal}_${tintArgb}_${s}_${buttonStyle.ordinal}_${isHeroPlay}_${bgArgb}_${ringStrokeArgb}_${glowArgb}"
-        iconCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+        return try {
+            val w = widthPx.coerceIn(120, 260)
+            val h = heightPx.coerceIn(84, 176)
+            val safeCorner = topCornerPx.coerceIn(0f, minOf(w, h) * 0.48f)
+            val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+            val artToken = safeArt?.let { "${System.identityHashCode(it)}_${it.width}x${it.height}" } ?: "none"
+            val cacheKey = "$w|$h|${safeCorner.roundToInt()}|$fadeToArgb|$artToken"
 
-        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-        val c = AndroidCanvas(bmp)
-        val cx = s * 0.5f
-        val cy = s * 0.5f
+            heroArtCache.get(cacheKey)?.takeIf { !it.isRecycled && it.width == w && it.height == h }?.let { return it }
 
-        if (glowArgb != null) {
-            val gp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    cx, cy, s * 0.50f,
-                    intArrayOf(withAlpha(glowArgb, if (buttonStyle == WidgetButtonStyle.NEON_GLOW) 0.66f else 0.44f), AndroidColor.TRANSPARENT),
-                    floatArrayOf(0.20f, 1f),
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = AndroidCanvas(bmp)
+            val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
+            val radii = floatArrayOf(safeCorner, safeCorner, safeCorner, safeCorner, 0f, 0f, 0f, 0f)
+            val clip = AndroidPath().apply { addRoundRect(rect, radii, AndroidPath.Direction.CW) }
+
+            c.save()
+            c.clipPath(clip)
+            if (safeArt != null) {
+                val src = centerCropRect(safeArt.width, safeArt.height, w, h)
+                c.drawBitmap(safeArt, src, rect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            } else {
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), 0xFF1E293B.toInt(), fadeToArgb, Shader.TileMode.CLAMP)
+                }
+                c.drawRect(rect, p)
+            }
+            val fadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, h * 0.58f, 0f, h.toFloat(),
+                    intArrayOf(AndroidColor.TRANSPARENT, withAlpha(fadeToArgb, 0.55f), withAlpha(fadeToArgb, 0.92f)),
+                    floatArrayOf(0f, 0.68f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }
-            c.drawCircle(cx, cy, s * 0.50f, gp)
+            c.drawRect(0f, h * 0.58f, w.toFloat(), h.toFloat(), fadePaint)
+            c.restore()
+
+            heroArtCache.put(cacheKey, bmp)
+            bmp
+        } catch (_: Throwable) {
+            safeFallbackBitmap()
         }
+    }
 
-        val hasContainer = bgArgb != null || ringStrokeArgb != null
-        val btnR = s * 0.42f
-        val containerRect = RectF(cx - btnR, cy - btnR, cx + btnR, cy + btnR)
-        val squircleRadius = s * 0.25f
+    fun renderControlGlyph(
+        glyph: WidgetVectorGlyph,
+        controlStyle: WidgetControlStyle,
+        tintArgb: Int,
+        widthPx: Int = 52,
+        heightPx: Int = 52,
+        bgArgb: Int? = null,
+        ringArgb: Int? = null,
+        glowArgb: Int? = null,
+        isCapsule: Boolean = false
+    ): Bitmap {
+        return try {
+            val w = widthPx.coerceIn(32, 92)
+            val h = heightPx.coerceIn(32, 68)
+            val cacheKey = "${glyph.ordinal}|${controlStyle.ordinal}|$tintArgb|$w|$h|${bgArgb ?: 0}|${ringArgb ?: 0}|${glowArgb ?: 0}|$isCapsule"
+            glyphCache.get(cacheKey)?.takeIf { !it.isRecycled && it.width == w && it.height == h }?.let { return it }
 
-        if (bgArgb != null && !(isHeroPlay && buttonStyle == WidgetButtonStyle.MINIMAL_GLASS)) {
-            val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = bgArgb
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = AndroidCanvas(bmp)
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val minDim = minOf(w, h).toFloat()
+
+            if (glowArgb != null) {
+                val gp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        cx, cy, (minDim * 0.50f).coerceAtLeast(4f),
+                        intArrayOf(withAlpha(glowArgb, 0.48f), AndroidColor.TRANSPARENT),
+                        floatArrayOf(0.25f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                c.drawCircle(cx, cy, minDim * 0.50f, gp)
+            }
+
+            val pad = minDim * 0.08f
+            val pillRect = RectF(pad, pad, w - pad, h - pad)
+            val pillRad = minDim * 0.44f
+
+            if (bgArgb != null) {
+                val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = bgArgb
+                    this.style = Paint.Style.FILL
+                }
+                if (isCapsule && w > h) {
+                    c.drawRoundRect(pillRect, pillRad, pillRad, bp)
+                } else {
+                    c.drawCircle(cx, cy, minDim * 0.42f, bp)
+                }
+            }
+
+            if (ringArgb != null) {
+                val rp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = ringArgb
+                    this.style = Paint.Style.STROKE
+                    strokeWidth = if (controlStyle == WidgetControlStyle.RING_HALO) minDim * 0.06f else minDim * 0.036f
+                }
+                if (isCapsule && w > h) {
+                    c.drawRoundRect(pillRect, pillRad, pillRad, rp)
+                } else {
+                    c.drawCircle(cx, cy, minDim * 0.42f, rp)
+                }
+            }
+
+            val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = tintArgb
                 this.style = Paint.Style.FILL
             }
-            if (isHeroPlay && buttonStyle == WidgetButtonStyle.CERAMIC_SQUIRCLE) {
-                c.drawRoundRect(containerRect, squircleRadius, squircleRadius, bp)
-            } else if (isHeroPlay && buttonStyle == WidgetButtonStyle.SOLID_CAPSULE) {
-                val capRect = RectF(s * 0.05f, cy - s * 0.36f, s * 0.95f, cy + s * 0.36f)
-                c.drawRoundRect(capRect, s * 0.36f, s * 0.36f, bp)
-            } else {
-                c.drawCircle(cx, cy, btnR, bp)
+            val strokeWidthRatio = when (controlStyle) {
+                WidgetControlStyle.RING_HALO, WidgetControlStyle.MINIMAL_PURE -> 0.072f
+                WidgetControlStyle.SOLID_STUDIO, WidgetControlStyle.NEO_CAPSULE -> 0.10f
+                else -> 0.085f
             }
-        }
-
-        if (ringStrokeArgb != null && !(isHeroPlay && buttonStyle == WidgetButtonStyle.MINIMAL_GLASS)) {
-            val rp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = ringStrokeArgb
+            val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = tintArgb
                 this.style = Paint.Style.STROKE
-                strokeWidth = s * (if (buttonStyle == WidgetButtonStyle.LIQUID_RING || buttonStyle == WidgetButtonStyle.NEON_GLOW) 0.044f else 0.032f)
+                strokeWidth = minDim * strokeWidthRatio
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
             }
-            if (isHeroPlay && buttonStyle == WidgetButtonStyle.CERAMIC_SQUIRCLE) {
-                c.drawRoundRect(containerRect, squircleRadius, squircleRadius, rp)
-            } else if (isHeroPlay && buttonStyle == WidgetButtonStyle.SOLID_CAPSULE) {
-                val capRect = RectF(s * 0.05f, cy - s * 0.36f, s * 0.95f, cy + s * 0.36f)
-                c.drawRoundRect(capRect, s * 0.36f, s * 0.36f, rp)
-            } else {
-                c.drawCircle(cx, cy, btnR, rp)
-            }
-        }
 
-        val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = tintArgb
-            this.style = Paint.Style.FILL
-        }
-        val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = tintArgb
-            this.style = Paint.Style.STROKE
-            strokeWidth = s * 0.088f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
+            val iconScale = if (bgArgb != null || ringArgb != null) 0.48f else 0.64f
+            val iw = minDim * iconScale
+            val ih = minDim * iconScale
+            val left = cx - iw * 0.5f
+            val top = cy - ih * 0.5f
 
-        val glyphScale = when {
-            isHeroPlay && buttonStyle == WidgetButtonStyle.MINIMAL_GLASS -> 0.72f
-            hasContainer -> 0.48f
-            else -> 0.66f
-        }
-        val w = s * glyphScale
-        val h = s * glyphScale
-        val left = cx - w * 0.5f
-        val top = cy - h * 0.5f
-
-        when (glyph) {
-            WidgetVectorGlyph.PLAY -> {
-                val p = AndroidPath().apply {
-                    moveTo(left + w * 0.22f, top + h * 0.10f)
-                    lineTo(left + w * 0.90f, top + h * 0.50f)
-                    lineTo(left + w * 0.22f, top + h * 0.90f)
-                    close()
+            when (glyph) {
+                WidgetVectorGlyph.PLAY -> {
+                    val p = AndroidPath().apply {
+                        moveTo(left + iw * 0.22f, top + ih * 0.10f)
+                        lineTo(left + iw * 0.90f, top + ih * 0.50f)
+                        lineTo(left + iw * 0.22f, top + ih * 0.90f)
+                        close()
+                    }
+                    c.drawPath(p, if (controlStyle == WidgetControlStyle.RING_HALO) strokeP else fillP)
                 }
-                c.drawPath(p, fillP)
-            }
-            WidgetVectorGlyph.PAUSE -> {
-                val barW = w * 0.25f
-                val r = barW * 0.45f
-                c.drawRoundRect(RectF(left + w * 0.17f, top + h * 0.13f, left + w * 0.17f + barW, top + h * 0.87f), r, r, fillP)
-                c.drawRoundRect(RectF(left + w * 0.83f - barW, top + h * 0.13f, left + w * 0.83f, top + h * 0.87f), r, r, fillP)
-            }
-            WidgetVectorGlyph.PREV -> {
-                if (buttonStyle == WidgetButtonStyle.SOLID_CAPSULE || buttonStyle == WidgetButtonStyle.CERAMIC_SQUIRCLE) {
-                    val barW = w * 0.15f
-                    c.drawRoundRect(RectF(left + w * 0.12f, top + h * 0.18f, left + w * 0.12f + barW, top + h * 0.82f), barW / 2f, barW / 2f, fillP)
+                WidgetVectorGlyph.PAUSE -> {
+                    val barW = iw * 0.24f
+                    val br = barW * 0.45f
+                    c.drawRoundRect(RectF(left + iw * 0.18f, top + ih * 0.14f, left + iw * 0.18f + barW, top + ih * 0.86f), br, br, fillP)
+                    c.drawRoundRect(RectF(left + iw * 0.82f - barW, top + ih * 0.14f, left + iw * 0.82f, top + ih * 0.86f), br, br, fillP)
+                }
+                WidgetVectorGlyph.PREV -> {
+                    when (controlStyle) {
+                        WidgetControlStyle.SOLID_STUDIO, WidgetControlStyle.NEO_CAPSULE -> {
+                            val barW = iw * 0.15f
+                            c.drawRoundRect(RectF(left + iw * 0.10f, top + ih * 0.18f, left + iw * 0.10f + barW, top + ih * 0.82f), barW / 2f, barW / 2f, fillP)
+                            val tri = AndroidPath().apply {
+                                moveTo(left + iw * 0.88f, top + ih * 0.16f)
+                                lineTo(left + iw * 0.28f, top + ih * 0.50f)
+                                lineTo(left + iw * 0.88f, top + ih * 0.84f)
+                                close()
+                            }
+                            c.drawPath(tri, fillP)
+                        }
+                        WidgetControlStyle.MINIMAL_PURE -> {
+                            c.drawLine(left + iw * 0.16f, top + ih * 0.22f, left + iw * 0.16f, top + ih * 0.78f, strokeP)
+                            c.drawLine(left + iw * 0.78f, top + ih * 0.20f, left + iw * 0.36f, cy, strokeP)
+                            c.drawLine(left + iw * 0.36f, cy, left + iw * 0.78f, top + ih * 0.80f, strokeP)
+                        }
+                        else -> {
+                            val t1 = AndroidPath().apply {
+                                moveTo(left + iw * 0.52f, top + ih * 0.18f)
+                                lineTo(left + iw * 0.08f, cy)
+                                lineTo(left + iw * 0.52f, top + ih * 0.82f)
+                                close()
+                            }
+                            val t2 = AndroidPath().apply {
+                                moveTo(left + iw * 0.92f, top + ih * 0.18f)
+                                lineTo(left + iw * 0.48f, cy)
+                                lineTo(left + iw * 0.92f, top + ih * 0.82f)
+                                close()
+                            }
+                            c.drawPath(t1, fillP)
+                            c.drawPath(t2, fillP)
+                        }
+                    }
+                }
+                WidgetVectorGlyph.NEXT -> {
+                    when (controlStyle) {
+                        WidgetControlStyle.SOLID_STUDIO, WidgetControlStyle.NEO_CAPSULE -> {
+                            val barW = iw * 0.15f
+                            c.drawRoundRect(RectF(left + iw * 0.90f - barW, top + ih * 0.18f, left + iw * 0.90f, top + ih * 0.82f), barW / 2f, barW / 2f, fillP)
+                            val tri = AndroidPath().apply {
+                                moveTo(left + iw * 0.12f, top + ih * 0.16f)
+                                lineTo(left + iw * 0.72f, top + ih * 0.50f)
+                                lineTo(left + iw * 0.12f, top + ih * 0.84f)
+                                close()
+                            }
+                            c.drawPath(tri, fillP)
+                        }
+                        WidgetControlStyle.MINIMAL_PURE -> {
+                            c.drawLine(left + iw * 0.84f, top + ih * 0.22f, left + iw * 0.84f, top + ih * 0.78f, strokeP)
+                            c.drawLine(left + iw * 0.22f, top + ih * 0.20f, left + iw * 0.64f, cy, strokeP)
+                            c.drawLine(left + iw * 0.64f, cy, left + iw * 0.22f, top + ih * 0.80f, strokeP)
+                        }
+                        else -> {
+                            val t1 = AndroidPath().apply {
+                                moveTo(left + iw * 0.08f, top + ih * 0.18f)
+                                lineTo(left + iw * 0.52f, cy)
+                                lineTo(left + iw * 0.08f, top + ih * 0.82f)
+                                close()
+                            }
+                            val t2 = AndroidPath().apply {
+                                moveTo(left + iw * 0.48f, top + ih * 0.18f)
+                                lineTo(left + iw * 0.92f, cy)
+                                lineTo(left + iw * 0.48f, top + ih * 0.82f)
+                                close()
+                            }
+                            c.drawPath(t1, fillP)
+                            c.drawPath(t2, fillP)
+                        }
+                    }
+                }
+                WidgetVectorGlyph.HEART_ON, WidgetVectorGlyph.HEART_OFF -> {
+                    val hp = AndroidPath().apply {
+                        moveTo(left + iw * 0.50f, top + ih * 0.88f)
+                        cubicTo(left + iw * 0.12f, top + ih * 0.62f, left + iw * 0.04f, top + ih * 0.42f, left + iw * 0.04f, top + ih * 0.28f)
+                        cubicTo(left + iw * 0.04f, top + ih * 0.12f, left + iw * 0.18f, top + ih * 0.06f, left + iw * 0.30f, top + ih * 0.06f)
+                        cubicTo(left + iw * 0.40f, top + ih * 0.06f, left + iw * 0.46f, top + ih * 0.14f, left + iw * 0.50f, top + ih * 0.22f)
+                        cubicTo(left + iw * 0.54f, top + ih * 0.14f, left + iw * 0.60f, top + ih * 0.06f, left + iw * 0.70f, top + ih * 0.06f)
+                        cubicTo(left + iw * 0.82f, top + ih * 0.06f, left + iw * 0.96f, top + ih * 0.12f, left + iw * 0.96f, top + ih * 0.28f)
+                        cubicTo(left + iw * 0.96f, top + ih * 0.42f, left + iw * 0.88f, top + ih * 0.62f, left + iw * 0.50f, top + ih * 0.88f)
+                        close()
+                    }
+                    c.drawPath(hp, if (glyph == WidgetVectorGlyph.HEART_ON) fillP else strokeP)
+                }
+                WidgetVectorGlyph.SHUFFLE -> {
+                    strokeP.strokeWidth = minDim * 0.072f
+                    val p1 = AndroidPath().apply {
+                        moveTo(left + iw * 0.10f, top + ih * 0.28f)
+                        lineTo(left + iw * 0.34f, top + ih * 0.28f)
+                        lineTo(left + iw * 0.66f, top + ih * 0.72f)
+                        lineTo(left + iw * 0.88f, top + ih * 0.72f)
+                    }
+                    val p2 = AndroidPath().apply {
+                        moveTo(left + iw * 0.10f, top + ih * 0.72f)
+                        lineTo(left + iw * 0.34f, top + ih * 0.72f)
+                        lineTo(left + iw * 0.66f, top + ih * 0.28f)
+                        lineTo(left + iw * 0.88f, top + ih * 0.28f)
+                    }
+                    c.drawPath(p1, strokeP)
+                    c.drawPath(p2, strokeP)
+                    c.drawLine(left + iw * 0.76f, top + ih * 0.16f, left + iw * 0.90f, top + ih * 0.28f, strokeP)
+                    c.drawLine(left + iw * 0.76f, top + ih * 0.40f, left + iw * 0.90f, top + ih * 0.28f, strokeP)
+                    c.drawLine(left + iw * 0.76f, top + ih * 0.60f, left + iw * 0.90f, top + ih * 0.72f, strokeP)
+                    c.drawLine(left + iw * 0.76f, top + ih * 0.84f, left + iw * 0.90f, top + ih * 0.72f, strokeP)
+                }
+                WidgetVectorGlyph.REPEAT, WidgetVectorGlyph.REPEAT_ONE -> {
+                    strokeP.strokeWidth = minDim * 0.072f
+                    val p1 = AndroidPath().apply {
+                        moveTo(left + iw * 0.18f, top + ih * 0.52f)
+                        lineTo(left + iw * 0.18f, top + ih * 0.28f)
+                        lineTo(left + iw * 0.82f, top + ih * 0.28f)
+                    }
+                    val p2 = AndroidPath().apply {
+                        moveTo(left + iw * 0.82f, top + ih * 0.48f)
+                        lineTo(left + iw * 0.82f, top + ih * 0.72f)
+                        lineTo(left + iw * 0.18f, top + ih * 0.72f)
+                    }
+                    c.drawPath(p1, strokeP)
+                    c.drawPath(p2, strokeP)
+                    c.drawLine(left + iw * 0.70f, top + ih * 0.16f, left + iw * 0.85f, top + ih * 0.28f, strokeP)
+                    c.drawLine(left + iw * 0.70f, top + ih * 0.40f, left + iw * 0.85f, top + ih * 0.28f, strokeP)
+                    c.drawLine(left + iw * 0.30f, top + ih * 0.60f, left + iw * 0.15f, top + ih * 0.72f, strokeP)
+                    c.drawLine(left + iw * 0.30f, top + ih * 0.84f, left + iw * 0.15f, top + ih * 0.72f, strokeP)
+                    if (glyph == WidgetVectorGlyph.REPEAT_ONE) {
+                        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = tintArgb
+                            textSize = ih * 0.38f
+                            textAlign = Paint.Align.CENTER
+                            isFakeBoldText = true
+                        }
+                        c.drawText("1", cx, cy + ih * 0.14f, tp)
+                    }
+                }
+                WidgetVectorGlyph.VOL_DOWN -> {
+                    strokeP.strokeWidth = minDim * 0.088f
+                    c.drawLine(left + iw * 0.18f, cy, left + iw * 0.82f, cy, strokeP)
+                }
+                WidgetVectorGlyph.VOL_UP -> {
+                    strokeP.strokeWidth = minDim * 0.088f
+                    c.drawLine(left + iw * 0.18f, cy, left + iw * 0.82f, cy, strokeP)
+                    c.drawLine(cx, top + ih * 0.18f, cx, top + ih * 0.82f, strokeP)
+                }
+                WidgetVectorGlyph.AUDIO_OUTPUT -> {
+                    strokeP.strokeWidth = minDim * 0.072f
+                    c.drawArc(RectF(left + iw * 0.12f, top + ih * 0.12f, left + iw * 0.88f, top + ih * 0.88f), 145f, 250f, false, strokeP)
+                    c.drawArc(RectF(left + iw * 0.28f, top + ih * 0.28f, left + iw * 0.72f, top + ih * 0.72f), 150f, 240f, false, strokeP)
                     val tri = AndroidPath().apply {
-                        moveTo(left + w * 0.86f, top + h * 0.16f)
-                        lineTo(left + w * 0.30f, top + h * 0.50f)
-                        lineTo(left + w * 0.86f, top + h * 0.84f)
+                        moveTo(cx, top + ih * 0.56f)
+                        lineTo(left + iw * 0.32f, top + ih * 0.88f)
+                        lineTo(left + iw * 0.68f, top + ih * 0.88f)
                         close()
                     }
                     c.drawPath(tri, fillP)
-                } else {
-                    val t1 = AndroidPath().apply {
-                        moveTo(left + w * 0.52f, top + h * 0.16f)
-                        lineTo(left + w * 0.08f, top + h * 0.50f)
-                        lineTo(left + w * 0.52f, top + h * 0.84f)
-                        close()
-                    }
-                    val t2 = AndroidPath().apply {
-                        moveTo(left + w * 0.92f, top + h * 0.16f)
-                        lineTo(left + w * 0.48f, top + h * 0.50f)
-                        lineTo(left + w * 0.92f, top + h * 0.84f)
-                        close()
-                    }
-                    c.drawPath(t1, fillP)
-                    c.drawPath(t2, fillP)
                 }
             }
-            WidgetVectorGlyph.NEXT -> {
-                if (buttonStyle == WidgetButtonStyle.SOLID_CAPSULE || buttonStyle == WidgetButtonStyle.CERAMIC_SQUIRCLE) {
-                    val barW = w * 0.15f
-                    c.drawRoundRect(RectF(left + w * 0.88f - barW, top + h * 0.18f, left + w * 0.88f, top + h * 0.82f), barW / 2f, barW / 2f, fillP)
-                    val tri = AndroidPath().apply {
-                        moveTo(left + w * 0.14f, top + h * 0.16f)
-                        lineTo(left + w * 0.70f, top + h * 0.50f)
-                        lineTo(left + w * 0.14f, top + h * 0.84f)
-                        close()
-                    }
-                    c.drawPath(tri, fillP)
-                } else {
-                    val t1 = AndroidPath().apply {
-                        moveTo(left + w * 0.08f, top + h * 0.16f)
-                        lineTo(left + w * 0.52f, top + h * 0.50f)
-                        lineTo(left + w * 0.08f, top + h * 0.84f)
-                        close()
-                    }
-                    val t2 = AndroidPath().apply {
-                        moveTo(left + w * 0.48f, top + h * 0.16f)
-                        lineTo(left + w * 0.92f, top + h * 0.50f)
-                        lineTo(left + w * 0.48f, top + h * 0.84f)
-                        close()
-                    }
-                    c.drawPath(t1, fillP)
-                    c.drawPath(t2, fillP)
-                }
-            }
-            WidgetVectorGlyph.HEART_ON, WidgetVectorGlyph.HEART_OFF -> {
-                val hp = AndroidPath().apply {
-                    moveTo(left + w * 0.50f, top + h * 0.88f)
-                    cubicTo(left + w * 0.12f, top + h * 0.62f, left + w * 0.04f, top + h * 0.42f, left + w * 0.04f, top + h * 0.28f)
-                    cubicTo(left + w * 0.04f, top + h * 0.12f, left + w * 0.18f, top + h * 0.06f, left + w * 0.30f, top + h * 0.06f)
-                    cubicTo(left + w * 0.40f, top + h * 0.06f, left + w * 0.46f, top + h * 0.14f, left + w * 0.50f, top + h * 0.22f)
-                    cubicTo(left + w * 0.54f, top + h * 0.14f, left + w * 0.60f, top + h * 0.06f, left + w * 0.70f, top + h * 0.06f)
-                    cubicTo(left + w * 0.82f, top + h * 0.06f, left + w * 0.96f, top + h * 0.12f, left + w * 0.96f, top + h * 0.28f)
-                    cubicTo(left + w * 0.96f, top + h * 0.42f, left + w * 0.88f, top + h * 0.62f, left + w * 0.50f, top + h * 0.88f)
-                    close()
-                }
-                c.drawPath(hp, if (glyph == WidgetVectorGlyph.HEART_ON) fillP else strokeP)
-            }
-            WidgetVectorGlyph.SHUFFLE -> {
-                strokeP.strokeWidth = s * 0.075f
-                val p1 = AndroidPath().apply {
-                    moveTo(left + w * 0.10f, top + h * 0.28f)
-                    lineTo(left + w * 0.34f, top + h * 0.28f)
-                    lineTo(left + w * 0.66f, top + h * 0.72f)
-                    lineTo(left + w * 0.88f, top + h * 0.72f)
-                }
-                val p2 = AndroidPath().apply {
-                    moveTo(left + w * 0.10f, top + h * 0.72f)
-                    lineTo(left + w * 0.34f, top + h * 0.72f)
-                    lineTo(left + w * 0.66f, top + h * 0.28f)
-                    lineTo(left + w * 0.88f, top + h * 0.28f)
-                }
-                c.drawPath(p1, strokeP)
-                c.drawPath(p2, strokeP)
-                c.drawLine(left + w * 0.76f, top + h * 0.16f, left + w * 0.90f, top + h * 0.28f, strokeP)
-                c.drawLine(left + w * 0.76f, top + h * 0.40f, left + w * 0.90f, top + h * 0.28f, strokeP)
-                c.drawLine(left + w * 0.76f, top + h * 0.60f, left + w * 0.90f, top + h * 0.72f, strokeP)
-                c.drawLine(left + w * 0.76f, top + h * 0.84f, left + w * 0.90f, top + h * 0.72f, strokeP)
-            }
-            WidgetVectorGlyph.REPEAT, WidgetVectorGlyph.REPEAT_ONE -> {
-                strokeP.strokeWidth = s * 0.075f
-                val p1 = AndroidPath().apply {
-                    moveTo(left + w * 0.18f, top + h * 0.52f)
-                    lineTo(left + w * 0.18f, top + h * 0.28f)
-                    lineTo(left + w * 0.82f, top + h * 0.28f)
-                }
-                val p2 = AndroidPath().apply {
-                    moveTo(left + w * 0.82f, top + h * 0.48f)
-                    lineTo(left + w * 0.82f, top + h * 0.72f)
-                    lineTo(left + w * 0.18f, top + h * 0.72f)
-                }
-                c.drawPath(p1, strokeP)
-                c.drawPath(p2, strokeP)
-                c.drawLine(left + w * 0.70f, top + h * 0.16f, left + w * 0.85f, top + h * 0.28f, strokeP)
-                c.drawLine(left + w * 0.70f, top + h * 0.40f, left + w * 0.85f, top + h * 0.28f, strokeP)
-                c.drawLine(left + w * 0.30f, top + h * 0.60f, left + w * 0.15f, top + h * 0.72f, strokeP)
-                c.drawLine(left + w * 0.30f, top + h * 0.84f, left + w * 0.15f, top + h * 0.72f, strokeP)
-                if (glyph == WidgetVectorGlyph.REPEAT_ONE) {
-                    val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = tintArgb
-                        textSize = h * 0.38f
-                        textAlign = Paint.Align.CENTER
-                        isFakeBoldText = true
-                    }
-                    c.drawText("1", cx, cy + h * 0.14f, tp)
-                }
-            }
-            WidgetVectorGlyph.WAVE_BADGE -> {
-                val heights = floatArrayOf(0.28f, 0.64f, 0.94f, 0.54f, 0.32f)
-                val barW = w * 0.11f
-                val gap = (w - barW * heights.size) / (heights.size - 1)
-                for (i in heights.indices) {
-                    val bh = h * heights[i]
-                    val bx = left + i * (barW + gap)
-                    c.drawRoundRect(RectF(bx, cy - bh / 2f, bx + barW, cy + bh / 2f), barW / 2f, barW / 2f, fillP)
-                }
-            }
-            WidgetVectorGlyph.VOL_DOWN -> {
-                strokeP.strokeWidth = s * 0.088f
-                c.drawLine(left + w * 0.20f, cy, left + w * 0.80f, cy, strokeP)
-            }
-            WidgetVectorGlyph.VOL_UP -> {
-                strokeP.strokeWidth = s * 0.088f
-                c.drawLine(left + w * 0.20f, cy, left + w * 0.80f, cy, strokeP)
-                c.drawLine(cx, top + h * 0.20f, cx, top + h * 0.80f, strokeP)
-            }
-            WidgetVectorGlyph.AUDIO_OUTPUT -> {
-                strokeP.strokeWidth = s * 0.075f
-                c.drawArc(RectF(left + w * 0.12f, top + h * 0.12f, left + w * 0.88f, top + h * 0.88f), 145f, 250f, false, strokeP)
-                c.drawArc(RectF(left + w * 0.28f, top + h * 0.28f, left + w * 0.72f, top + h * 0.72f), 150f, 240f, false, strokeP)
-                val tri = AndroidPath().apply {
-                    moveTo(cx, top + h * 0.56f)
-                    lineTo(left + w * 0.32f, top + h * 0.88f)
-                    lineTo(left + w * 0.68f, top + h * 0.88f)
-                    close()
-                }
-                c.drawPath(tri, fillP)
-            }
+
+            glyphCache.put(cacheKey, bmp)
+            bmp
+        } catch (_: Throwable) {
+            safeFallbackBitmap()
         }
-        iconCache.put(cacheKey, bmp)
-        return bmp
     }
 
+    // Progress bar is ultra-lightweight (~10 KB) and always freshly drawn on the 1-second live tick
     fun renderProgressBar(
         progressStyle: WidgetProgressStyle,
         fraction: Float,
         accentArgb: Int,
         trackArgb: Int,
+        barOpacity: Float,
         isDark: Boolean,
-        widthPx: Int = 260,
-        heightPx: Int = 26,
+        widthPx: Int = 200,
+        heightPx: Int = 18,
         seed: Long = 42L
     ): Bitmap {
-        val w = widthPx.coerceIn(140, 320)
-        val h = heightPx.coerceIn(14, 36)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = AndroidCanvas(bmp)
-        val frac = fraction.coerceIn(0f, 1f)
-        val cy = h * 0.5f
+        return try {
+            val w = widthPx.coerceIn(120, 220)
+            val h = heightPx.coerceIn(12, 24)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = AndroidCanvas(bmp)
+            val frac = fraction.coerceIn(0f, 1f)
+            val op = barOpacity.coerceIn(0.15f, 1f)
+            val cy = h * 0.5f
 
-        when (progressStyle) {
-            WidgetProgressStyle.WAVEFORM_BARS -> {
-                val count = 34
-                val gap = 3.2f
-                val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(2.4f)
-                val filledCount = (frac * count).roundToInt()
-                val activeP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentArgb }
-                val inactiveP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = trackArgb }
+            val effAccent = withAlpha(accentArgb, op)
+            val effTrack = withAlpha(trackArgb, (op * 0.42f).coerceIn(0.08f, 0.55f))
 
-                var s = abs(seed * 31L + 7L).toInt()
-                for (i in 0 until count) {
-                    s = (s * 1103515245 + 12345) and 0x7fffffff
-                    val amp = 0.24f + ((s % 76) / 100f)
-                    val bh = (h * 0.88f * amp).coerceAtLeast(4f)
-                    val x = i * (barW + gap)
-                    c.drawRoundRect(
-                        RectF(x, cy - bh / 2f, x + barW, cy + bh / 2f),
-                        barW / 2f, barW / 2f,
-                        if (i <= filledCount) activeP else inactiveP
-                    )
-                }
-            }
-            WidgetProgressStyle.GLASS_ORB -> {
-                val padX = h * 0.44f
-                val trackH = (h * 0.26f).coerceIn(5f, 8f)
-                val usableW = (w - padX * 2f).coerceAtLeast(10f)
-                val orbX = padX + usableW * frac
-
-                val trackP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = trackArgb }
-                c.drawRoundRect(RectF(padX, cy - trackH / 2f, w - padX, cy + trackH / 2f), trackH / 2f, trackH / 2f, trackP)
-
-                val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    shader = LinearGradient(padX, cy, orbX.coerceAtLeast(padX + 2f), cy, withAlpha(AndroidColor.WHITE, 0.92f), accentArgb, Shader.TileMode.CLAMP)
-                }
-                c.drawRoundRect(RectF(padX, cy - trackH / 2f, orbX, cy + trackH / 2f), trackH / 2f, trackH / 2f, fillP)
-
-                val orbR = h * 0.38f
-                val orbBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (isDark) 0xDD0F172A.toInt() else 0xF0FFFFFF.toInt()
-                }
-                val orbRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = 2.4f
-                    color = AndroidColor.WHITE
-                }
-                c.drawCircle(orbX, cy, orbR, orbBg)
-                c.drawCircle(orbX, cy, orbR, orbRim)
-            }
-            WidgetProgressStyle.SLEEK_PILL, WidgetProgressStyle.VOLUME_PILL -> {
-                val padX = 4f
-                val barH = (h * 0.46f).coerceIn(6f, 12f)
-                val usableW = (w - padX * 2f).coerceAtLeast(10f)
-                val fillEnd = padX + usableW * frac
-
-                val trackP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = trackArgb }
-                c.drawRoundRect(RectF(padX, cy - barH / 2f, w - padX, cy + barH / 2f), barH / 2f, barH / 2f, trackP)
-
-                if (fillEnd > padX + 2f) {
-                    val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        shader = LinearGradient(padX, cy, fillEnd, cy, accentArgb, withAlpha(AndroidColor.WHITE, 0.94f), Shader.TileMode.CLAMP)
+            when (progressStyle) {
+                WidgetProgressStyle.WAVEFORM_BARS -> {
+                    val count = 30
+                    val gap = 2.6f
+                    val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(2.0f)
+                    val filledCount = (frac * count).roundToInt()
+                    val activeP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effAccent }
+                    val inactiveP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effTrack }
+                    var s = abs((seed * 31L + 7L).toInt())
+                    for (i in 0 until count) {
+                        s = (s * 1103515245 + 12345) and 0x7fffffff
+                        val amp = 0.24f + ((s % 74) / 100f)
+                        val bh = (h * 0.88f * amp).coerceAtLeast(3.5f)
+                        val x = i * (barW + gap)
+                        c.drawRoundRect(
+                            RectF(x, cy - bh / 2f, x + barW, cy + bh / 2f),
+                            barW / 2f, barW / 2f,
+                            if (i <= filledCount) activeP else inactiveP
+                        )
                     }
-                    c.drawRoundRect(RectF(padX, cy - barH / 2f, fillEnd, cy + barH / 2f), barH / 2f, barH / 2f, fillP)
+                }
+                WidgetProgressStyle.GLASS_ORB -> {
+                    val padX = h * 0.42f
+                    val trackH = 5.5f
+                    val usableW = (w - padX * 2f).coerceAtLeast(10f)
+                    val orbX = padX + usableW * frac
+
+                    val trackP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effTrack }
+                    c.drawRoundRect(RectF(padX, cy - trackH / 2f, w - padX, cy + trackH / 2f), trackH / 2f, trackH / 2f, trackP)
+
+                    val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(padX, cy, orbX.coerceAtLeast(padX + 2f), cy, effAccent, withAlpha(AndroidColor.WHITE, op * 0.94f), Shader.TileMode.CLAMP)
+                    }
+                    c.drawRoundRect(RectF(padX, cy - trackH / 2f, orbX, cy + trackH / 2f), trackH / 2f, trackH / 2f, fillP)
+
+                    val orbR = h * 0.38f
+                    val orbBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = withAlpha(if (isDark) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt(), (op * 0.92f).coerceAtLeast(0.4f))
+                    }
+                    val orbRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        this.style = Paint.Style.STROKE
+                        strokeWidth = 2.0f
+                        color = withAlpha(AndroidColor.WHITE, op)
+                    }
+                    c.drawCircle(orbX, cy, orbR, orbBg)
+                    c.drawCircle(orbX, cy, orbR, orbRim)
+                }
+                WidgetProgressStyle.SLEEK_PILL, WidgetProgressStyle.VOLUME_PILL -> {
+                    val padX = 3f
+                    val barH = if (progressStyle == WidgetProgressStyle.VOLUME_PILL) 7.5f else 8.0f
+                    val usableW = (w - padX * 2f).coerceAtLeast(10f)
+                    val fillEnd = padX + usableW * frac
+
+                    val trackP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effTrack }
+                    c.drawRoundRect(RectF(padX, cy - barH / 2f, w - padX, cy + barH / 2f), barH / 2f, barH / 2f, trackP)
+
+                    if (fillEnd > padX + 2f) {
+                        val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            shader = LinearGradient(
+                                padX, cy, fillEnd, cy,
+                                effAccent,
+                                withAlpha(AndroidColor.WHITE, (op * 0.92f).coerceIn(0.25f, 1f)),
+                                Shader.TileMode.CLAMP
+                            )
+                        }
+                        c.drawRoundRect(RectF(padX, cy - barH / 2f, fillEnd, cy + barH / 2f), barH / 2f, barH / 2f, fillP)
+                    }
                 }
             }
+            bmp
+        } catch (_: Throwable) {
+            safeFallbackBitmap()
         }
-        return bmp
     }
 
-    internal fun withAlpha(argb: Int, alphaFraction: Float): Int {
+    private fun createFastBlurredBackdrop(source: Bitmap, radius: Int): Bitmap {
+        val blurKey = "${System.identityHashCode(source)}|${source.width}x${source.height}|$radius"
+        blurredBackdropCache.get(blurKey)?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let { return it }
+
+        val tinyW = 64
+        val tinyH = 64
+        val scaled = try {
+            Bitmap.createScaledBitmap(source, tinyW, tinyH, true)
+        } catch (_: Throwable) {
+            return source
+        }
+        if (radius <= 0) {
+            blurredBackdropCache.put(blurKey, scaled)
+            return scaled
+        }
+        return try {
+            val out = scaled.copy(Bitmap.Config.ARGB_8888, true) ?: run {
+                blurredBackdropCache.put(blurKey, scaled)
+                return scaled
+            }
+            if (scaled !== source && !scaled.isRecycled) {
+                try { scaled.recycle() } catch (_: Throwable) {}
+            }
+            val pixels = IntArray(tinyW * tinyH)
+            out.getPixels(pixels, 0, tinyW, 0, 0, tinyW, tinyH)
+            val temp = IntArray(tinyW * tinyH)
+            val passes = if (radius >= 8) 3 else 2
+            val r = (radius / 2).coerceIn(1, 7)
+            repeat(passes) {
+                boxBlurHorizontal(pixels, temp, tinyW, tinyH, r)
+                boxBlurVertical(temp, pixels, tinyW, tinyH, r)
+            }
+            out.setPixels(pixels, 0, tinyW, 0, 0, tinyW, tinyH)
+            blurredBackdropCache.put(blurKey, out)
+            out
+        } catch (_: Throwable) {
+            blurredBackdropCache.put(blurKey, scaled)
+            scaled
+        }
+    }
+
+    private fun boxBlurHorizontal(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int) {
+        val div = (r * 2) + 1
+        for (y in 0 until h) {
+            val row = y * w
+            var sr = 0; var sg = 0; var sb = 0
+            for (i in -r..r) {
+                val px = src[row + i.coerceIn(0, w - 1)]
+                sr += (px shr 16) and 0xFF
+                sg += (px shr 8) and 0xFF
+                sb += px and 0xFF
+            }
+            for (x in 0 until w) {
+                dst[row + x] = (0xFF shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
+                val outPx = src[row + (x - r).coerceIn(0, w - 1)]
+                val inPx = src[row + (x + r + 1).coerceIn(0, w - 1)]
+                sr += ((inPx shr 16) and 0xFF) - ((outPx shr 16) and 0xFF)
+                sg += ((inPx shr 8) and 0xFF) - ((outPx shr 8) and 0xFF)
+                sb += (inPx and 0xFF) - (outPx and 0xFF)
+            }
+        }
+    }
+
+    private fun boxBlurVertical(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int) {
+        val div = (r * 2) + 1
+        for (x in 0 until w) {
+            var sr = 0; var sg = 0; var sb = 0
+            for (i in -r..r) {
+                val px = src[i.coerceIn(0, h - 1) * w + x]
+                sr += (px shr 16) and 0xFF
+                sg += (px shr 8) and 0xFF
+                sb += px and 0xFF
+            }
+            for (y in 0 until h) {
+                dst[y * w + x] = (0xFF shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
+                val outPx = src[(y - r).coerceIn(0, h - 1) * w + x]
+                val inPx = src[(y + r + 1).coerceIn(0, h - 1) * w + x]
+                sr += ((inPx shr 16) and 0xFF) - ((outPx shr 16) and 0xFF)
+                sg += ((inPx shr 8) and 0xFF) - ((outPx shr 8) and 0xFF)
+                sb += (inPx and 0xFF) - (outPx and 0xFF)
+            }
+        }
+    }
+
+    private fun centerCropRect(srcW: Int, srcH: Int, dstW: Int, dstH: Int): Rect {
+        val safeSrcW = srcW.coerceAtLeast(1)
+        val safeSrcH = srcH.coerceAtLeast(1)
+        val srcRatio = safeSrcW.toFloat() / safeSrcH
+        val dstRatio = dstW.coerceAtLeast(1).toFloat() / dstH.coerceAtLeast(1)
+        return if (srcRatio > dstRatio) {
+            val cropW = (safeSrcH * dstRatio).roundToInt().coerceIn(1, safeSrcW)
+            val left = (safeSrcW - cropW) / 2
+            Rect(left, 0, left + cropW, safeSrcH)
+        } else {
+            val cropH = (safeSrcW / dstRatio).roundToInt().coerceIn(1, safeSrcH)
+            val top = (safeSrcH - cropH) / 2
+            Rect(0, top, safeSrcW, top + cropH)
+        }
+    }
+
+    private fun shiftHue(argb: Int, deltaDeg: Float): Int {
+        val hsv = FloatArray(3)
+        AndroidColor.colorToHSV(argb, hsv)
+        hsv[0] = (hsv[0] + deltaDeg) % 360f
+        return AndroidColor.HSVToColor(hsv)
+    }
+
+    private fun luminance(argb: Int): Float {
+        val r = AndroidColor.red(argb) / 255f
+        val g = AndroidColor.green(argb) / 255f
+        val b = AndroidColor.blue(argb) / 255f
+        return (0.299f * r + 0.587f * g + 0.114f * b)
+    }
+
+    fun withAlpha(argb: Int, alphaFraction: Float): Int {
         val a = (alphaFraction.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
         return (a shl 24) or (argb and 0x00FFFFFF)
     }
-
-    private fun blendColors(c1: Int, c2: Int, ratio: Float): Int {
-        val r = ratio.coerceIn(0f, 1f)
-        val inv = 1f - r
-        val red = (AndroidColor.red(c1) * inv + AndroidColor.red(c2) * r).roundToInt().coerceIn(0, 255)
-        val green = (AndroidColor.green(c1) * inv + AndroidColor.green(c2) * r).roundToInt().coerceIn(0, 255)
-        val blue = (AndroidColor.blue(c1) * inv + AndroidColor.blue(c2) * r).roundToInt().coerceIn(0, 255)
-        return AndroidColor.rgb(red, green, blue)
-    }
-
-    private fun brightenColor(argb: Int, mult: Float): Int {
-        val hsv = FloatArray(3)
-        AndroidColor.colorToHSV(argb, hsv)
-        hsv[2] = (hsv[2] * mult).coerceIn(0.15f, 1f)
-        return AndroidColor.HSVToColor(hsv)
-    }
-
-    private fun shiftHue(argb: Int, deg: Float): Int {
-        val hsv = FloatArray(3)
-        AndroidColor.colorToHSV(argb, hsv)
-        hsv[0] = (hsv[0] + deg + 360f) % 360f
-        return AndroidColor.HSVToColor(hsv)
-    }
 }
 
 // =========================================================================
-// 📌 3. REBOOT RESTORE & DIRECT IN-APP PIN RECEIVERS
+// 📌 PER-WIDGET INSTANCE STORE (DIRECT-BOOT & NULL-SAFE)
 // =========================================================================
 
 @UnstableApi
-class MelovishWidgetBootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context?, intent: Intent?) {
-        val appCtx = context?.applicationContext ?: return
-        val act = intent?.action ?: return
-        if (act == Intent.ACTION_BOOT_COMPLETED ||
-            act == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
-            act == Intent.ACTION_MY_PACKAGE_REPLACED ||
-            act == "android.intent.action.QUICKBOOT_POWERON"
-        ) {
-            val pending = goAsync()
-            MelovishWidgetStore.onDeviceBootRestore(appCtx) {
-                try { pending.finish() } catch (_: Exception) {}
+object MelovishWidgetPresetStore {
+    private const val PREFS_NAME = "melovish_widget_instances_v3"
+    const val ACTION_WIDGET_PINNED = "com.melovish.player.ACTION_WIDGET_PINNED"
+
+    private fun prefs(context: Context): SharedPreferences? = safeWidgetPrefs(context, PREFS_NAME)
+
+    private fun safeAppWidgetManager(context: Context): AppWidgetManager? {
+        return try {
+            AppWidgetManager.getInstance(context.applicationContext)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun defaultConfigForSlot(slot: WidgetSlotKind): WidgetInstanceConfig {
+        return when (slot) {
+            WidgetSlotKind.BAR_4X1 -> WidgetInstanceConfig(
+                layout = WidgetLayoutTemplate.LIQUID_PILL,
+                artFitMode = WidgetArtFitMode.FRAMED_SYMMETRY,
+                artShape = WidgetArtShapeMode.CIRCLE,
+                surfaceStyle = WidgetSurfaceStyle.FROSTED_DIALOG,
+                backdropMode = WidgetBackdropMode.BLURRED_ART,
+                surfaceOpacity = 0.52f,
+                cornerRadiusDp = 30,
+                innerPaddingDp = 8,
+                titleFontSp = 15,
+                playButtonSizeDp = 42,
+                actionButtonSizeDp = 30,
+                showSourcePill = false,
+                showProgressBar = true,
+                showTimestamps = false,
+                showShuffleRepeat = false,
+                showFavorite = false,
+                showMiniQueue = false
+            )
+            WidgetSlotKind.CARD_4X2 -> WidgetInstanceConfig(
+                layout = WidgetLayoutTemplate.EDGE_ART_CARD,
+                artFitMode = WidgetArtFitMode.FRAMED_SYMMETRY,
+                artShape = WidgetArtShapeMode.ROUNDED,
+                surfaceStyle = WidgetSurfaceStyle.FROSTED_DIALOG,
+                backdropMode = WidgetBackdropMode.BLURRED_ART,
+                surfaceOpacity = 0.56f,
+                cornerRadiusDp = 26,
+                innerPaddingDp = 12,
+                titleFontSp = 16,
+                playButtonSizeDp = 46,
+                actionButtonSizeDp = 32,
+                showSourcePill = true,
+                showProgressBar = true,
+                showTimestamps = true,
+                showShuffleRepeat = true,
+                showFavorite = true,
+                showMiniQueue = false
+            )
+            WidgetSlotKind.POSTER_4X6 -> WidgetInstanceConfig(
+                layout = WidgetLayoutTemplate.HERO_POSTER,
+                artFitMode = WidgetArtFitMode.EDGE_TO_EDGE,
+                artShape = WidgetArtShapeMode.FLUSH,
+                surfaceStyle = WidgetSurfaceStyle.FROSTED_DIALOG,
+                backdropMode = WidgetBackdropMode.BLURRED_ART,
+                surfaceOpacity = 0.62f,
+                cornerRadiusDp = 28,
+                innerPaddingDp = 14,
+                titleFontSp = 19,
+                playButtonSizeDp = 54,
+                actionButtonSizeDp = 34,
+                showSourcePill = true,
+                showProgressBar = true,
+                showTimestamps = true,
+                showShuffleRepeat = true,
+                showFavorite = true,
+                showVolumeControls = false,
+                showMiniQueue = true
+            )
+            WidgetSlotKind.CUSTOM -> WidgetInstanceConfig(
+                layout = WidgetLayoutTemplate.EDGE_ART_CARD,
+                artFitMode = WidgetArtFitMode.FRAMED_SYMMETRY,
+                artShape = WidgetArtShapeMode.ROUNDED,
+                surfaceStyle = WidgetSurfaceStyle.LIQUID_GLASS,
+                backdropMode = WidgetBackdropMode.BLURRED_ART,
+                surfaceOpacity = 0.54f,
+                cornerRadiusDp = 26,
+                innerPaddingDp = 12,
+                titleFontSp = 16,
+                playButtonSizeDp = 46,
+                actionButtonSizeDp = 32
+            )
+        }
+    }
+
+    fun applyStarterTemplate(base: WidgetInstanceConfig, template: WidgetLayoutTemplate): WidgetInstanceConfig {
+        return when (template) {
+            WidgetLayoutTemplate.EDGE_ART_CARD -> base.copy(
+                layout = template,
+                artFitMode = WidgetArtFitMode.FRAMED_SYMMETRY,
+                artShape = WidgetArtShapeMode.ROUNDED,
+                titleFontSp = 16,
+                playButtonSizeDp = 46,
+                actionButtonSizeDp = 32,
+                showArtwork = true,
+                showProgressBar = true,
+                showMiniQueue = false
+            )
+            WidgetLayoutTemplate.LIQUID_PILL -> base.copy(
+                layout = template,
+                artFitMode = WidgetArtFitMode.FRAMED_SYMMETRY,
+                artShape = WidgetArtShapeMode.CIRCLE,
+                cornerRadiusDp = 32,
+                innerPaddingDp = 8,
+                titleFontSp = 15,
+                playButtonSizeDp = 42,
+                actionButtonSizeDp = 30,
+                showArtwork = true,
+                showTimestamps = false,
+                showMiniQueue = false
+            )
+            WidgetLayoutTemplate.HERO_POSTER -> base.copy(
+                layout = template,
+                artFitMode = WidgetArtFitMode.EDGE_TO_EDGE,
+                artShape = WidgetArtShapeMode.FLUSH,
+                cornerRadiusDp = 28,
+                innerPaddingDp = 14,
+                titleFontSp = 19,
+                playButtonSizeDp = 54,
+                actionButtonSizeDp = 34,
+                showArtwork = true,
+                showProgressBar = true,
+                showTimestamps = true,
+                showFavorite = true,
+                showMiniQueue = true
+            )
+            WidgetLayoutTemplate.MINIMAL_STACK -> base.copy(
+                layout = template,
+                surfaceStyle = WidgetSurfaceStyle.FLAT_MINIMAL,
+                backdropMode = WidgetBackdropMode.WALLPAPER_THROUGH,
+                titleFontSp = 18,
+                playButtonSizeDp = 48,
+                actionButtonSizeDp = 32,
+                showArtwork = false,
+                showProgressBar = true,
+                showMiniQueue = false
+            )
+        }
+    }
+
+    fun loadWidgetConfig(context: Context, appWidgetId: Int, fallbackSlot: WidgetSlotKind): WidgetInstanceConfig {
+        val p = prefs(context) ?: return defaultConfigForSlot(fallbackSlot)
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            val raw = try { p.getString("widget_cfg_$appWidgetId", null) } catch (_: Throwable) { null }
+            if (!raw.isNullOrBlank()) {
+                return deserializeConfig(raw, defaultConfigForSlot(fallbackSlot))
+            }
+            val pendingRaw = try { p.getString("pending_pin_cfg", null) } catch (_: Throwable) { null }
+            val pendingSlot = try { p.getString("pending_pin_slot", null) } catch (_: Throwable) { null }
+            val pendingTs = try { p.getLong("pending_pin_ts", 0L) } catch (_: Throwable) { 0L }
+            if (!pendingRaw.isNullOrBlank() &&
+                pendingSlot == fallbackSlot.name &&
+                (System.currentTimeMillis() - pendingTs) < 25_000L
+            ) {
+                try {
+                    p.edit()
+                        .putString("widget_cfg_$appWidgetId", pendingRaw)
+                        .remove("pending_pin_cfg")
+                        .remove("pending_pin_slot")
+                        .remove("pending_pin_ts")
+                        .apply()
+                } catch (_: Throwable) {}
+                return deserializeConfig(pendingRaw, defaultConfigForSlot(fallbackSlot))
             }
         }
-    }
-}
-
-@UnstableApi
-class MelovishWidgetPinnedReceiver : BroadcastReceiver() {
-    companion object {
-        const val ACTION_WIDGET_PINNED = "com.melovish.player.ACTION_WIDGET_PINNED"
+        return defaultConfigForSlot(fallbackSlot)
     }
 
-    override fun onReceive(context: Context?, intent: Intent?) {
-        val appCtx = context?.applicationContext ?: return
-        val newWidgetId = intent?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-            ?: AppWidgetManager.INVALID_APPWIDGET_ID
-        val pending = goAsync()
-        MelovishWidgetStore.bindPinnedDraftToWidgetId(appCtx, newWidgetId) {
-            try { pending.finish() } catch (_: Exception) {}
+    fun saveWidgetConfig(context: Context, appWidgetId: Int, config: WidgetInstanceConfig) {
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+        val appCtx = context.applicationContext
+        try {
+            prefs(appCtx)?.edit()?.putString("widget_cfg_$appWidgetId", serializeConfig(config))?.apply()
+        } catch (_: Throwable) {}
+        MelovishWidgetStore.requestAllWidgetsRefresh(appCtx)
+    }
+
+    fun deleteWidgetConfig(context: Context, appWidgetId: Int) {
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+        try {
+            prefs(context)?.edit()?.remove("widget_cfg_$appWidgetId")?.apply()
+        } catch (_: Throwable) {}
+    }
+
+    fun loadDraftConfig(context: Context): WidgetInstanceConfig {
+        val raw = try { prefs(context)?.getString("studio_draft_cfg", null) } catch (_: Throwable) { null }
+        return if (!raw.isNullOrBlank()) deserializeConfig(raw, defaultConfigForSlot(WidgetSlotKind.CARD_4X2))
+        else defaultConfigForSlot(WidgetSlotKind.CARD_4X2)
+    }
+
+    fun saveDraftConfig(context: Context, config: WidgetInstanceConfig) {
+        try {
+            prefs(context)?.edit()?.putString("studio_draft_cfg", serializeConfig(config))?.apply()
+        } catch (_: Throwable) {}
+    }
+
+    fun savePendingPinConfig(context: Context, slot: WidgetSlotKind, config: WidgetInstanceConfig) {
+        try {
+            prefs(context)?.edit()
+                ?.putString("pending_pin_cfg", serializeConfig(config))
+                ?.putString("pending_pin_slot", slot.name)
+                ?.putLong("pending_pin_ts", System.currentTimeMillis())
+                ?.apply()
+        } catch (_: Throwable) {}
+    }
+
+    fun bindPendingPinToId(context: Context, appWidgetId: Int) {
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+        val p = prefs(context) ?: return
+        val raw = try { p.getString("pending_pin_cfg", null) } catch (_: Throwable) { null } ?: return
+        try {
+            p.edit()
+                .putString("widget_cfg_$appWidgetId", raw)
+                .remove("pending_pin_cfg")
+                .remove("pending_pin_slot")
+                .remove("pending_pin_ts")
+                .apply()
+        } catch (_: Throwable) {}
+        MelovishWidgetStore.requestAllWidgetsRefresh(context)
+    }
+
+    fun hasAnyPlacedWidgets(context: Context): Boolean {
+        val awm = safeAppWidgetManager(context) ?: return false
+        val appCtx = context.applicationContext
+        val receivers = arrayOf(
+            MelovishWidget4x1Receiver::class.java,
+            MelovishWidget4x2Receiver::class.java,
+            MelovishWidget4x4Receiver::class.java,
+            MelovishWidgetCustomReceiver::class.java
+        )
+        for (cls in receivers) {
+            try {
+                if (awm.getAppWidgetIds(ComponentName(appCtx, cls)).isNotEmpty()) return true
+            } catch (_: Throwable) {}
+        }
+        return false
+    }
+
+    fun getAllPlacedWidgets(context: Context): List<PlacedWidgetEntry> {
+        val awm = safeAppWidgetManager(context) ?: return emptyList()
+        val appCtx = context.applicationContext
+        val result = ArrayList<PlacedWidgetEntry>()
+        val providers = listOf(
+            WidgetSlotKind.BAR_4X1 to MelovishWidget4x1Receiver::class.java,
+            WidgetSlotKind.CARD_4X2 to MelovishWidget4x2Receiver::class.java,
+            WidgetSlotKind.POSTER_4X6 to MelovishWidget4x4Receiver::class.java,
+            WidgetSlotKind.CUSTOM to MelovishWidgetCustomReceiver::class.java
+        )
+        for ((kind, cls) in providers) {
+            try {
+                val ids = awm.getAppWidgetIds(ComponentName(appCtx, cls))
+                for (id in ids) {
+                    result.add(PlacedWidgetEntry(id, kind, loadWidgetConfig(appCtx, id, kind)))
+                }
+            } catch (_: Throwable) {}
+        }
+        return result.sortedBy { it.appWidgetId }
+    }
+
+    fun resolveSlotKindForId(context: Context, appWidgetId: Int): WidgetSlotKind {
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            try {
+                val className = safeAppWidgetManager(context)
+                    ?.getAppWidgetInfo(appWidgetId)
+                    ?.provider
+                    ?.className
+                    .orEmpty()
+                when {
+                    className.endsWith("MelovishWidget4x1Receiver") -> return WidgetSlotKind.BAR_4X1
+                    className.endsWith("MelovishWidget4x2Receiver") -> return WidgetSlotKind.CARD_4X2
+                    className.endsWith("MelovishWidget4x4Receiver") -> return WidgetSlotKind.POSTER_4X6
+                    className.endsWith("MelovishWidgetCustomReceiver") -> return WidgetSlotKind.CUSTOM
+                }
+            } catch (_: Throwable) {}
+        }
+        return getAllPlacedWidgets(context).find { it.appWidgetId == appWidgetId }?.slotKind
+            ?: WidgetSlotKind.CARD_4X2
+    }
+
+    fun requestPinWidgetFromApp(
+        context: Context,
+        slotKind: WidgetSlotKind,
+        config: WidgetInstanceConfig
+    ): Boolean {
+        val appCtx = context.applicationContext
+        val awm = safeAppWidgetManager(appCtx) ?: return false
+        return try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !awm.isRequestPinAppWidgetSupported) {
+                return false
+            }
+            savePendingPinConfig(appCtx, slotKind, config)
+            val receiverClass = when (slotKind) {
+                WidgetSlotKind.BAR_4X1 -> MelovishWidget4x1Receiver::class.java
+                WidgetSlotKind.CARD_4X2 -> MelovishWidget4x2Receiver::class.java
+                WidgetSlotKind.POSTER_4X6 -> MelovishWidget4x4Receiver::class.java
+                WidgetSlotKind.CUSTOM -> MelovishWidgetCustomReceiver::class.java
+            }
+            val provider = ComponentName(appCtx, receiverClass)
+            val callbackIntent = Intent(appCtx, MelovishWidgetPinnedReceiver::class.java).apply {
+                action = ACTION_WIDGET_PINNED
+            }
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val successCallback = PendingIntent.getBroadcast(appCtx, slotKind.ordinal + 700, callbackIntent, flags)
+            awm.requestPinAppWidget(provider, null, successCallback)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    // Cold-start playback source persistence (called by MediaPlaybackService.kt)
+    fun savePendingColdSource(context: Context, appWidgetId: Int) {
+        try {
+            prefs(context)?.edit()
+                ?.putInt("pending_cold_widget_id", appWidgetId)
+                ?.putLong("pending_cold_ts", System.currentTimeMillis())
+                ?.apply()
+        } catch (_: Throwable) {}
+    }
+
+    fun consumeAndPlayPendingSource(context: Context, manager: MusicManager): Boolean {
+        return try {
+            val p = prefs(context) ?: return false
+            val wid = p.getInt("pending_cold_widget_id", AppWidgetManager.INVALID_APPWIDGET_ID)
+            val ts = p.getLong("pending_cold_ts", 0L)
+            if (wid == AppWidgetManager.INVALID_APPWIDGET_ID) return false
+            p.edit().remove("pending_cold_widget_id").remove("pending_cold_ts").apply()
+            if (System.currentTimeMillis() - ts > 15_000L) return false
+            val cfg = loadWidgetConfig(context, wid, resolveSlotKindForId(context, wid))
+            if (cfg.sourceType == WidgetSourceType.ACTIVE_QUEUE) return false
+            playWidgetSourceNow(context, manager, cfg, forceRestartSource = true)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun playWidgetSourceNow(
+        context: Context,
+        manager: MusicManager,
+        cfg: WidgetInstanceConfig,
+        forceRestartSource: Boolean = false
+    ): Boolean {
+        return try {
+            if (cfg.sourceType == WidgetSourceType.ACTIVE_QUEUE) {
+                if (manager.currentSong != null) manager.togglePlayPause()
+                else manager.resumeLastPlayed()
+                return true
+            }
+
+            if (cfg.sourceType == WidgetSourceType.SAVED_QUEUE) {
+                MelovishMultiQueueManager.init(context)
+                val namedSlot = MelovishMultiQueueManager.queues.find { it.id == cfg.sourceValue }
+                    ?: MelovishMultiQueueManager.queues.find { it.name.equals(cfg.sourceDisplayLabel, ignoreCase = true) }
+                if (namedSlot != null) {
+                    val alreadyOnSlot = !forceRestartSource &&
+                        manager.currentSong != null &&
+                        MelovishMultiQueueManager.activeQueueId == namedSlot.id &&
+                        (namedSlot.songIds.isEmpty() || manager.currentSong?.id in namedSlot.songIds)
+                    if (alreadyOnSlot) {
+                        manager.togglePlayPause()
+                        return true
+                    }
+                    if (cfg.shuffleOnPlay && namedSlot.songIds.isNotEmpty()) {
+                        val byId = manager.allSongs.toList().associateBy { it.id }
+                        val resolved = namedSlot.songIds.mapNotNull { byId[it] }
+                        if (resolved.isNotEmpty()) {
+                            manager.playShuffled(resolved, namedSlot.sectionName.ifBlank { namedSlot.name })
+                            return true
+                        }
+                    }
+                    if (namedSlot.songIds.isNotEmpty()) {
+                        MelovishMultiQueueManager.switchToQueueSmooth(context, manager, namedSlot.id, delayMs = 0L)
+                        return true
+                    }
+                }
+                val recentSnap = MelovishMultiQueueManager.recentQueues.find { it.id == cfg.sourceValue }
+                    ?: MelovishMultiQueueManager.recentQueues.find { it.label.equals(cfg.sourceDisplayLabel, ignoreCase = true) }
+                if (recentSnap != null && recentSnap.songIds.isNotEmpty()) {
+                    if (cfg.shuffleOnPlay) {
+                        val byId = manager.allSongs.toList().associateBy { it.id }
+                        val resolved = recentSnap.songIds.mapNotNull { byId[it] }
+                        if (resolved.isNotEmpty()) {
+                            manager.playShuffled(resolved, recentSnap.label)
+                            return true
+                        }
+                    }
+                    MelovishMultiQueueManager.restoreRecentQueueSmooth(context, manager, recentSnap.id, delayMs = 0L)
+                    return true
+                }
+                if (manager.currentSong != null) manager.togglePlayPause()
+                else manager.resumeLastPlayed()
+                return true
+            }
+
+            val allSnap = manager.allSongs.toList()
+            val (sectionName, tracks) = when (cfg.sourceType) {
+                WidgetSourceType.FOLDER -> {
+                    val f = cfg.sourceValue
+                    f.ifBlank { "Folder" } to allSnap.filter { it.folderName.equals(f, ignoreCase = true) }
+                }
+                WidgetSourceType.PLAYLIST -> {
+                    val pl = manager.customPlaylists.toList().find { it.id == cfg.sourceValue }
+                        ?: manager.customPlaylists.toList().find { it.name.equals(cfg.sourceDisplayLabel, ignoreCase = true) }
+                    if (pl != null) {
+                        val idSet = pl.songIds.toHashSet()
+                        pl.name to allSnap.filter { it.id in idSet }
+                    } else {
+                        cfg.sourceDisplayLabel.ifBlank { "Playlist" } to emptyList()
+                    }
+                }
+                WidgetSourceType.FAVORITES -> "Favorites" to allSnap.filter { manager.isSongFavorite(it.id) }
+                WidgetSourceType.ALL_SONGS -> "All Songs" to manager.getSortedSongs()
+                else -> manager.currentSectionName to manager.playbackQueue.toList()
+            }
+
+            if (tracks.isEmpty()) {
+                if (manager.currentSong != null) manager.togglePlayPause()
+                else manager.resumeLastPlayed()
+                return true
+            }
+
+            val alreadyOnSource = !forceRestartSource &&
+                manager.currentSong != null &&
+                manager.currentSectionName.equals(sectionName, ignoreCase = true) &&
+                tracks.any { it.id == manager.currentSong?.id }
+
+            if (alreadyOnSource) {
+                manager.togglePlayPause()
+                return true
+            }
+
+            if (cfg.shuffleOnPlay) {
+                manager.playShuffled(tracks, sectionName)
+            } else {
+                manager.playSong(tracks.first(), tracks, sectionName)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun serializeConfig(c: WidgetInstanceConfig): String {
+        return JSONObject().apply {
+            put("layout", c.layout.name)
+            put("artFit", c.artFitMode.name)
+            put("artShape", c.artShape.name)
+            put("surface", c.surfaceStyle.name)
+            put("backdrop", c.backdropMode.name)
+            put("blur", c.artBlurStrength.toDouble())
+            put("opacity", c.surfaceOpacity.toDouble())
+            put("tintMode", c.tintMode.name)
+            put("customTint", c.customTintArgb)
+            put("tintInt", c.tintIntensity.toDouble())
+            put("contrast", c.contrastMode.name)
+            put("corner", c.cornerRadiusDp)
+            put("widthPct", c.widthPercent)
+            put("heightPct", c.heightPercent)
+            put("pad", c.innerPaddingDp)
+            put("artScale", c.artScale.toDouble())
+            put("titleSp", c.titleFontSp)
+            put("playDp", c.playButtonSizeDp)
+            put("actDp", c.actionButtonSizeDp)
+            put("ctrlStyle", c.controlStyle.name)
+            put("progStyle", c.progressStyle.name)
+            put("progOp", c.progressOpacity.toDouble())
+            put("showArt", c.showArtwork)
+            put("showSrc", c.showSourcePill)
+            put("showProg", c.showProgressBar)
+            put("showTime", c.showTimestamps)
+            put("showFav", c.showFavorite)
+            put("showShufRep", c.showShuffleRepeat)
+            put("showOut", c.showOutputPill)
+            put("showVol", c.showVolumeControls)
+            put("showQueue", c.showMiniQueue)
+            put("srcType", c.sourceType.name)
+            put("srcVal", c.sourceValue)
+            put("srcLbl", c.sourceDisplayLabel)
+            put("shufPlay", c.shuffleOnPlay)
+        }.toString()
+    }
+
+    private fun deserializeConfig(raw: String, fb: WidgetInstanceConfig): WidgetInstanceConfig {
+        return try {
+            val o = JSONObject(raw)
+            WidgetInstanceConfig(
+                layout = runCatching { WidgetLayoutTemplate.valueOf(o.optString("layout", fb.layout.name)) }.getOrDefault(fb.layout),
+                artFitMode = runCatching { WidgetArtFitMode.valueOf(o.optString("artFit", fb.artFitMode.name)) }.getOrDefault(fb.artFitMode),
+                artShape = runCatching { WidgetArtShapeMode.valueOf(o.optString("artShape", fb.artShape.name)) }.getOrDefault(fb.artShape),
+                surfaceStyle = runCatching { WidgetSurfaceStyle.valueOf(o.optString("surface", fb.surfaceStyle.name)) }.getOrDefault(fb.surfaceStyle),
+                backdropMode = runCatching { WidgetBackdropMode.valueOf(o.optString("backdrop", fb.backdropMode.name)) }.getOrDefault(fb.backdropMode),
+                artBlurStrength = o.optDouble("blur", fb.artBlurStrength.toDouble()).toFloat().coerceIn(0f, 1f),
+                surfaceOpacity = o.optDouble("opacity", fb.surfaceOpacity.toDouble()).toFloat().coerceIn(0f, 1f),
+                tintMode = runCatching { WidgetTintMode.valueOf(o.optString("tintMode", fb.tintMode.name)) }.getOrDefault(fb.tintMode),
+                customTintArgb = o.optInt("customTint", fb.customTintArgb),
+                tintIntensity = o.optDouble("tintInt", fb.tintIntensity.toDouble()).toFloat().coerceIn(0f, 1f),
+                contrastMode = runCatching { WidgetContrastMode.valueOf(o.optString("contrast", fb.contrastMode.name)) }.getOrDefault(fb.contrastMode),
+                cornerRadiusDp = o.optInt("corner", fb.cornerRadiusDp).coerceIn(6, 36),
+                widthPercent = o.optInt("widthPct", fb.widthPercent).coerceIn(72, 100),
+                heightPercent = o.optInt("heightPct", fb.heightPercent).coerceIn(38, 100),
+                innerPaddingDp = o.optInt("pad", fb.innerPaddingDp).coerceIn(4, 22),
+                artScale = o.optDouble("artScale", fb.artScale.toDouble()).toFloat().coerceIn(0.70f, 1.25f),
+                titleFontSp = o.optInt("titleSp", fb.titleFontSp).coerceIn(12, 24),
+                playButtonSizeDp = o.optInt("playDp", fb.playButtonSizeDp).coerceIn(34, 66),
+                actionButtonSizeDp = o.optInt("actDp", fb.actionButtonSizeDp).coerceIn(22, 44),
+                controlStyle = runCatching { WidgetControlStyle.valueOf(o.optString("ctrlStyle", fb.controlStyle.name)) }.getOrDefault(fb.controlStyle),
+                progressStyle = runCatching { WidgetProgressStyle.valueOf(o.optString("progStyle", fb.progressStyle.name)) }.getOrDefault(fb.progressStyle),
+                progressOpacity = o.optDouble("progOp", fb.progressOpacity.toDouble()).toFloat().coerceIn(0.15f, 1f),
+                showArtwork = o.optBoolean("showArt", fb.showArtwork),
+                showSourcePill = o.optBoolean("showSrc", fb.showSourcePill),
+                showProgressBar = o.optBoolean("showProg", fb.showProgressBar),
+                showTimestamps = o.optBoolean("showTime", fb.showTimestamps),
+                showFavorite = o.optBoolean("showFav", fb.showFavorite),
+                showShuffleRepeat = o.optBoolean("showShufRep", fb.showShuffleRepeat),
+                showOutputPill = o.optBoolean("showOut", fb.showOutputPill),
+                showVolumeControls = o.optBoolean("showVol", fb.showVolumeControls),
+                showMiniQueue = o.optBoolean("showQueue", fb.showMiniQueue),
+                sourceType = runCatching { WidgetSourceType.valueOf(o.optString("srcType", fb.sourceType.name)) }.getOrDefault(fb.sourceType),
+                sourceValue = o.optString("srcVal", fb.sourceValue),
+                sourceDisplayLabel = o.optString("srcLbl", fb.sourceDisplayLabel),
+                shuffleOnPlay = o.optBoolean("shufPlay", fb.shuffleOnPlay)
+            )
+        } catch (_: Throwable) {
+            fb
         }
     }
 }
 
 // =========================================================================
-// 📌 4. REACTIVE GLANCE STORE + PER-WIDGET ID CONFIG + DIRECT HOME PINNING
+// 📌 CRASH-PROOF WIDGET STORE + CACHED ART + SYNCHRONIZED 1s LIVE TICKER
 // =========================================================================
 
 @UnstableApi
 object MelovishWidgetStore {
-    private const val PREFS_NAME = "melovish_widgets_v3"
-    private const val ART_FILE_NAME = "melovish_widget_art_v3.jpg"
-
-    // Reactive Glance state keys — bumping KEY_REV guarantees instant Compose recomposition on Launcher!
-    internal val KEY_GLANCE_REV = longPreferencesKey("melovish_glance_rev")
-    internal val KEY_GLANCE_PLAYING = booleanPreferencesKey("melovish_glance_playing")
-    internal val KEY_GLANCE_FAV = booleanPreferencesKey("melovish_glance_fav")
+    private const val PREFS_NAME = "melovish_widgets_v2"
+    private const val ART_FILE_NAME = "melovish_widget_art_v2.jpg"
 
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         if (throwable !is CancellationException && BuildConfig.DEBUG) {
@@ -1281,361 +1854,103 @@ object MelovishWidgetStore {
         }
     }
     private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
-    private var syncJob: Job? = null
+    private val refreshMutex = Mutex()
+    private val refreshPending = AtomicBoolean(false)
+    private val tickerLock = Any()
+    private val artCacheLock = Any()
+
+    private var liveTickerJob: Job? = null
     @Volatile private var lastArtSongId: Long = -999L
     @Volatile private var lastPrimaryArgb: Int = 0xFF1E293B.toInt()
     @Volatile private var lastSecondaryArgb: Int = 0xFF334155.toInt()
     @Volatile private var lastGlowArgb: Int = 0xFF00B4D8.toInt()
+    @Volatile private var cachedDiskArtBitmap: Bitmap? = null
+    @Volatile private var cachedDiskArtStamp: Long = -1L
+    @Volatile private var cachedDiskArtLength: Long = -1L
 
-    private fun prefs(context: Context): SharedPreferences {
-        return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    }
-
-    // ---- Starter Templates (Bold, Full-Coverage, Zero Dead Space) ----
-
-    fun templateConfig(template: WidgetTemplateStyle, appWidgetId: Int = -1): WidgetInstanceConfig {
-        return when (template) {
-            WidgetTemplateStyle.EDGE_CARD -> WidgetInstanceConfig(
-                appWidgetId = appWidgetId,
-                label = "Edge Art Card",
-                template = WidgetTemplateStyle.EDGE_CARD,
-                material = WidgetSurfaceMaterial.LIQUID_GLASS,
-                backdropMode = WidgetBackdropMode.AURA_ORBS,
-                tintMode = WidgetTintMode.ALBUM_AURA,
-                buttonStyle = WidgetButtonStyle.LIQUID_RING,
-                progressStyle = WidgetProgressStyle.GLASS_ORB,
-                surfaceOpacity = 0.56f,
-                frostGrain = 0.35f,
-                depth3D = 0.72f,
-                lightAngleDeg = 132f,
-                prismSheen = 0.76f,
-                cornerRadiusDp = 26,
-                innerPaddingDp = 10,
-                artSizeDp = 112,
-                artCornerPercent = 20,
-                titleFontSp = 18,
-                artistFontSp = 13,
-                playBtnSizeDp = 52,
-                actionIconSizeDp = 34,
-                controlSpacingDp = 8,
-                progressThicknessDp = 16,
-                showFavorite = true,
-                showShuffleRepeat = true,
-                showOutputPill = false,
-                showSourceBadge = true
-            )
-            WidgetTemplateStyle.LIQUID_PILL -> WidgetInstanceConfig(
-                appWidgetId = appWidgetId,
-                label = "Liquid Pill",
-                template = WidgetTemplateStyle.LIQUID_PILL,
-                material = WidgetSurfaceMaterial.GLASS_3D,
-                backdropMode = WidgetBackdropMode.AURA_ORBS,
-                tintMode = WidgetTintMode.ALBUM_AURA,
-                buttonStyle = WidgetButtonStyle.SOLID_CAPSULE,
-                progressStyle = WidgetProgressStyle.SLEEK_PILL,
-                surfaceOpacity = 0.50f,
-                frostGrain = 0.30f,
-                depth3D = 0.80f,
-                lightAngleDeg = 48f,
-                prismSheen = 0.82f,
-                cornerRadiusDp = 34,
-                innerPaddingDp = 8,
-                artSizeDp = 56,
-                artCornerPercent = 50,
-                titleFontSp = 16,
-                artistFontSp = 12,
-                playBtnSizeDp = 46,
-                actionIconSizeDp = 32,
-                controlSpacingDp = 6,
-                progressThicknessDp = 12,
-                showProgressBar = false,
-                showTimestamps = false,
-                showFavorite = false,
-                showShuffleRepeat = false,
-                showSourceBadge = false
-            )
-            WidgetTemplateStyle.HERO_POSTER -> WidgetInstanceConfig(
-                appWidgetId = appWidgetId,
-                label = "Hero Poster",
-                template = WidgetTemplateStyle.HERO_POSTER,
-                material = WidgetSurfaceMaterial.FROSTED_DIALOG,
-                backdropMode = WidgetBackdropMode.ALBUM_BLUR,
-                tintMode = WidgetTintMode.ALBUM_AURA,
-                buttonStyle = WidgetButtonStyle.NEON_GLOW,
-                progressStyle = WidgetProgressStyle.WAVEFORM_BARS,
-                surfaceOpacity = 0.58f,
-                frostGrain = 0.45f,
-                depth3D = 0.65f,
-                blurIntensity = 0.72f,
-                lightAngleDeg = 148f,
-                prismSheen = 0.65f,
-                cornerRadiusDp = 28,
-                innerPaddingDp = 12,
-                artSizeDp = 148,
-                artCornerPercent = 18,
-                titleFontSp = 19,
-                artistFontSp = 13,
-                playBtnSizeDp = 54,
-                actionIconSizeDp = 36,
-                controlSpacingDp = 10,
-                progressThicknessDp = 20,
-                showFavorite = true,
-                showShuffleRepeat = true,
-                showOutputPill = true,
-                showMiniQueue = true
-            )
-            WidgetTemplateStyle.FULL_BLEED_AURA -> WidgetInstanceConfig(
-                appWidgetId = appWidgetId,
-                label = "Full-Bleed Aura",
-                template = WidgetTemplateStyle.FULL_BLEED_AURA,
-                material = WidgetSurfaceMaterial.FROSTED_DIALOG,
-                backdropMode = WidgetBackdropMode.ALBUM_BLUR,
-                tintMode = WidgetTintMode.PURE_GLASS,
-                buttonStyle = WidgetButtonStyle.MINIMAL_GLASS,
-                progressStyle = WidgetProgressStyle.GLASS_ORB,
-                textColorMode = 1,
-                surfaceOpacity = 0.44f,
-                frostGrain = 0.35f,
-                depth3D = 0.55f,
-                blurIntensity = 0.78f,
-                lightAngleDeg = 120f,
-                prismSheen = 0.55f,
-                cornerRadiusDp = 26,
-                innerPaddingDp = 14,
-                artSizeDp = 64,
-                artCornerPercent = 24,
-                titleFontSp = 21,
-                artistFontSp = 14,
-                playBtnSizeDp = 58,
-                actionIconSizeDp = 38,
-                controlSpacingDp = 12,
-                progressThicknessDp = 16,
-                showAlbumArt = false,
-                showFavorite = true,
-                showShuffleRepeat = true
-            )
-            WidgetTemplateStyle.SMART_COLLECTION -> WidgetInstanceConfig(
-                appWidgetId = appWidgetId,
-                label = "Smart Card",
-                template = WidgetTemplateStyle.SMART_COLLECTION,
-                material = WidgetSurfaceMaterial.SMART_CARD,
-                backdropMode = WidgetBackdropMode.AURA_ORBS,
-                tintMode = WidgetTintMode.APP_ACCENT,
-                tintStrength = 0.78f,
-                buttonStyle = WidgetButtonStyle.CERAMIC_SQUIRCLE,
-                progressStyle = WidgetProgressStyle.WAVEFORM_BARS,
-                surfaceOpacity = 0.86f,
-                frostGrain = 0.25f,
-                depth3D = 0.72f,
-                lightAngleDeg = 135f,
-                prismSheen = 0.62f,
-                cornerRadiusDp = 26,
-                innerPaddingDp = 12,
-                artSizeDp = 96,
-                artCornerPercent = 22,
-                titleFontSp = 19,
-                artistFontSp = 13,
-                playBtnSizeDp = 52,
-                actionIconSizeDp = 34,
-                controlSpacingDp = 10,
-                progressThicknessDp = 20,
-                showFavorite = true,
-                showShuffleRepeat = true,
-                showSourceBadge = true
-            )
-        }
-    }
-
-    // ---- Per-Widget Instance CRUD ----
-
-    fun loadWidgetConfig(context: Context, appWidgetId: Int, fallbackTemplate: WidgetTemplateStyle = WidgetTemplateStyle.EDGE_CARD): WidgetInstanceConfig {
-        val p = prefs(context)
-        if (appWidgetId > 0) {
-            val raw = p.getString("wcfg_$appWidgetId", null)
-            if (!raw.isNullOrBlank()) {
-                return deserializeConfig(raw, appWidgetId, fallbackTemplate)
-            }
-            // If a newly pinned widget doesn't have its config bound yet, inherit recent pending pin draft (within 20s)
-            val draftTs = p.getLong("pending_pin_ts", 0L)
-            val draftRaw = p.getString("pending_pin_cfg", null)
-            if (!draftRaw.isNullOrBlank() && System.currentTimeMillis() - draftTs < 20_000L) {
-                val inherited = deserializeConfig(draftRaw, appWidgetId, fallbackTemplate)
-                p.edit().putString("wcfg_$appWidgetId", serializeConfig(inherited)).remove("pending_pin_cfg").remove("pending_pin_ts").apply()
-                return inherited
-            }
-        }
-        return templateConfig(fallbackTemplate, appWidgetId)
-    }
-
-    fun saveWidgetConfig(context: Context, config: WidgetInstanceConfig) {
-        val appCtx = context.applicationContext
-        if (config.appWidgetId > 0) {
-            prefs(appCtx).edit().putString("wcfg_${config.appWidgetId}", serializeConfig(config)).apply()
-            requestSingleWidgetRefresh(appCtx, config.appWidgetId)
-        } else {
-            prefs(appCtx).edit().putString("studio_draft_cfg", serializeConfig(config)).apply()
-        }
-    }
-
-    fun loadStudioDraft(context: Context): WidgetInstanceConfig {
-        val raw = prefs(context).getString("studio_draft_cfg", null)
-        return if (!raw.isNullOrBlank()) deserializeConfig(raw, -1, WidgetTemplateStyle.EDGE_CARD)
-        else templateConfig(WidgetTemplateStyle.EDGE_CARD, -1)
-    }
-
-    fun deleteWidgetConfig(context: Context, appWidgetId: Int) {
-        if (appWidgetId <= 0) return
-        prefs(context).edit().remove("wcfg_$appWidgetId").apply()
-    }
-
-    fun listPlacedWidgets(context: Context): List<PlacedWidgetInfo> {
-        val appCtx = context.applicationContext
-        val awm = AppWidgetManager.getInstance(appCtx)
-        val result = ArrayList<PlacedWidgetInfo>()
-        val providers = listOf(
-            Triple(MelovishWidget4x1Receiver::class.java, "4×1 Bar", WidgetTemplateStyle.LIQUID_PILL),
-            Triple(MelovishWidget4x2Receiver::class.java, "4×2 Card", WidgetTemplateStyle.EDGE_CARD),
-            Triple(MelovishWidget4x4Receiver::class.java, "4×4 Poster", WidgetTemplateStyle.HERO_POSTER),
-            Triple(MelovishWidgetCustomReceiver::class.java, "Custom", WidgetTemplateStyle.SMART_COLLECTION)
-        )
-        for ((cls, label, defTpl) in providers) {
-            val ids = try { awm.getAppWidgetIds(ComponentName(appCtx, cls)) } catch (_: Exception) { intArrayOf() }
-            for (wid in ids) {
-                result.add(PlacedWidgetInfo(wid, label, loadWidgetConfig(appCtx, wid, defTpl)))
-            }
-        }
-        return result
-    }
-
-    /**
-     * Direct "Place on Home Screen" pinning from inside Melovish.
-     */
-    fun requestPinWidgetToHomeScreen(
-        context: Context,
-        draftConfig: WidgetInstanceConfig,
-        targetSize: WidgetPinTargetSize
-    ): Boolean {
-        val appCtx = context.applicationContext
-        val awm = AppWidgetManager.getInstance(appCtx)
-        if (!awm.isRequestPinAppWidgetSupported) {
-            Toast.makeText(context, "Your launcher doesn't support direct pinning — add Melovish from Home Screen widgets.", Toast.LENGTH_LONG).show()
-            return false
-        }
-
-        val receiverClass = when (targetSize) {
-            WidgetPinTargetSize.SIZE_4X1 -> MelovishWidget4x1Receiver::class.java
-            WidgetPinTargetSize.SIZE_4X2 -> MelovishWidget4x2Receiver::class.java
-            WidgetPinTargetSize.SIZE_4X4 -> MelovishWidget4x4Receiver::class.java
-            WidgetPinTargetSize.SIZE_CUSTOM -> MelovishWidgetCustomReceiver::class.java
-        }
-
-        prefs(appCtx).edit()
-            .putString("pending_pin_cfg", serializeConfig(draftConfig))
-            .putLong("pending_pin_ts", System.currentTimeMillis())
-            .apply()
-
-        val callbackIntent = Intent(appCtx, MelovishWidgetPinnedReceiver::class.java).apply {
-            action = MelovishWidgetPinnedReceiver.ACTION_WIDGET_PINNED
-        }
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
-        val successCallback = PendingIntent.getBroadcast(appCtx, (System.currentTimeMillis() and 0x7FFF).toInt(), callbackIntent, flags)
-        return try {
-            awm.requestPinAppWidget(ComponentName(appCtx, receiverClass), null, successCallback)
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    internal fun bindPinnedDraftToWidgetId(context: Context, newWidgetId: Int, onDone: () -> Unit) {
-        val appCtx = context.applicationContext
-        widgetScope.launch {
-            try {
-                if (newWidgetId > 0) {
-                    val p = prefs(appCtx)
-                    val draftRaw = p.getString("pending_pin_cfg", null)
-                    if (!draftRaw.isNullOrBlank()) {
-                        val cfg = deserializeConfig(draftRaw, newWidgetId, WidgetTemplateStyle.EDGE_CARD)
-                        p.edit()
-                            .putString("wcfg_$newWidgetId", serializeConfig(cfg))
-                            .remove("pending_pin_cfg")
-                            .remove("pending_pin_ts")
-                            .apply()
-                    }
-                    pushReactiveGlanceState(appCtx, targetAppWidgetId = newWidgetId)
-                }
-            } finally {
-                onDone()
-            }
-        }
-    }
-
-    // ---- Snapshot & Reactive Glance Push ----
+    private fun prefs(context: Context): SharedPreferences? = safeWidgetPrefs(context, PREFS_NAME)
 
     fun loadSnapshot(context: Context): MelovishWidgetSnapshot {
-        val p = prefs(context)
-        return MelovishWidgetSnapshot(
-            songId = p.getLong("snap_song_id", -1L),
-            title = p.getString("snap_title", "Melovish") ?: "Melovish",
-            artist = p.getString("snap_artist", "Tap play to start listening") ?: "Tap play to start listening",
-            sectionName = p.getString("snap_section", "NOW PLAYING") ?: "NOW PLAYING",
-            isPlaying = p.getBoolean("snap_playing", false),
-            isFavorite = p.getBoolean("snap_fav", false),
-            isShuffleOn = p.getBoolean("snap_shuffle", false),
-            repeatMode = p.getInt("snap_repeat", Player.REPEAT_MODE_ALL),
-            positionMs = p.getLong("snap_pos_ms", 0L),
-            durationMs = p.getLong("snap_dur_ms", 0L),
-            progressFraction = p.getFloat("snap_progress", 0f).coerceIn(0f, 1f),
-            isDarkMode = p.getBoolean("snap_dark", true),
-            accentArgb = p.getInt("snap_accent", 0xFF00B4D8.toInt()),
-            frostedOpacity = p.getFloat("snap_frost", 0.52f).coerceIn(0.08f, 1f),
-            artPrimaryArgb = p.getInt("snap_art_primary", 0xFF1E293B.toInt()),
-            artSecondaryArgb = p.getInt("snap_art_secondary", 0xFF334155.toInt()),
-            artGlowArgb = p.getInt("snap_art_glow", 0xFF00B4D8.toInt()),
-            outputDeviceLabel = p.getString("snap_output", "Phone") ?: "Phone",
-            volumeFraction = p.getFloat("snap_vol", 0.65f).coerceIn(0f, 1f),
-            upNextTracks = parseTrackEntries(p.getString("snap_up_next", null)),
-            favoriteTracks = parseTrackEntries(p.getString("snap_favs", null))
-        )
+        val p = prefs(context) ?: return MelovishWidgetSnapshot()
+        return try {
+            MelovishWidgetSnapshot(
+                songId = p.getLong("snap_song_id", -1L),
+                title = p.getString("snap_title", "Melovish") ?: "Melovish",
+                artist = p.getString("snap_artist", "Tap play to start listening") ?: "Tap play to start listening",
+                sectionName = p.getString("snap_section", "NOW PLAYING") ?: "NOW PLAYING",
+                isPlaying = p.getBoolean("snap_playing", false),
+                isFavorite = p.getBoolean("snap_fav", false),
+                isShuffleOn = p.getBoolean("snap_shuffle", false),
+                repeatMode = p.getInt("snap_repeat", Player.REPEAT_MODE_ALL),
+                positionMs = p.getLong("snap_pos_ms", 0L).coerceAtLeast(0L),
+                durationMs = p.getLong("snap_dur_ms", 0L).coerceAtLeast(0L),
+                progressFraction = p.getFloat("snap_progress", 0f).coerceIn(0f, 1f),
+                isDarkMode = p.getBoolean("snap_dark", true),
+                accentArgb = p.getInt("snap_accent", 0xFF7C3AED.toInt()),
+                frostedOpacity = p.getFloat("snap_frost", 0.52f).coerceIn(0.08f, 1f),
+                artPrimaryArgb = p.getInt("snap_art_primary", 0xFF1E293B.toInt()),
+                artSecondaryArgb = p.getInt("snap_art_secondary", 0xFF334155.toInt()),
+                artGlowArgb = p.getInt("snap_art_glow", 0xFF00B4D8.toInt()),
+                outputDeviceLabel = p.getString("snap_output", "Phone") ?: "Phone",
+                volumeFraction = p.getFloat("snap_vol", 0.65f).coerceIn(0f, 1f),
+                upNextTracks = parseTrackEntries(p.getString("snap_up_next", null)),
+                favoriteTracks = parseTrackEntries(p.getString("snap_favs", null))
+            )
+        } catch (_: Throwable) {
+            MelovishWidgetSnapshot()
+        }
     }
 
     fun loadArtBitmap(context: Context): Bitmap? {
+        if (!isWidgetStorageUnlocked(context)) return null
         return try {
             val file = File(context.applicationContext.filesDir, ART_FILE_NAME)
-            if (!file.exists() || file.length() <= 0L) return null
-            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
-        } catch (_: Exception) {
+            if (!file.exists()) {
+                synchronized(artCacheLock) {
+                    cachedDiskArtBitmap = null
+                    cachedDiskArtStamp = -1L
+                    cachedDiskArtLength = -1L
+                }
+                return null
+            }
+            val len = file.length()
+            if (len <= 0L) return null
+            val stamp = file.lastModified()
+            synchronized(artCacheLock) {
+                val existing = cachedDiskArtBitmap
+                if (existing != null && !existing.isRecycled &&
+                    cachedDiskArtStamp == stamp && cachedDiskArtLength == len
+                ) {
+                    return existing
+                }
+            }
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, opts)
+                ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+            synchronized(artCacheLock) {
+                cachedDiskArtBitmap = decoded
+                cachedDiskArtStamp = stamp
+                cachedDiskArtLength = len
+            }
+            decoded
+        } catch (_: Throwable) {
             null
         }
     }
 
-    /**
-     * Optimistic immediate Play/Pause or Favorite push so buttons flip instantaneously with zero lag.
-     */
-    suspend fun pushOptimisticState(
-        context: Context,
-        isPlayingOverride: Boolean? = null,
-        isFavOverride: Boolean? = null
-    ) {
-        val appCtx = context.applicationContext
-        val p = prefs(appCtx)
-        val ed = p.edit()
-        isPlayingOverride?.let { ed.putBoolean("snap_playing", it) }
-        isFavOverride?.let { ed.putBoolean("snap_fav", it) }
-        ed.apply()
-        pushReactiveGlanceState(appCtx)
-    }
-
     fun onDeviceBootRestore(context: Context, onComplete: () -> Unit) {
         val appCtx = context.applicationContext
+        if (!isWidgetStorageUnlocked(appCtx)) {
+            onComplete()
+            return
+        }
         widgetScope.launch {
             try {
-                prefs(appCtx).edit().putBoolean("snap_playing", false).apply()
-                pushReactiveGlanceState(appCtx)
+                prefs(appCtx)?.edit()?.putBoolean("snap_playing", false)?.apply()
+                runSerializedWidgetUpdate(appCtx)
+            } catch (_: Throwable) {
             } finally {
                 onComplete()
             }
@@ -1644,318 +1959,220 @@ object MelovishWidgetStore {
 
     fun syncFromManager(context: Context, manager: MusicManager) {
         val appCtx = context.applicationContext
-        val song = manager.currentSong
-        val isPlaying = manager.isPlaying
-        val isFav = song != null && manager.isSongFavorite(song.id)
-        val isShuffle = manager.isShuffleOn
-        val repeatMode = manager.repeatModeState
-        val posMs = manager.currentPosition.coerceAtLeast(0L)
-        val durMs = (song?.duration ?: manager.duration).coerceAtLeast(0L)
-        val progress = if (durMs > 0L) (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f
-        val isDark = manager.isDarkMode
-        val accentArgb = manager.accentColor.toArgb()
-        val frostedOpacity = manager.frostedGlassOpacity
-        val sectionName = manager.currentSectionName.ifBlank { "NOW PLAYING" }.uppercase()
-        val outputLabel = manager.effectiveAudioOutput.ifBlank { "Phone" }
-        val volFrac = try {
-            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            if (am != null) {
-                val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat().coerceAtLeast(1f)
-                (am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxV).coerceIn(0f, 1f)
-            } else manager.currentVolume
-        } catch (_: Exception) { manager.currentVolume }
+        if (!isWidgetStorageUnlocked(appCtx)) return
+        try {
+            val song = manager.currentSong
+            val isPlaying = manager.isPlaying
+            val isFav = song != null && manager.isSongFavorite(song.id)
+            val isShuffle = manager.isShuffleOn
+            val repeatMode = manager.repeatModeState
+            val posMs = manager.currentPosition.coerceAtLeast(0L)
+            val durMs = (song?.duration ?: manager.duration).coerceAtLeast(0L)
+            val progress = if (durMs > 0L) (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f
+            val isDark = manager.isDarkMode
+            val accentArgb = manager.accentColor.toArgb()
+            val frostedOpacity = manager.frostedGlassOpacity
+            val sectionName = manager.currentSectionName.ifBlank { "NOW PLAYING" }.uppercase()
+            val outputLabel = manager.effectiveAudioOutput.ifBlank { "Phone" }
+            val volFrac = try {
+                val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                if (am != null) {
+                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat().coerceAtLeast(1f)
+                    (am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max).coerceIn(0f, 1f)
+                } else manager.currentVolume
+            } catch (_: Throwable) { manager.currentVolume }
 
-        val queueSnap = manager.playbackQueue.toList()
-        val curIdx = if (song != null) queueSnap.indexOfFirst { it.id == song.id } else -1
-        val upNextList = if (curIdx != -1 && curIdx + 1 < queueSnap.size) {
-            queueSnap.subList(curIdx + 1, (curIdx + 5).coerceAtMost(queueSnap.size))
+            val queueSnap = try { manager.playbackQueue.toList() } catch (_: Throwable) { emptyList() }
+            val curIdx = if (song != null) queueSnap.indexOfFirst { it.id == song.id } else -1
+            val upNextList = if (curIdx != -1 && curIdx + 1 < queueSnap.size) {
+                queueSnap.subList(curIdx + 1, (curIdx + 5).coerceAtMost(queueSnap.size))
+                    .map { WidgetTrackEntry(it.id, it.title, it.artist.ifBlank { "Unknown" }) }
+            } else {
+                queueSnap.take(4).map { WidgetTrackEntry(it.id, it.title, it.artist.ifBlank { "Unknown" }) }
+            }
+
+            val allSnap = try { manager.allSongs.toList() } catch (_: Throwable) { emptyList() }
+            val favList = allSnap
+                .asSequence()
+                .filter { manager.isSongFavorite(it.id) }
+                .take(4)
                 .map { WidgetTrackEntry(it.id, it.title, it.artist.ifBlank { "Unknown" }) }
-        } else {
-            queueSnap.take(4).map { WidgetTrackEntry(it.id, it.title, it.artist.ifBlank { "Unknown" }) }
-        }
+                .toList()
 
-        val favList = manager.allSongs
-            .asSequence()
-            .filter { manager.isSongFavorite(it.id) }
-            .take(4)
-            .map { WidgetTrackEntry(it.id, it.title, it.artist.ifBlank { "Unknown" }) }
-            .toList()
+            val cachedArt = song?.let { manager.getCachedAlbumArt(it.id) }
 
-        val cachedArt = song?.let { manager.getCachedAlbumArt(it.id) }
-
-        syncJob?.cancel()
-        syncJob = widgetScope.launch {
-            delay(35L)
-            var pArgb = lastPrimaryArgb
-            var sArgb = lastSecondaryArgb
-            var gArgb = lastGlowArgb
-
-            if (song != null && song.id != lastArtSongId) {
-                val artBmp = cachedArt ?: manager.loadAlbumArtAsync(song)
-                val artFile = File(appCtx.filesDir, ART_FILE_NAME)
-                if (artBmp != null && !artBmp.isRecycled) {
-                    val palette = extractAuraTriplet(artBmp, accentArgb)
-                    pArgb = palette.first
-                    sArgb = palette.second
-                    gArgb = palette.third
-                    lastPrimaryArgb = pArgb
-                    lastSecondaryArgb = sArgb
-                    lastGlowArgb = gArgb
-                    writeCompactWidgetArt(artBmp, artFile)
-                } else {
-                    pArgb = 0xFF1E293B.toInt()
-                    sArgb = 0xFF334155.toInt()
-                    gArgb = accentArgb
-                    lastPrimaryArgb = pArgb
-                    lastSecondaryArgb = sArgb
-                    lastGlowArgb = gArgb
-                    try { if (artFile.exists()) artFile.delete() } catch (_: Exception) {}
+            prefs(appCtx)?.edit()?.apply {
+                putBoolean("snap_playing", isPlaying)
+                putBoolean("snap_shuffle", isShuffle)
+                putInt("snap_repeat", repeatMode)
+                putBoolean("snap_dark", isDark)
+                putInt("snap_accent", accentArgb)
+                putFloat("snap_frost", frostedOpacity)
+                putString("snap_output", outputLabel)
+                putFloat("snap_vol", volFrac)
+                if (song != null) {
+                    putLong("snap_song_id", song.id)
+                    putString("snap_title", song.title)
+                    putString("snap_artist", song.artist.ifBlank { "Unknown Artist" })
+                    putString("snap_section", sectionName)
+                    putBoolean("snap_fav", isFav)
+                    putLong("snap_pos_ms", posMs)
+                    putLong("snap_dur_ms", durMs)
+                    putFloat("snap_progress", progress)
                 }
-                lastArtSongId = song.id
-                MelovishGlassPlateRenderer.clearArtCaches()
+                apply()
             }
 
-            val editor = prefs(appCtx).edit()
-                .putBoolean("snap_playing", isPlaying)
-                .putBoolean("snap_shuffle", isShuffle)
-                .putInt("snap_repeat", repeatMode)
-                .putBoolean("snap_dark", isDark)
-                .putInt("snap_accent", accentArgb)
-                .putFloat("snap_frost", frostedOpacity)
-                .putString("snap_output", outputLabel)
-                .putFloat("snap_vol", volFrac)
-                .putString("snap_favs", serializeTrackEntries(favList))
-
-            if (song != null) {
-                editor
-                    .putLong("snap_song_id", song.id)
-                    .putString("snap_title", song.title)
-                    .putString("snap_artist", song.artist.ifBlank { "Unknown Artist" })
-                    .putString("snap_section", sectionName)
-                    .putBoolean("snap_fav", isFav)
-                    .putLong("snap_pos_ms", posMs)
-                    .putLong("snap_dur_ms", durMs)
-                    .putFloat("snap_progress", progress)
-                    .putInt("snap_art_primary", pArgb)
-                    .putInt("snap_art_secondary", sArgb)
-                    .putInt("snap_art_glow", gArgb)
-                    .putString("snap_up_next", serializeTrackEntries(upNextList))
+            if (isPlaying && song != null) {
+                ensureLiveProgressTickerRunning(appCtx)
+            } else {
+                stopLiveProgressTicker()
             }
-            editor.apply()
 
-            pushReactiveGlanceState(appCtx)
+            widgetScope.launch {
+                try {
+                    var pArgb = lastPrimaryArgb
+                    var sArgb = lastSecondaryArgb
+                    var gArgb = lastGlowArgb
+
+                    if (song != null && song.id != lastArtSongId) {
+                        val artBmp = cachedArt ?: try { manager.loadAlbumArtAsync(song) } catch (_: Throwable) { null }
+                        val artFile = File(appCtx.filesDir, ART_FILE_NAME)
+                        if (artBmp != null && !artBmp.isRecycled && artBmp.width > 0 && artBmp.height > 0) {
+                            val palette = extractAuraTriplet(artBmp, accentArgb)
+                            pArgb = palette.first
+                            sArgb = palette.second
+                            gArgb = palette.third
+                            lastPrimaryArgb = pArgb
+                            lastSecondaryArgb = sArgb
+                            lastGlowArgb = gArgb
+                            writeCompactWidgetArt(artBmp, artFile)
+                        } else {
+                            pArgb = 0xFF1E293B.toInt()
+                            sArgb = 0xFF334155.toInt()
+                            gArgb = accentArgb
+                            lastPrimaryArgb = pArgb
+                            lastSecondaryArgb = sArgb
+                            lastGlowArgb = gArgb
+                            try { if (artFile.exists()) artFile.delete() } catch (_: Throwable) {}
+                            invalidateDiskArtCache()
+                        }
+                        lastArtSongId = song.id
+                    }
+
+                    prefs(appCtx)?.edit()
+                        ?.putInt("snap_art_primary", pArgb)
+                        ?.putInt("snap_art_secondary", sArgb)
+                        ?.putInt("snap_art_glow", gArgb)
+                        ?.putString("snap_up_next", serializeTrackEntries(upNextList))
+                        ?.putString("snap_favs", serializeTrackEntries(favList))
+                        ?.apply()
+
+                    runSerializedWidgetUpdate(appCtx)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun invalidateDiskArtCache() {
+        synchronized(artCacheLock) {
+            cachedDiskArtBitmap = null
+            cachedDiskArtStamp = -1L
+            cachedDiskArtLength = -1L
+        }
+        MelovishWidgetRenderer.clearArtCaches()
+    }
+
+    private fun ensureLiveProgressTickerRunning(appCtx: Context) {
+        synchronized(tickerLock) {
+            if (liveTickerJob?.isActive == true) return
+            liveTickerJob = widgetScope.launch {
+                val pm = try { appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager } catch (_: Throwable) { null }
+                while (isActive) {
+                    delay(1000L)
+                    try {
+                        if (!isWidgetStorageUnlocked(appCtx)) continue
+                        val mgr = MusicManager.activeInstance
+                        if (mgr == null || !mgr.isPlaying || mgr.currentSong == null) {
+                            break
+                        }
+                        val screenOn = try { pm?.isInteractive ?: true } catch (_: Throwable) { true }
+                        if (!screenOn) continue
+                        if (!MelovishWidgetPresetStore.hasAnyPlacedWidgets(appCtx)) continue
+
+                        val (posMs, durMs) = withContext(Dispatchers.Main.immediate) {
+                            val livePos = try { mgr.player.currentPosition.coerceAtLeast(0L) } catch (_: Throwable) { mgr.currentPosition }
+                            val liveDur = (mgr.currentSong?.duration ?: mgr.duration).coerceAtLeast(1L)
+                            livePos to liveDur
+                        }
+                        val frac = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                        prefs(appCtx)?.edit()
+                            ?.putBoolean("snap_playing", true)
+                            ?.putLong("snap_pos_ms", posMs)
+                            ?.putLong("snap_dur_ms", durMs)
+                            ?.putFloat("snap_progress", frac)
+                            ?.apply()
+
+                        runSerializedWidgetUpdate(appCtx)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
+    }
+
+    private fun stopLiveProgressTicker() {
+        synchronized(tickerLock) {
+            liveTickerJob?.cancel()
+            liveTickerJob = null
         }
     }
 
     fun requestAllWidgetsRefresh(context: Context) {
         val appCtx = context.applicationContext
+        if (!isWidgetStorageUnlocked(appCtx)) return
         widgetScope.launch {
-            pushReactiveGlanceState(appCtx)
+            runSerializedWidgetUpdate(appCtx)
         }
     }
 
-    fun requestSingleWidgetRefresh(context: Context, appWidgetId: Int) {
-        val appCtx = context.applicationContext
-        widgetScope.launch {
-            pushReactiveGlanceState(appCtx, targetAppWidgetId = appWidgetId)
-        }
-    }
-
-    /**
-     * Pushes reactive DataStore Preferences state to every placed Glance widget (or one target widget),
-     * forcing immediate, guaranteed Glance recomposition with zero dropped updates.
-     */
-    internal suspend fun pushReactiveGlanceState(context: Context, targetAppWidgetId: Int? = null) {
-        val appCtx = context.applicationContext
-        val gm = GlanceAppWidgetManager(appCtx)
-        val snap = loadSnapshot(appCtx)
-        val rev = System.nanoTime()
-
-        suspend fun updateProvider(widget: GlanceAppWidget, cls: Class<out GlanceAppWidget>) {
-            val ids = try { gm.getGlanceIds(cls) } catch (_: Exception) { emptyList() }
-            for (gId in ids) {
-                if (targetAppWidgetId != null) {
-                    val awId = try { gm.getAppWidgetId(gId) } catch (_: Exception) { -1 }
-                    if (awId != targetAppWidgetId) continue
-                }
-                try {
-                    updateAppWidgetState(appCtx, PreferencesGlanceStateDefinition, gId) { pref ->
-                        pref.toMutablePreferences().apply {
-                            this[KEY_GLANCE_REV] = rev
-                            this[KEY_GLANCE_PLAYING] = snap.isPlaying
-                            this[KEY_GLANCE_FAV] = snap.isFavorite
-                        }
-                    }
-                    widget.update(appCtx, gId)
-                } catch (_: Exception) {}
+    internal suspend fun runSerializedWidgetUpdate(context: Context) {
+        if (!isWidgetStorageUnlocked(context)) return
+        refreshPending.set(true)
+        if (!refreshMutex.tryLock()) return
+        try {
+            while (refreshPending.getAndSet(false)) {
+                if (!MelovishWidgetPresetStore.hasAnyPlacedWidgets(context)) break
+                try { MelovishWidget4x1().updateAll(context) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                try { MelovishWidget4x2().updateAll(context) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                try { MelovishWidget4x4().updateAll(context) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                try { MelovishWidgetCustom().updateAll(context) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
             }
-        }
-
-        updateProvider(MelovishWidget4x1(), MelovishWidget4x1::class.java)
-        updateProvider(MelovishWidget4x2(), MelovishWidget4x2::class.java)
-        updateProvider(MelovishWidget4x4(), MelovishWidget4x4::class.java)
-        updateProvider(MelovishWidgetCustom(), MelovishWidgetCustom::class.java)
-    }
-
-    // ---- Serialization Helpers ----
-
-    private fun serializeConfig(c: WidgetInstanceConfig): String {
-        val f = c.freeform
-        return JSONObject().apply {
-            put("id", c.appWidgetId)
-            put("lbl", c.label)
-            put("tpl", c.template.name)
-            put("mat", c.material.name)
-            put("bd", c.backdropMode.name)
-            put("tint", c.tintMode.name)
-            put("ctint", c.customTintArgb)
-            put("tstr", c.tintStrength.toDouble())
-            put("btn", c.buttonStyle.name)
-            put("progStyle", c.progressStyle.name)
-            put("txtMode", c.textColorMode)
-
-            put("op", c.surfaceOpacity.toDouble())
-            put("grain", c.frostGrain.toDouble())
-            put("d3d", c.depth3D.toDouble())
-            put("blur", c.blurIntensity.toDouble())
-            put("ang", c.lightAngleDeg.toDouble())
-            put("ashift", c.autoShiftLightOnTrack)
-            put("sheen", c.prismSheen.toDouble())
-            put("bw", c.borderWidthDp.toDouble())
-            put("cr", c.cornerRadiusDp)
-            put("pad", c.innerPaddingDp)
-
-            put("artSz", c.artSizeDp)
-            put("artCr", c.artCornerPercent)
-            put("tSp", c.titleFontSp)
-            put("aSp", c.artistFontSp)
-            put("pSz", c.playBtnSizeDp)
-            put("iSz", c.actionIconSizeDp)
-            put("cSp", c.controlSpacingDp)
-            put("pTh", c.progressThicknessDp)
-
-            put("sArt", c.showAlbumArt)
-            put("sProg", c.showProgressBar)
-            put("sTime", c.showTimestamps)
-            put("sFav", c.showFavorite)
-            put("sSR", c.showShuffleRepeat)
-            put("sOut", c.showOutputPill)
-            put("sVol", c.showVolumeControls)
-            put("sQ", c.showMiniQueue)
-            put("sBdg", c.showSourceBadge)
-
-            put("ff", c.freeformEnabled)
-            put("ffObj", JSONObject().apply {
-                put("ax", f.artX.toDouble()); put("ay", f.artY.toDouble())
-                put("mx", f.metaX.toDouble()); put("my", f.metaY.toDouble()); put("mw", f.metaWidthPct.toDouble()); put("mc", f.metaAlignCenter)
-                put("px", f.progressX.toDouble()); put("py", f.progressY.toDouble()); put("pw", f.progressWidthPct.toDouble())
-                put("cx", f.controlsX.toDouble()); put("cy", f.controlsY.toDouble()); put("cw", f.controlsWidthPct.toDouble())
-                put("hx", f.heartX.toDouble()); put("hy", f.heartY.toDouble())
-                put("bx", f.badgeX.toDouble()); put("by", f.badgeY.toDouble())
-            })
-
-            put("srcT", c.sourceType.name)
-            put("srcV", c.sourceValue)
-            put("srcL", c.sourceDisplayLabel)
-            put("shufP", c.shuffleOnPlay)
-        }.toString()
-    }
-
-    private fun deserializeConfig(raw: String, appWidgetId: Int, fallbackTemplate: WidgetTemplateStyle): WidgetInstanceConfig {
-        val fb = templateConfig(fallbackTemplate, appWidgetId)
-        return try {
-            val o = JSONObject(raw)
-            val ffO = o.optJSONObject("ffObj")
-            val ff = if (ffO != null) {
-                FreeformLayoutSpec(
-                    artX = ffO.optDouble("ax", 0.04).toFloat().coerceIn(0f, 0.90f),
-                    artY = ffO.optDouble("ay", 0.14).toFloat().coerceIn(0f, 0.90f),
-                    metaX = ffO.optDouble("mx", 0.36).toFloat().coerceIn(0f, 0.90f),
-                    metaY = ffO.optDouble("my", 0.12).toFloat().coerceIn(0f, 0.90f),
-                    metaWidthPct = ffO.optDouble("mw", 0.56).toFloat().coerceIn(0.25f, 0.96f),
-                    metaAlignCenter = ffO.optBoolean("mc", false),
-                    progressX = ffO.optDouble("px", 0.36).toFloat().coerceIn(0f, 0.90f),
-                    progressY = ffO.optDouble("py", 0.44).toFloat().coerceIn(0f, 0.92f),
-                    progressWidthPct = ffO.optDouble("pw", 0.60).toFloat().coerceIn(0.25f, 0.96f),
-                    controlsX = ffO.optDouble("cx", 0.34).toFloat().coerceIn(0f, 0.90f),
-                    controlsY = ffO.optDouble("cy", 0.58).toFloat().coerceIn(0f, 0.90f),
-                    controlsWidthPct = ffO.optDouble("cw", 0.62).toFloat().coerceIn(0.30f, 0.98f),
-                    heartX = ffO.optDouble("hx", 0.87).toFloat().coerceIn(0f, 0.94f),
-                    heartY = ffO.optDouble("hy", 0.10).toFloat().coerceIn(0f, 0.94f),
-                    badgeX = ffO.optDouble("bx", 0.36).toFloat().coerceIn(0f, 0.90f),
-                    badgeY = ffO.optDouble("by", 0.03).toFloat().coerceIn(0f, 0.94f)
-                )
-            } else fb.freeform
-
-            WidgetInstanceConfig(
-                appWidgetId = appWidgetId,
-                label = o.optString("lbl", fb.label),
-                template = runCatching { WidgetTemplateStyle.valueOf(o.optString("tpl", fb.template.name)) }.getOrDefault(fb.template),
-                material = runCatching { WidgetSurfaceMaterial.valueOf(o.optString("mat", fb.material.name)) }.getOrDefault(fb.material),
-                backdropMode = runCatching { WidgetBackdropMode.valueOf(o.optString("bd", fb.backdropMode.name)) }.getOrDefault(fb.backdropMode),
-                tintMode = runCatching { WidgetTintMode.valueOf(o.optString("tint", fb.tintMode.name)) }.getOrDefault(fb.tintMode),
-                customTintArgb = o.optInt("ctint", fb.customTintArgb),
-                tintStrength = o.optDouble("tstr", fb.tintStrength.toDouble()).toFloat().coerceIn(0f, 1f),
-                buttonStyle = runCatching { WidgetButtonStyle.valueOf(o.optString("btn", fb.buttonStyle.name)) }.getOrDefault(fb.buttonStyle),
-                progressStyle = runCatching { WidgetProgressStyle.valueOf(o.optString("progStyle", fb.progressStyle.name)) }.getOrDefault(fb.progressStyle),
-                textColorMode = o.optInt("txtMode", fb.textColorMode).coerceIn(0, 2),
-
-                surfaceOpacity = o.optDouble("op", fb.surfaceOpacity.toDouble()).toFloat().coerceIn(0f, 1f),
-                frostGrain = o.optDouble("grain", fb.frostGrain.toDouble()).toFloat().coerceIn(0f, 1f),
-                depth3D = o.optDouble("d3d", fb.depth3D.toDouble()).toFloat().coerceIn(0f, 1f),
-                blurIntensity = o.optDouble("blur", fb.blurIntensity.toDouble()).toFloat().coerceIn(0.1f, 1f),
-                lightAngleDeg = o.optDouble("ang", fb.lightAngleDeg.toDouble()).toFloat().coerceIn(0f, 360f),
-                autoShiftLightOnTrack = o.optBoolean("ashift", fb.autoShiftLightOnTrack),
-                prismSheen = o.optDouble("sheen", fb.prismSheen.toDouble()).toFloat().coerceIn(0f, 1f),
-                borderWidthDp = o.optDouble("bw", fb.borderWidthDp.toDouble()).toFloat().coerceIn(0f, 3f),
-                cornerRadiusDp = o.optInt("cr", fb.cornerRadiusDp).coerceIn(0, 36),
-                innerPaddingDp = o.optInt("pad", fb.innerPaddingDp).coerceIn(4, 22),
-
-                artSizeDp = o.optInt("artSz", fb.artSizeDp).coerceIn(40, 180),
-                artCornerPercent = o.optInt("artCr", fb.artCornerPercent).coerceIn(0, 50),
-                titleFontSp = o.optInt("tSp", fb.titleFontSp).coerceIn(12, 28),
-                artistFontSp = o.optInt("aSp", fb.artistFontSp).coerceIn(10, 20),
-                playBtnSizeDp = o.optInt("pSz", fb.playBtnSizeDp).coerceIn(36, 72),
-                actionIconSizeDp = o.optInt("iSz", fb.actionIconSizeDp).coerceIn(22, 48),
-                controlSpacingDp = o.optInt("cSp", fb.controlSpacingDp).coerceIn(2, 24),
-                progressThicknessDp = o.optInt("pTh", fb.progressThicknessDp).coerceIn(8, 28),
-
-                showAlbumArt = o.optBoolean("sArt", fb.showAlbumArt),
-                showProgressBar = o.optBoolean("sProg", fb.showProgressBar),
-                showTimestamps = o.optBoolean("sTime", fb.showTimestamps),
-                showFavorite = o.optBoolean("sFav", fb.showFavorite),
-                showShuffleRepeat = o.optBoolean("sSR", fb.showShuffleRepeat),
-                showOutputPill = o.optBoolean("sOut", fb.showOutputPill),
-                showVolumeControls = o.optBoolean("sVol", fb.showVolumeControls),
-                showMiniQueue = o.optBoolean("sQ", fb.showMiniQueue),
-                showSourceBadge = o.optBoolean("sBdg", fb.showSourceBadge),
-
-                freeformEnabled = o.optBoolean("ff", fb.freeformEnabled),
-                freeform = ff,
-
-                sourceType = runCatching { WidgetSourceType.valueOf(o.optString("srcT", fb.sourceType.name)) }.getOrDefault(fb.sourceType),
-                sourceValue = o.optString("srcV", fb.sourceValue),
-                sourceDisplayLabel = o.optString("srcL", fb.sourceDisplayLabel),
-                shuffleOnPlay = o.optBoolean("shufP", fb.shuffleOnPlay)
-            )
-        } catch (_: Exception) {
-            fb
+        } finally {
+            refreshMutex.unlock()
         }
     }
 
     private fun writeCompactWidgetArt(source: Bitmap, outFile: File) {
         var scaled: Bitmap? = null
         try {
-            scaled = if (source.width > 200 || source.height > 200) {
-                Bitmap.createScaledBitmap(source, 200, 200, true)
-            } else source
-            FileOutputStream(outFile).use { fos ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+            if (source.isRecycled || source.width <= 0 || source.height <= 0) return
+            scaled = if (source.width > 180 || source.height > 180) {
+                Bitmap.createScaledBitmap(source, 180, 180, true)
+            } else {
+                source
             }
-        } catch (_: Exception) {
+            FileOutputStream(outFile).use { fos ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 86, fos)
+            }
+            invalidateDiskArtCache()
+        } catch (_: Throwable) {
         } finally {
             if (scaled != null && scaled !== source && !scaled.isRecycled) {
-                try { scaled.recycle() } catch (_: Exception) {}
+                try { scaled.recycle() } catch (_: Throwable) {}
             }
         }
     }
@@ -1963,6 +2180,9 @@ object MelovishWidgetStore {
     private fun extractAuraTriplet(bmp: Bitmap, fallbackAccent: Int): Triple<Int, Int, Int> {
         var tiny: Bitmap? = null
         return try {
+            if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) {
+                return Triple(0xFF1E293B.toInt(), 0xFF334155.toInt(), fallbackAccent)
+            }
             tiny = Bitmap.createScaledBitmap(bmp, 12, 12, false)
             var r = 0L; var g = 0L; var b = 0L; var c = 0
             var bestSat = -1f
@@ -1982,7 +2202,8 @@ object MelovishWidgetStore {
                     }
                 }
             }
-            val avg = AndroidColor.rgb((r / c).toInt(), (g / c).toInt(), (b / c).toInt())
+            val safeC = c.coerceAtLeast(1)
+            val avg = AndroidColor.rgb((r / safeC).toInt(), (g / safeC).toInt(), (b / safeC).toInt())
             val pHsv = FloatArray(3)
             AndroidColor.colorToHSV(if (bestSat > 0.26f) vibrant else avg, pHsv)
             val hue = pHsv[0]
@@ -1991,11 +2212,11 @@ object MelovishWidgetStore {
             val secondary = AndroidColor.HSVToColor(floatArrayOf((hue + 42f) % 360f, (sat * 0.85f).coerceIn(0.25f, 0.85f), 0.64f))
             val glow = AndroidColor.HSVToColor(floatArrayOf(hue, sat.coerceIn(0.45f, 0.95f), 0.95f))
             Triple(primary, secondary, glow)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             Triple(0xFF1E293B.toInt(), 0xFF334155.toInt(), fallbackAccent)
         } finally {
             if (tiny != null && tiny !== bmp && !tiny.isRecycled) {
-                try { tiny.recycle() } catch (_: Exception) {}
+                try { tiny.recycle() } catch (_: Throwable) {}
             }
         }
     }
@@ -2018,157 +2239,67 @@ object MelovishWidgetStore {
                 list.add(WidgetTrackEntry(o.optLong("id", -1L), o.optString("t", ""), o.optString("a", "")))
             }
             list
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             emptyList()
         }
     }
 }
 
 // =========================================================================
-// 📌 5. PER-WIDGET PLAYBACK SOURCE RUNNER (COMPATIBLE WITH MediaPlaybackService)
+// 📌 DIRECT-BOOT-SAFE REBOOT & DIRECT IN-APP PINNING RECEIVERS
 // =========================================================================
 
 @UnstableApi
-object MelovishWidgetPresetStore {
-    private const val PREFS_NAME = "melovish_widgets_cold_src_v3"
-
-    private fun prefs(context: Context): SharedPreferences {
-        return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    }
-
-    fun savePendingColdWidgetId(context: Context, appWidgetId: Int) {
-        prefs(context).edit()
-            .putInt("pending_cold_wid", appWidgetId)
-            .putLong("pending_cold_ts", System.currentTimeMillis())
-            .apply()
-    }
-
-    fun consumeAndPlayPendingSource(context: Context, manager: MusicManager): Boolean {
-        val p = prefs(context)
-        val wid = p.getInt("pending_cold_wid", -1)
-        val ts = p.getLong("pending_cold_ts", 0L)
-        if (wid <= 0) return false
-        p.edit().remove("pending_cold_wid").remove("pending_cold_ts").apply()
-        if (System.currentTimeMillis() - ts > 15_000L) return false
-        val cfg = MelovishWidgetStore.loadWidgetConfig(context, wid)
-        if (cfg.sourceType == WidgetSourceType.ACTIVE_QUEUE) return false
-        return playConfigSourceNow(context, manager, cfg, forceRestartSource = true)
-    }
-
-    fun playConfigSourceNow(
-        context: Context,
-        manager: MusicManager,
-        cfg: WidgetInstanceConfig,
-        forceRestartSource: Boolean = false
-    ): Boolean {
-        if (cfg.sourceType == WidgetSourceType.ACTIVE_QUEUE) {
-            if (manager.currentSong != null) manager.togglePlayPause()
-            else manager.resumeLastPlayed()
-            return true
-        }
-
-        if (cfg.sourceType == WidgetSourceType.SAVED_QUEUE) {
-            MelovishMultiQueueManager.init(context)
-            val namedSlot = MelovishMultiQueueManager.queues.find { it.id == cfg.sourceValue }
-                ?: MelovishMultiQueueManager.queues.find { it.name.equals(cfg.sourceDisplayLabel, ignoreCase = true) }
-            if (namedSlot != null) {
-                val alreadyOnThisSlot = !forceRestartSource &&
-                    manager.currentSong != null &&
-                    MelovishMultiQueueManager.activeQueueId == namedSlot.id &&
-                    (namedSlot.songIds.isEmpty() || manager.currentSong?.id in namedSlot.songIds)
-                if (alreadyOnThisSlot) {
-                    manager.togglePlayPause()
-                    return true
+class MelovishWidgetBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        val appCtx = context?.applicationContext ?: return
+        val act = intent?.action ?: return
+        if (act == Intent.ACTION_BOOT_COMPLETED ||
+            act == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+            act == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            act == "android.intent.action.QUICKBOOT_POWERON"
+        ) {
+            if (!isWidgetStorageUnlocked(appCtx)) return
+            val pending = try { goAsync() } catch (_: Throwable) { null }
+            try {
+                MelovishWidgetStore.onDeviceBootRestore(appCtx) {
+                    try { pending?.finish() } catch (_: Throwable) {}
                 }
-                if (cfg.shuffleOnPlay && namedSlot.songIds.isNotEmpty()) {
-                    val byId = manager.allSongs.associateBy { it.id }
-                    val resolved = namedSlot.songIds.mapNotNull { byId[it] }
-                    if (resolved.isNotEmpty()) {
-                        manager.playShuffled(resolved, namedSlot.sectionName.ifBlank { namedSlot.name })
-                        return true
-                    }
-                }
-                if (namedSlot.songIds.isNotEmpty()) {
-                    MelovishMultiQueueManager.switchToQueueSmooth(context, manager, namedSlot.id, delayMs = 0L)
-                    return true
-                }
+            } catch (_: Throwable) {
+                try { pending?.finish() } catch (_: Throwable) {}
             }
-
-            val recentSnap = MelovishMultiQueueManager.recentQueues.find { it.id == cfg.sourceValue }
-                ?: MelovishMultiQueueManager.recentQueues.find { it.label.equals(cfg.sourceDisplayLabel, ignoreCase = true) }
-            if (recentSnap != null && recentSnap.songIds.isNotEmpty()) {
-                if (cfg.shuffleOnPlay) {
-                    val byId = manager.allSongs.associateBy { it.id }
-                    val resolved = recentSnap.songIds.mapNotNull { byId[it] }
-                    if (resolved.isNotEmpty()) {
-                        manager.playShuffled(resolved, recentSnap.label)
-                        return true
-                    }
-                }
-                MelovishMultiQueueManager.restoreRecentQueueSmooth(context, manager, recentSnap.id, delayMs = 0L)
-                return true
-            }
-
-            if (manager.currentSong != null) manager.togglePlayPause()
-            else manager.resumeLastPlayed()
-            return true
         }
-
-        val target: Pair<String, List<Song>> = when (cfg.sourceType) {
-            WidgetSourceType.FOLDER -> {
-                val f = cfg.sourceValue
-                f.ifBlank { "Folder" } to manager.allSongs.filter { it.folderName.equals(f, ignoreCase = true) }
-            }
-            WidgetSourceType.PLAYLIST -> {
-                val pl = manager.customPlaylists.find { it.id == cfg.sourceValue }
-                    ?: manager.customPlaylists.find { it.name.equals(cfg.sourceDisplayLabel, ignoreCase = true) }
-                if (pl != null) {
-                    val set = pl.songIds.toHashSet()
-                    pl.name to manager.allSongs.filter { it.id in set }
-                } else cfg.sourceDisplayLabel.ifBlank { "Playlist" } to emptyList()
-            }
-            WidgetSourceType.FAVORITES -> "Favorites" to manager.allSongs.filter { manager.isSongFavorite(it.id) }
-            WidgetSourceType.ALL_SONGS -> "All Songs" to manager.getSortedSongs()
-            else -> manager.currentSectionName to manager.playbackQueue.toList()
-        }
-
-        val sectionName = target.first
-        val tracks = target.second
-        if (tracks.isEmpty()) {
-            if (manager.currentSong != null) manager.togglePlayPause()
-            else manager.resumeLastPlayed()
-            return true
-        }
-
-        val alreadyOnSource = !forceRestartSource &&
-            manager.currentSong != null &&
-            manager.currentSectionName.equals(sectionName, ignoreCase = true) &&
-            tracks.any { it.id == manager.currentSong?.id }
-
-        if (alreadyOnSource) {
-            manager.togglePlayPause()
-            return true
-        }
-
-        if (cfg.shuffleOnPlay) manager.playShuffled(tracks, sectionName)
-        else manager.playSong(tracks.first(), tracks, sectionName)
-        return true
     }
 }
-// --- END OF PART 1 (Append Part 2 directly below this line) ---
+
+@UnstableApi
+class MelovishWidgetPinnedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        val appCtx = context?.applicationContext ?: return
+        if (!isWidgetStorageUnlocked(appCtx)) return
+        try {
+            val wid = intent?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+                ?: AppWidgetManager.INVALID_APPWIDGET_ID
+            if (wid != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                MelovishWidgetPresetStore.bindPendingPinToId(appCtx, wid)
+            } else {
+                MelovishWidgetStore.requestAllWidgetsRefresh(appCtx)
+            }
+        } catch (_: Throwable) {}
+    }
+}
+
 // =========================================================================
-// 📌 6. INSTANT REACTIVE GLANCE ACTION CALLBACKS (OPTIMISTIC ZERO-FREEZE)
+// 📌 CRASH-PROOF GLANCE ACTION CALLBACKS
 // =========================================================================
 
 @UnstableApi
 class MelovishWidgetActionCallback : ActionCallback {
     companion object {
         val KEY_ACTION = ActionParameters.Key<String>("melovish_widget_action")
-        val KEY_WIDGET_ID = ActionParameters.Key<Int>("melovish_widget_id")
         val KEY_SONG_ID = ActionParameters.Key<Long>("melovish_widget_song_id")
 
         const val ACT_PLAY_PAUSE = "play_pause"
-        const val ACT_SWITCH_SOURCE = "switch_source"
         const val ACT_NEXT = "next"
         const val ACT_PREV = "prev"
         const val ACT_FAVORITE = "favorite"
@@ -2184,269 +2315,253 @@ class MelovishWidgetActionCallback : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
-        val action = parameters[KEY_ACTION] ?: return
-        val appWidgetId = parameters[KEY_WIDGET_ID]
-            ?: runCatching { GlanceAppWidgetManager(context).getAppWidgetId(glanceId) }.getOrDefault(-1)
-        val cfg = MelovishWidgetStore.loadWidgetConfig(context, appWidgetId)
-
-        val manager = MusicManager.activeInstance
-        if (manager != null) {
-            var optimisticPlaying: Boolean? = null
-            var optimisticFav: Boolean? = null
-
-            withContext(Dispatchers.Main.immediate) {
-                when (action) {
-                    ACT_PLAY_PAUSE -> {
-                        val wasPlaying = manager.isPlaying
-                        if (cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE) {
-                            MelovishWidgetPresetStore.playConfigSourceNow(
-                                context = context,
-                                manager = manager,
-                                cfg = cfg,
-                                forceRestartSource = false
-                            )
-                            optimisticPlaying = if (manager.currentSong != null) !wasPlaying else true
-                        } else {
-                            if (manager.currentSong != null) {
-                                manager.togglePlayPause()
-                                optimisticPlaying = !wasPlaying
-                            } else {
-                                manager.resumeLastPlayed()
-                                optimisticPlaying = true
-                            }
+        try {
+            val action = parameters[KEY_ACTION] ?: return
+            val manager = MusicManager.activeInstance
+            if (manager != null) {
+                withContext(Dispatchers.Main.immediate) {
+                    when (action) {
+                        ACT_PLAY_PAUSE -> {
+                            if (manager.currentSong != null) manager.togglePlayPause()
+                            else manager.resumeLastPlayed()
                         }
-                    }
-                    ACT_SWITCH_SOURCE -> {
-                        MelovishWidgetPresetStore.playConfigSourceNow(
-                            context = context,
-                            manager = manager,
-                            cfg = cfg,
-                            forceRestartSource = true
-                        )
-                        optimisticPlaying = true
-                    }
-                    ACT_NEXT -> {
-                        if (manager.currentSong == null) manager.resumeLastPlayed()
-                        manager.playNext()
-                        optimisticPlaying = true
-                    }
-                    ACT_PREV -> {
-                        if (manager.currentSong == null) manager.resumeLastPlayed()
-                        manager.playPrevious()
-                        optimisticPlaying = true
-                    }
-                    ACT_FAVORITE -> {
-                        manager.currentSong?.let { song ->
-                            val wasFav = manager.isSongFavorite(song.id)
-                            manager.toggleFavorite(song)
-                            optimisticFav = !wasFav
+                        ACT_NEXT -> {
+                            if (manager.currentSong == null) manager.resumeLastPlayed()
+                            manager.playNext()
                         }
-                    }
-                    ACT_SHUFFLE -> manager.toggleShuffle()
-                    ACT_REPEAT -> manager.toggleRepeat()
-                    ACT_VOL_UP, ACT_VOL_DOWN -> {
-                        try {
-                            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                            am?.adjustStreamVolume(
-                                AudioManager.STREAM_MUSIC,
-                                if (action == ACT_VOL_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
-                                0
-                            )
-                        } catch (_: Exception) {}
-                    }
-                    ACT_PLAY_TRACK -> {
-                        val targetId = parameters[KEY_SONG_ID] ?: -1L
-                        val target = manager.playbackQueue.find { it.id == targetId }
-                            ?: manager.allSongs.find { it.id == targetId }
-                        if (target != null) {
-                            val queue = if (manager.playbackQueue.any { it.id == targetId }) {
-                                manager.playbackQueue.toList()
-                            } else {
-                                manager.allSongs.filter { manager.isSongFavorite(it.id) }.ifEmpty { listOf(target) }
+                        ACT_PREV -> {
+                            if (manager.currentSong == null) manager.resumeLastPlayed()
+                            manager.playPrevious()
+                        }
+                        ACT_FAVORITE -> manager.currentSong?.let { manager.toggleFavorite(it) }
+                        ACT_SHUFFLE -> manager.toggleShuffle()
+                        ACT_REPEAT -> manager.toggleRepeat()
+                        ACT_VOL_UP, ACT_VOL_DOWN -> {
+                            try {
+                                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                                am?.adjustStreamVolume(
+                                    AudioManager.STREAM_MUSIC,
+                                    if (action == ACT_VOL_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+                                    0
+                                )
+                            } catch (_: Throwable) {}
+                        }
+                        ACT_PLAY_TRACK -> {
+                            val targetId = parameters[KEY_SONG_ID] ?: -1L
+                            val target = manager.playbackQueue.toList().find { it.id == targetId }
+                                ?: manager.allSongs.toList().find { it.id == targetId }
+                            if (target != null) {
+                                val qSnap = manager.playbackQueue.toList()
+                                val queue = if (qSnap.any { it.id == targetId }) {
+                                    qSnap
+                                } else {
+                                    manager.allSongs.toList().filter { manager.isSongFavorite(it.id) }.ifEmpty { listOf(target) }
+                                }
+                                manager.playSong(target, queue, manager.currentSectionName)
                             }
-                            manager.playSong(target, queue, manager.currentSectionName)
-                            optimisticPlaying = true
                         }
                     }
                 }
-            }
-
-            // 1. Instant optimistic state push so Play/Pause & Heart flip immediately without waiting
-            if (optimisticPlaying != null || optimisticFav != null) {
-                MelovishWidgetStore.pushOptimisticState(
-                    context = context,
-                    isPlayingOverride = optimisticPlaying,
-                    isFavOverride = optimisticFav
-                )
-            }
-            // 2. Full confirmation sync with Media3 player state
-            MelovishWidgetStore.syncFromManager(context, manager)
-        } else {
-            // Cold process (after phone reboot or swipe-kill): direct service playback without opening app UI
-            if ((action == ACT_PLAY_PAUSE || action == ACT_SWITCH_SOURCE) &&
-                cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE &&
-                appWidgetId > 0
-            ) {
-                MelovishWidgetPresetStore.savePendingColdWidgetId(context, appWidgetId)
-            }
-
-            if (action == ACT_PLAY_PAUSE || action == ACT_SWITCH_SOURCE || action == ACT_NEXT || action == ACT_PREV || action == ACT_PLAY_TRACK) {
-                MelovishWidgetStore.pushOptimisticState(context, isPlayingOverride = true)
-            }
-
-            val serviceAction = when (action) {
-                ACT_PLAY_PAUSE -> if (cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE) MediaPlaybackService.ACTION_PLAY else MediaPlaybackService.ACTION_TOGGLE_PLAY_PAUSE
-                ACT_SWITCH_SOURCE -> MediaPlaybackService.ACTION_PLAY
-                ACT_NEXT -> MediaPlaybackService.ACTION_NEXT
-                ACT_PREV -> MediaPlaybackService.ACTION_PREV
-                ACT_FAVORITE -> MediaPlaybackService.ACTION_TOGGLE_FAVORITE
-                ACT_SHUFFLE -> MediaPlaybackService.ACTION_TOGGLE_SHUFFLE
-                ACT_REPEAT -> MediaPlaybackService.ACTION_TOGGLE_REPEAT
-                ACT_PLAY_TRACK -> MediaPlaybackService.ACTION_PLAY_TRACK
-                ACT_VOL_UP -> MediaPlaybackService.ACTION_VOLUME_UP
-                ACT_VOL_DOWN -> MediaPlaybackService.ACTION_VOLUME_DOWN
-                else -> null
-            }
-            if (serviceAction != null) {
-                try {
-                    val svc = Intent(context.applicationContext, MediaPlaybackService::class.java).apply {
-                        this.action = serviceAction
-                        parameters[KEY_SONG_ID]?.let { putExtra(MediaPlaybackService.EXTRA_SONG_ID, it) }
+                MelovishWidgetStore.syncFromManager(context, manager)
+                MelovishWidgetStore.runSerializedWidgetUpdate(context.applicationContext)
+            } else {
+                val serviceAction = when (action) {
+                    ACT_PLAY_PAUSE -> MediaPlaybackService.ACTION_TOGGLE_PLAY_PAUSE
+                    ACT_NEXT -> MediaPlaybackService.ACTION_NEXT
+                    ACT_PREV -> MediaPlaybackService.ACTION_PREV
+                    ACT_FAVORITE -> MediaPlaybackService.ACTION_TOGGLE_FAVORITE
+                    ACT_SHUFFLE -> MediaPlaybackService.ACTION_TOGGLE_SHUFFLE
+                    ACT_REPEAT -> MediaPlaybackService.ACTION_TOGGLE_REPEAT
+                    ACT_PLAY_TRACK -> MediaPlaybackService.ACTION_PLAY_TRACK
+                    ACT_VOL_UP -> MediaPlaybackService.ACTION_VOLUME_UP
+                    ACT_VOL_DOWN -> MediaPlaybackService.ACTION_VOLUME_DOWN
+                    else -> null
+                }
+                if (serviceAction != null) {
+                    try {
+                        val svc = Intent(context.applicationContext, MediaPlaybackService::class.java).apply {
+                            this.action = serviceAction
+                            parameters[KEY_SONG_ID]?.let { putExtra(MediaPlaybackService.EXTRA_SONG_ID, it) }
+                        }
+                        ContextCompat.startForegroundService(context.applicationContext, svc)
+                    } catch (_: Throwable) {
+                        launchMainApp(context)
                     }
-                    ContextCompat.startForegroundService(context.applicationContext, svc)
-                } catch (_: Exception) {
+                } else {
                     launchMainApp(context)
                 }
-            } else {
-                launchMainApp(context)
             }
-        }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {}
     }
 
     private fun launchMainApp(context: Context) {
         try {
-            val intent = Intent(context, MainActivity::class.java).apply {
+            val intent = Intent(context.applicationContext, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
-            context.startActivity(intent)
-        } catch (_: Exception) {}
+            context.applicationContext.startActivity(intent)
+        } catch (_: Throwable) {}
     }
 }
 
 @UnstableApi
 class MelovishPresetActionCallback : ActionCallback {
-    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        MelovishWidgetActionCallback().onAction(context, glanceId, parameters)
+    companion object {
+        val KEY_MODE = ActionParameters.Key<String>("melovish_preset_mode")
+        val KEY_WIDGET_ID = ActionParameters.Key<Int>("melovish_widget_id")
+
+        const val MODE_PLAY_SOURCE = "play_widget_source"
+        const val MODE_FORCE_SWITCH_SOURCE = "force_switch_source"
+    }
+
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        try {
+            val mode = parameters[KEY_MODE] ?: MODE_PLAY_SOURCE
+            val wid = parameters[KEY_WIDGET_ID] ?: runCatching {
+                GlanceAppWidgetManager(context).getAppWidgetId(glanceId)
+            }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
+
+            val slotKind = MelovishWidgetPresetStore.resolveSlotKindForId(context, wid)
+            val cfg = MelovishWidgetPresetStore.loadWidgetConfig(context, wid, slotKind)
+            val manager = MusicManager.activeInstance
+
+            if (manager != null) {
+                withContext(Dispatchers.Main.immediate) {
+                    MelovishWidgetPresetStore.playWidgetSourceNow(
+                        context = context,
+                        manager = manager,
+                        cfg = cfg,
+                        forceRestartSource = (mode == MODE_FORCE_SWITCH_SOURCE)
+                    )
+                }
+                MelovishWidgetStore.syncFromManager(context, manager)
+                MelovishWidgetStore.runSerializedWidgetUpdate(context.applicationContext)
+            } else {
+                if (cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE && wid != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    MelovishWidgetPresetStore.savePendingColdSource(context, wid)
+                }
+                try {
+                    val svc = Intent(context.applicationContext, MediaPlaybackService::class.java).apply {
+                        action = MediaPlaybackService.ACTION_TOGGLE_PLAY_PAUSE
+                    }
+                    ContextCompat.startForegroundService(context.applicationContext, svc)
+                } catch (_: Throwable) {
+                    try {
+                        val launch = Intent(context.applicationContext, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        }
+                        context.applicationContext.startActivity(launch)
+                    } catch (_: Throwable) {}
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {}
+    }
+}
+// --- END OF PART 1 (Keep Part 2 directly below this line) ---
+// =========================================================================
+// 📌 CRASH-PROOF HOME-SCREEN LONG-PRESS EDIT ACTIVITY (SINGLE FILE)
+// =========================================================================
+
+@UnstableApi
+class MelovishWidgetConfigActivity : ComponentActivity() {
+
+    private var appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        appWidgetId = try {
+            intent?.extras?.getInt(
+                AppWidgetManager.EXTRA_APPWIDGET_ID,
+                AppWidgetManager.INVALID_APPWIDGET_ID
+            ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
+        } catch (_: Throwable) {
+            AppWidgetManager.INVALID_APPWIDGET_ID
+        }
+
+        val resultIntent = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+        setResult(RESULT_OK, resultIntent)
+
+        if (!isWidgetStorageUnlocked(this)) {
+            finish()
+            return
+        }
+
+        try {
+            enableEdgeToEdge()
+        } catch (_: Throwable) {}
+
+        val manager = try {
+            MusicManager.activeInstance ?: MusicManager(applicationContext)
+        } catch (_: Throwable) {
+            finish()
+            return
+        }
+
+        setContent {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(manager.getCurrentBackgroundColor())
+                    .statusBarsPadding()
+            ) {
+                WidgetStudioCustomizerScreen(
+                    manager = manager,
+                    initialAppWidgetId = appWidgetId.takeIf { it != AppWidgetManager.INVALID_APPWIDGET_ID },
+                    onBack = {
+                        MelovishWidgetStore.syncFromManager(applicationContext, manager)
+                        setResult(RESULT_OK, resultIntent)
+                        finish()
+                    }
+                )
+            }
+        }
     }
 }
 
 // =========================================================================
-// 📌 7. UNIFIED LUXURY WIDGET RENDERER (5 ZERO-WASTE TEMPLATES + FREEFORM)
+// 📌 GLANCE LUXURY WIDGET COMPOSABLES (4×1, 4×2, 4×6 HERO POSTER, CUSTOM)
 // =========================================================================
-
-@Immutable
-internal data class LuxuryWidgetColors(
-    val isDark: Boolean,
-    val textPrimary: Color,
-    val textSecondary: Color,
-    val accent: Color,
-    val pillBg: Color,
-    val trackBgArgb: Int,
-    val heroBtnBgArgb: Int?,
-    val heroBtnFgArgb: Int,
-    val heroBtnRingArgb: Int?,
-    val heroBtnGlowArgb: Int?
-)
-
-internal fun resolveLuxuryColors(
-    snap: MelovishWidgetSnapshot,
-    cfg: WidgetInstanceConfig
-): LuxuryWidgetColors {
-    val dark = MelovishGlassPlateRenderer.isSurfaceDark(cfg, snap.isDarkMode)
-    val accentArgb = MelovishGlassPlateRenderer.resolveAccentArgb(cfg, snap, dark)
-    val accent = Color(accentArgb)
-    val textPrimary = if (dark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val textSecondary = if (dark) Color(0xCCEEF2FF) else Color(0xCC475569)
-
-    val isPureLightOnDark = cfg.tintMode == WidgetTintMode.PURE_GLASS && dark
-    val solidFillBg = if (isPureLightOnDark) 0xFFFFFFFF.toInt() else accentArgb
-    val solidFillFg = if (isPureLightOnDark) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt()
-
-    val (heroBg, heroFg, heroRing, heroGlow) = when (cfg.buttonStyle) {
-        WidgetButtonStyle.LIQUID_RING -> Quadruple(
-            if (dark) 0x3AFFFFFF else 0x220F172A,
-            if (dark) 0xFFFFFFFF.toInt() else 0xFF0F172A.toInt(),
-            if (dark) 0xCCFFFFFF.toInt() else MelovishGlassPlateRenderer.withAlpha(accentArgb, 0.85f),
-            null
-        )
-        WidgetButtonStyle.SOLID_CAPSULE -> Quadruple(
-            solidFillBg,
-            solidFillFg,
-            if (dark) 0x55FFFFFF else 0x330F172A,
-            null
-        )
-        WidgetButtonStyle.NEON_GLOW -> Quadruple(
-            solidFillBg,
-            solidFillFg,
-            0xDDFFFFFF.toInt(),
-            accentArgb
-        )
-        WidgetButtonStyle.CERAMIC_SQUIRCLE -> Quadruple(
-            if (dark) 0xF2FFFFFF.toInt() else accentArgb,
-            if (dark) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt(),
-            if (dark) 0x55FFFFFF else 0x33FFFFFF,
-            null
-        )
-        WidgetButtonStyle.MINIMAL_GLASS -> Quadruple(
-            null,
-            if (dark) 0xFFFFFFFF.toInt() else 0xFF0F172A.toInt(),
-            null,
-            accentArgb
-        )
-    }
-
-    return LuxuryWidgetColors(
-        isDark = dark,
-        textPrimary = textPrimary,
-        textSecondary = textSecondary,
-        accent = accent,
-        pillBg = if (dark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.08f),
-        trackBgArgb = if (dark) 0x48FFFFFF else 0x340F172A,
-        heroBtnBgArgb = heroBg,
-        heroBtnFgArgb = heroFg,
-        heroBtnRingArgb = heroRing,
-        heroBtnGlowArgb = heroGlow
-    )
-}
-
-private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
 @UnstableApi
 @Composable
-private fun LuxuryGlanceButton(
+private fun LuxuryGlanceControl(
     glyph: WidgetVectorGlyph,
+    controlStyle: WidgetControlStyle,
     tintArgb: Int,
-    sizeDp: Dp,
-    buttonStyle: WidgetButtonStyle,
-    isHeroPlay: Boolean = false,
+    widthDp: Dp,
+    heightDp: Dp = widthDp,
     bgArgb: Int? = null,
-    ringStrokeArgb: Int? = null,
+    ringArgb: Int? = null,
     glowArgb: Int? = null,
-    action: Action
+    isCapsule: Boolean = false,
+    action: androidx.glance.action.Action
 ) {
-    val bmp = MelovishGlassPlateRenderer.renderVectorIcon(
+    val safeW = widthDp.coerceAtLeast(20.dp)
+    val safeH = heightDp.coerceAtLeast(20.dp)
+    val bmpW = if (isCapsule && safeW > safeH) 86 else if (safeH >= 42.dp) 62 else 44
+    val bmpH = if (safeH >= 42.dp) 62 else 44
+    val bmp = MelovishWidgetRenderer.renderControlGlyph(
         glyph = glyph,
+        controlStyle = controlStyle,
         tintArgb = tintArgb,
-        sizePx = if (isHeroPlay || sizeDp >= 44.dp) 84 else 56,
-        buttonStyle = buttonStyle,
-        isHeroPlay = isHeroPlay,
+        widthPx = bmpW,
+        heightPx = bmpH,
         bgArgb = bgArgb,
-        ringStrokeArgb = ringStrokeArgb,
-        glowArgb = glowArgb
+        ringArgb = ringArgb,
+        glowArgb = glowArgb,
+        isCapsule = isCapsule
     )
-    val boxW = if (isHeroPlay && buttonStyle == WidgetButtonStyle.SOLID_CAPSULE) (sizeDp.value * 1.24f).dp else sizeDp
     GlanceBox(
-        modifier = GlanceModifier.width(boxW).height(sizeDp).clickable(action),
+        modifier = GlanceModifier.width(safeW).height(safeH).clickable(action),
         contentAlignment = GlanceAlignment.Center
     ) {
         GlanceImage(
@@ -2460,24 +2575,34 @@ private fun LuxuryGlanceButton(
 
 @UnstableApi
 @Composable
-private fun LuxuryArtTile(
+private fun LuxuryGlanceArt(
     artBitmap: Bitmap?,
-    sizeDp: Dp,
-    cornerPercent: Int,
+    widthDp: Dp,
+    heightDp: Dp,
+    artShape: WidgetArtShapeMode,
+    cornerRadiusDp: Int,
     fallbackBg: Color
 ) {
-    val corner = (sizeDp.value * (cornerPercent.coerceIn(0, 50) / 100f)).dp
+    val safeW = widthDp.coerceAtLeast(24.dp)
+    val safeH = heightDp.coerceAtLeast(24.dp)
+    val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    val corner = when (artShape) {
+        WidgetArtShapeMode.CIRCLE -> minOf(safeW, safeH) / 2
+        WidgetArtShapeMode.FLUSH -> (cornerRadiusDp - 4).coerceAtLeast(6).dp
+        WidgetArtShapeMode.ROUNDED -> (cornerRadiusDp - 10).coerceAtLeast(8).dp
+    }
     GlanceBox(
         modifier = GlanceModifier
-            .size(sizeDp)
+            .width(safeW)
+            .height(safeH)
             .cornerRadius(corner)
             .background(fallbackBg)
             .clickable(actionStartActivity<MainActivity>()),
         contentAlignment = GlanceAlignment.Center
     ) {
-        if (artBitmap != null && !artBitmap.isRecycled) {
+        if (safeArt != null) {
             GlanceImage(
-                provider = ImageProvider(artBitmap),
+                provider = ImageProvider(safeArt),
                 contentDescription = "Album Art",
                 modifier = GlanceModifier.fillMaxSize().cornerRadius(corner),
                 contentScale = GlanceContentScale.Crop
@@ -2495,730 +2620,793 @@ private fun LuxuryArtTile(
 
 @UnstableApi
 @Composable
-private fun MelovishLuxuryWidgetRoot(
+private fun MelovishGlanceWidgetRoot(
     appWidgetId: Int,
+    slotKind: WidgetSlotKind,
     cfg: WidgetInstanceConfig,
     snap: MelovishWidgetSnapshot,
-    art: Bitmap?,
-    @Suppress("UNUSED_PARAMETER") stateRev: Long
+    art: Bitmap?
 ) {
-    val colors = resolveLuxuryColors(snap, cfg)
+    val palette = MelovishWidgetRenderer.resolvePalette(cfg, snap)
+    val safeArt = art?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     val widgetSize = LocalSize.current
-    val wDp = widgetSize.width.value.coerceAtLeast(150f)
-    val hDp = widgetSize.height.value.coerceAtLeast(56f)
 
-    // Exact-aspect-ratio plate dimensions -> razor sharp corners, zero stretching, tiny Binder footprint
-    val aspect = (wDp / hDp).coerceIn(0.45f, 5.2f)
-    val plateW = if (aspect >= 1f) 340 else (340f * aspect).roundToInt().coerceIn(140, 340)
-    val plateH = if (aspect >= 1f) (340f / aspect).roundToInt().coerceIn(58, 340) else 340
-
-    val glassPlate = MelovishGlassPlateRenderer.renderGlassPlate(
-        widthPx = plateW,
-        heightPx = plateH,
-        cfg = cfg,
-        snapshot = snap,
-        artBitmap = art
-    )
-
-    fun act(name: String, songId: Long? = null): Action {
-        val params = if (songId != null) {
-            actionParametersOf(
-                MelovishWidgetActionCallback.KEY_ACTION to name,
-                MelovishWidgetActionCallback.KEY_WIDGET_ID to appWidgetId,
-                MelovishWidgetActionCallback.KEY_SONG_ID to songId
-            )
-        } else {
-            actionParametersOf(
-                MelovishWidgetActionCallback.KEY_ACTION to name,
-                MelovishWidgetActionCallback.KEY_WIDGET_ID to appWidgetId
-            )
-        }
-        return actionRunCallback<MelovishWidgetActionCallback>(params)
+    val rawW = if (widgetSize.width > 40.dp) widgetSize.width else 320.dp
+    val rawH = if (widgetSize.height > 30.dp) widgetSize.height else when (slotKind) {
+        WidgetSlotKind.BAR_4X1 -> 68.dp
+        WidgetSlotKind.POSTER_4X6 -> 410.dp
+        else -> 156.dp
     }
 
-    val playAction = act(MelovishWidgetActionCallback.ACT_PLAY_PAUSE)
-    val switchSourceAction = act(MelovishWidgetActionCallback.ACT_SWITCH_SOURCE)
-    val prevAction = act(MelovishWidgetActionCallback.ACT_PREV)
-    val nextAction = act(MelovishWidgetActionCallback.ACT_NEXT)
-    val favAction = act(MelovishWidgetActionCallback.ACT_FAVORITE)
-    val shuffleAction = act(MelovishWidgetActionCallback.ACT_SHUFFLE)
-    val repeatAction = act(MelovishWidgetActionCallback.ACT_REPEAT)
-    val volDownAction = act(MelovishWidgetActionCallback.ACT_VOL_DOWN)
-    val volUpAction = act(MelovishWidgetActionCallback.ACT_VOL_UP)
+    val cardW = if (cfg.widthPercent >= 100) rawW else (rawW * (cfg.widthPercent / 100f)).coerceAtLeast(140.dp)
+    val cardH = if (cfg.heightPercent >= 100) rawH else (rawH * (cfg.heightPercent / 100f)).coerceAtLeast(36.dp)
 
-    val cornerDp = cfg.cornerRadiusDp.dp
-    val padDp = cfg.innerPaddingDp.dp
-    val innerW = (wDp - cfg.innerPaddingDp * 2f).coerceAtLeast(110f)
-    val innerH = (hDp - cfg.innerPaddingDp * 2f).coerceAtLeast(42f)
+    val isUltraSlim = cardH < 94.dp
+    val isTall = cardH >= 240.dp
+    val effectiveLayout = when {
+        isUltraSlim && cfg.layout != WidgetLayoutTemplate.MINIMAL_STACK -> WidgetLayoutTemplate.LIQUID_PILL
+        else -> cfg.layout
+    }
 
-    val primaryTintArgb = colors.textPrimary.toArgb()
-    val secondaryTintArgb = colors.textSecondary.toArgb()
-    val accentArgb = colors.accent.toArgb()
-    val heartTintArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else secondaryTintArgb
+    val plateW = if (cardW >= 280.dp) 270 else 220
+    val plateH = when {
+        isUltraSlim -> 76
+        isTall -> 250
+        else -> 150
+    }
+
+    val surfacePlate = MelovishWidgetRenderer.renderSurfacePlate(
+        widthPx = plateW,
+        heightPx = plateH,
+        cornerRadiusPx = (cfg.cornerRadiusDp * 1.25f),
+        cfg = cfg,
+        snap = snap,
+        artBitmap = safeArt
+    )
+
+    val playAction = actionRunCallback<MelovishPresetActionCallback>(
+        actionParametersOf(
+            MelovishPresetActionCallback.KEY_MODE to MelovishPresetActionCallback.MODE_PLAY_SOURCE,
+            MelovishPresetActionCallback.KEY_WIDGET_ID to appWidgetId
+        )
+    )
+    val switchSourceAction = actionRunCallback<MelovishPresetActionCallback>(
+        actionParametersOf(
+            MelovishPresetActionCallback.KEY_MODE to MelovishPresetActionCallback.MODE_FORCE_SWITCH_SOURCE,
+            MelovishPresetActionCallback.KEY_WIDGET_ID to appWidgetId
+        )
+    )
+    val prevAction = actionRunCallback<MelovishWidgetActionCallback>(
+        actionParametersOf(MelovishWidgetActionCallback.KEY_ACTION to MelovishWidgetActionCallback.ACT_PREV)
+    )
+    val nextAction = actionRunCallback<MelovishWidgetActionCallback>(
+        actionParametersOf(MelovishWidgetActionCallback.KEY_ACTION to MelovishWidgetActionCallback.ACT_NEXT)
+    )
+    val favAction = actionRunCallback<MelovishWidgetActionCallback>(
+        actionParametersOf(MelovishWidgetActionCallback.KEY_ACTION to MelovishWidgetActionCallback.ACT_FAVORITE)
+    )
+    val shuffleAction = actionRunCallback<MelovishWidgetActionCallback>(
+        actionParametersOf(MelovishWidgetActionCallback.KEY_ACTION to MelovishWidgetActionCallback.ACT_SHUFFLE)
+    )
+    val repeatAction = actionRunCallback<MelovishWidgetActionCallback>(
+        actionParametersOf(MelovishWidgetActionCallback.KEY_ACTION to MelovishWidgetActionCallback.ACT_REPEAT)
+    )
+    val volDownAction = actionRunCallback<MelovishWidgetActionCallback>(
+        actionParametersOf(MelovishWidgetActionCallback.KEY_ACTION to MelovishWidgetActionCallback.ACT_VOL_DOWN)
+    )
+    val volUpAction = actionRunCallback<MelovishWidgetActionCallback>(
+        actionParametersOf(MelovishWidgetActionCallback.KEY_ACTION to MelovishWidgetActionCallback.ACT_VOL_UP)
+    )
+
+    val cornerDp = cfg.cornerRadiusDp.coerceIn(6, 36).dp
+    val padDp = cfg.innerPaddingDp.coerceIn(4, 22).dp
+    val titleSp = cfg.titleFontSp.coerceIn(12, 24).sp
+    val artistSp = (cfg.titleFontSp - 4).coerceIn(10, 16).sp
+
+    val maxSafePlay = (cardH - 12.dp).coerceIn(30.dp, 66.dp)
+    val playH = cfg.playButtonSizeDp.dp.coerceIn(30.dp, maxSafePlay)
+    val playW = if (palette.isPlayCapsule) (playH * 1.38f) else playH
+    val maxSafeAct = (playH * 0.86f).coerceAtLeast(22.dp)
+    val actSize = cfg.actionButtonSizeDp.dp.coerceIn(20.dp, maxSafeAct)
+
+    val primaryArgb = palette.textPrimary.toArgb()
+    val secondaryArgb = palette.textSecondary.toArgb()
+    val accentArgb = palette.accent.toArgb()
+    val heartArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else secondaryArgb
     val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
     val repeatGlyph = if (snap.repeatMode == Player.REPEAT_MODE_ONE) WidgetVectorGlyph.REPEAT_ONE else WidgetVectorGlyph.REPEAT
 
-    val safePlayDp = cfg.playBtnSizeDp.toFloat().coerceAtMost(innerH * 0.88f).coerceAtLeast(34f).dp
-    val safeIconDp = cfg.actionIconSizeDp.toFloat().coerceAtMost(innerH * 0.72f).coerceAtLeast(22f).dp
-    val safeSecondaryIconDp = (safeIconDp.value * 0.82f).coerceAtLeast(20f).dp
-    val safeProgressDp = cfg.progressThicknessDp.toFloat().coerceIn(8f, 26f).dp
-    val titleSp = cfg.titleFontSp.sp
-    val artistSp = cfg.artistFontSp.sp
-
-    val isUltraCompactBar = hDp < 96f
-    val isTallCard = hDp >= 210f
+    val cardModifier = if (cfg.widthPercent >= 100 && cfg.heightPercent >= 100) {
+        GlanceModifier.fillMaxSize().cornerRadius(cornerDp)
+    } else {
+        GlanceModifier.width(cardW).height(cardH).cornerRadius(cornerDp)
+    }
 
     GlanceBox(
-        modifier = GlanceModifier
-            .fillMaxSize()
-            .cornerRadius(cornerDp),
-        contentAlignment = GlanceAlignment.TopStart
+        modifier = GlanceModifier.fillMaxSize(),
+        contentAlignment = GlanceAlignment.Center
     ) {
-        // Layer 0: High-DPI Exact-Aspect Optical Glass / 3D / Frosted Blur / Smart Card Plate
-        GlanceImage(
-            provider = ImageProvider(glassPlate),
-            contentDescription = null,
-            modifier = GlanceModifier.fillMaxSize().cornerRadius(cornerDp),
-            contentScale = GlanceContentScale.FillBounds
-        )
+        GlanceBox(
+            modifier = cardModifier,
+            contentAlignment = GlanceAlignment.Center
+        ) {
+            GlanceImage(
+                provider = ImageProvider(surfacePlate),
+                contentDescription = null,
+                modifier = GlanceModifier.fillMaxSize().cornerRadius(cornerDp),
+                contentScale = GlanceContentScale.FillBounds
+            )
 
-        // =====================================================================
-        // FREEFORM DRAG-AND-DROP COORDINATE MODE (Exact User Placement!)
-        // =====================================================================
-        if (cfg.freeformEnabled) {
-            val ff = cfg.freeform
-            GlanceBox(
-                modifier = GlanceModifier.fillMaxSize(),
-                contentAlignment = GlanceAlignment.TopStart
-            ) {
-                // 1. Draggable Album Art
-                if (cfg.showAlbumArt) {
-                    val artDp = cfg.artSizeDp.toFloat().coerceAtMost(min(wDp, hDp) * 0.90f).dp
-                    val x = (wDp * ff.artX).coerceIn(0f, (wDp - artDp.value).coerceAtLeast(0f)).dp
-                    val y = (hDp * ff.artY).coerceIn(0f, (hDp - artDp.value).coerceAtLeast(0f)).dp
-                    GlanceBox(modifier = GlanceModifier.padding(start = x, top = y)) {
-                        LuxuryArtTile(art, artDp, cfg.artCornerPercent, colors.pillBg)
-                    }
-                }
+            when (effectiveLayout) {
+                // =================================================================
+                // 1. LIQUID PILL (4×1 Slim / Ultra-Thin Bar)
+                // =================================================================
+                WidgetLayoutTemplate.LIQUID_PILL -> {
+                    val vPad = if (cardH < 56.dp) 4.dp else padDp.coerceAtMost(10.dp)
+                    val artSize = ((cardH - vPad * 2) * cfg.artScale).coerceIn(28.dp, 68.dp)
 
-                // 2. Draggable Source Pill
-                if (cfg.showSourceBadge) {
-                    val x = (wDp * ff.badgeX).coerceIn(0f, (wDp - 64f).coerceAtLeast(0f)).dp
-                    val y = (hDp * ff.badgeY).coerceIn(0f, (hDp - 20f).coerceAtLeast(0f)).dp
-                    GlanceBox(modifier = GlanceModifier.padding(start = x, top = y)) {
-                        GlanceBox(
-                            modifier = GlanceModifier
-                                .cornerRadius(10.dp)
-                                .background(colors.pillBg)
-                                .clickable(switchSourceAction)
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            GlanceText(
-                                text = "▶ ${cfg.shortSourceChip().uppercase()}",
-                                style = GlanceTextStyle(ColorProvider(colors.accent), 9.5.sp, GlanceFontWeight.Bold),
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                // 3. Draggable Title & Artist
-                run {
-                    val boxW = (wDp * ff.metaWidthPct).coerceIn(80f, wDp).dp
-                    val x = (wDp * ff.metaX).coerceIn(0f, (wDp - boxW.value).coerceAtLeast(0f)).dp
-                    val y = (hDp * ff.metaY).coerceIn(0f, (hDp - 34f).coerceAtLeast(0f)).dp
-                    val tAlign = if (ff.metaAlignCenter) GlanceTextAlign.Center else GlanceTextAlign.Start
-                    GlanceColumn(
-                        modifier = GlanceModifier
-                            .padding(start = x, top = y)
-                            .width(boxW)
-                            .clickable(actionStartActivity<MainActivity>()),
-                        horizontalAlignment = if (ff.metaAlignCenter) GlanceAlignment.Horizontal.CenterHorizontally else GlanceAlignment.Horizontal.Start
-                    ) {
-                        GlanceText(
-                            text = snap.title,
-                            style = GlanceTextStyle(ColorProvider(colors.textPrimary), titleSp, GlanceFontWeight.Bold, textAlign = tAlign),
-                            maxLines = 1
-                        )
-                        GlanceText(
-                            text = snap.artist,
-                            style = GlanceTextStyle(ColorProvider(colors.textSecondary), artistSp, textAlign = tAlign),
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                // 4. Draggable Heart Button
-                if (cfg.showFavorite) {
-                    val hSize = safeIconDp
-                    val x = (wDp * ff.heartX).coerceIn(0f, (wDp - hSize.value).coerceAtLeast(0f)).dp
-                    val y = (hDp * ff.heartY).coerceIn(0f, (hDp - hSize.value).coerceAtLeast(0f)).dp
-                    GlanceBox(modifier = GlanceModifier.padding(start = x, top = y)) {
-                        LuxuryGlanceButton(
-                            glyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-                            tintArgb = heartTintArgb,
-                            sizeDp = hSize,
-                            buttonStyle = cfg.buttonStyle,
-                            glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
-                            action = favAction
-                        )
-                    }
-                }
-
-                // 5. Draggable Progress / Waveform Bar
-                if (cfg.showProgressBar) {
-                    val pW = (wDp * ff.progressWidthPct).coerceIn(90f, wDp).dp
-                    val x = (wDp * ff.progressX).coerceIn(0f, (wDp - pW.value).coerceAtLeast(0f)).dp
-                    val y = (hDp * ff.progressY).coerceIn(0f, (hDp - safeProgressDp.value).coerceAtLeast(0f)).dp
-                    val barBmp = MelovishGlassPlateRenderer.renderProgressBar(
-                        progressStyle = cfg.progressStyle,
-                        fraction = snap.progressFraction,
-                        accentArgb = accentArgb,
-                        trackArgb = colors.trackBgArgb,
-                        isDark = colors.isDark,
-                        widthPx = 240,
-                        heightPx = (safeProgressDp.value * 1.4f).roundToInt().coerceIn(14, 34),
-                        seed = snap.songId
-                    )
-                    GlanceColumn(modifier = GlanceModifier.padding(start = x, top = y).width(pW)) {
-                        GlanceImage(
-                            provider = ImageProvider(barBmp),
-                            contentDescription = null,
-                            modifier = GlanceModifier.fillMaxWidth().height(safeProgressDp),
-                            contentScale = GlanceContentScale.FillBounds
-                        )
-                        if (cfg.showTimestamps) {
-                            GlanceRow(modifier = GlanceModifier.fillMaxWidth()) {
-                                GlanceText(formatWidgetTime(snap.positionMs), style = GlanceTextStyle(ColorProvider(colors.textSecondary), 9.5.sp))
-                                GlanceSpacer(GlanceModifier.defaultWeight())
-                                GlanceText(formatWidgetTime(snap.durationMs), style = GlanceTextStyle(ColorProvider(colors.textSecondary), 9.5.sp))
-                            }
-                        }
-                    }
-                }
-
-                // 6. Draggable Transport Controls
-                run {
-                    val cW = (wDp * ff.controlsWidthPct).coerceIn(120f, wDp).dp
-                    val x = (wDp * ff.controlsX).coerceIn(0f, (wDp - cW.value).coerceAtLeast(0f)).dp
-                    val y = (hDp * ff.controlsY).coerceIn(0f, (hDp - safePlayDp.value).coerceAtLeast(0f)).dp
                     GlanceRow(
-                        modifier = GlanceModifier.padding(start = x, top = y).width(cW),
+                        modifier = GlanceModifier
+                            .fillMaxSize()
+                            .padding(horizontal = padDp.coerceAtLeast(8.dp), vertical = vPad),
                         verticalAlignment = GlanceAlignment.Vertical.CenterVertically
                     ) {
-                        if (cfg.showShuffleRepeat) {
-                            LuxuryGlanceButton(WidgetVectorGlyph.SHUFFLE, if (snap.isShuffleOn) accentArgb else secondaryTintArgb, safeSecondaryIconDp, cfg.buttonStyle, action = shuffleAction)
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                        }
-                        LuxuryGlanceButton(WidgetVectorGlyph.PREV, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = prevAction)
-                        GlanceSpacer(GlanceModifier.defaultWeight())
-                        LuxuryGlanceButton(playGlyph, colors.heroBtnFgArgb, safePlayDp, cfg.buttonStyle, isHeroPlay = true, bgArgb = colors.heroBtnBgArgb, ringStrokeArgb = colors.heroBtnRingArgb, glowArgb = colors.heroBtnGlowArgb, action = playAction)
-                        GlanceSpacer(GlanceModifier.defaultWeight())
-                        LuxuryGlanceButton(WidgetVectorGlyph.NEXT, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = nextAction)
-                        if (cfg.showShuffleRepeat) {
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                            LuxuryGlanceButton(repeatGlyph, if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryTintArgb, safeSecondaryIconDp, cfg.buttonStyle, action = repeatAction)
-                        }
-                    }
-                }
-            }
-            return@GlanceBox
-        }
-
-        // =====================================================================
-        // 5 REDESIGNED ZERO-WASTE STARTER TEMPLATES (BOLD, FULL COVERAGE)
-        // =====================================================================
-        val effectiveTemplate = if (isUltraCompactBar) WidgetTemplateStyle.LIQUID_PILL else cfg.template
-
-        when (effectiveTemplate) {
-            // -----------------------------------------------------------------
-            // TEMPLATE 2: LIQUID PILL (4×1 Compact Bar — Bold & Zero Waste)
-            // -----------------------------------------------------------------
-            WidgetTemplateStyle.LIQUID_PILL -> {
-                val artDp = cfg.artSizeDp.toFloat().coerceIn(40f, innerH).dp
-                GlanceRow(
-                    modifier = GlanceModifier.fillMaxSize().padding(horizontal = padDp, vertical = (cfg.innerPaddingDp * 0.75f).dp),
-                    verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                ) {
-                    if (cfg.showAlbumArt) {
-                        LuxuryArtTile(art, artDp, cfg.artCornerPercent, colors.pillBg)
-                        GlanceSpacer(GlanceModifier.width(10.dp))
-                    }
-
-                    GlanceColumn(
-                        modifier = GlanceModifier.defaultWeight().clickable(actionStartActivity<MainActivity>()),
-                        verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                    ) {
-                        GlanceText(snap.title, style = GlanceTextStyle(ColorProvider(colors.textPrimary), titleSp, GlanceFontWeight.Bold), maxLines = 1)
-                        GlanceText(
-                            text = if (cfg.sourceType == WidgetSourceType.ACTIVE_QUEUE || !cfg.showSourceBadge) snap.artist else "${cfg.shortSourceChip()} • ${snap.artist}",
-                            style = GlanceTextStyle(ColorProvider(colors.textSecondary), artistSp),
-                            maxLines = 1
-                        )
-                        if (cfg.showProgressBar && !isUltraCompactBar) {
-                            GlanceSpacer(GlanceModifier.height(6.dp))
-                            val barBmp = MelovishGlassPlateRenderer.renderProgressBar(
-                                progressStyle = cfg.progressStyle,
-                                fraction = snap.progressFraction,
-                                accentArgb = accentArgb,
-                                trackArgb = colors.trackBgArgb,
-                                isDark = colors.isDark,
-                                widthPx = 220,
-                                heightPx = (safeProgressDp.value * 1.4f).roundToInt().coerceIn(14, 30),
-                                seed = snap.songId
-                            )
-                            GlanceImage(
-                                provider = ImageProvider(barBmp),
-                                contentDescription = null,
-                                modifier = GlanceModifier.fillMaxWidth().height(safeProgressDp),
-                                contentScale = GlanceContentScale.FillBounds
-                            )
-                        }
-                    }
-
-                    GlanceSpacer(GlanceModifier.width(8.dp))
-                    LuxuryGlanceButton(WidgetVectorGlyph.PREV, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = prevAction)
-                    GlanceSpacer(GlanceModifier.width(cfg.controlSpacingDp.coerceAtMost(12).dp))
-                    LuxuryGlanceButton(playGlyph, colors.heroBtnFgArgb, safePlayDp, cfg.buttonStyle, isHeroPlay = true, bgArgb = colors.heroBtnBgArgb, ringStrokeArgb = colors.heroBtnRingArgb, glowArgb = colors.heroBtnGlowArgb, action = playAction)
-                    GlanceSpacer(GlanceModifier.width(cfg.controlSpacingDp.coerceAtMost(12).dp))
-                    LuxuryGlanceButton(WidgetVectorGlyph.NEXT, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = nextAction)
-                }
-            }
-
-            // -----------------------------------------------------------------
-            // TEMPLATE 3: HERO POSTER (4×4 Tall Artwork + Frosted Control Dock)
-            // -----------------------------------------------------------------
-            WidgetTemplateStyle.HERO_POSTER -> {
-                val heroArtDp = if (isTallCard) {
-                    cfg.artSizeDp.toFloat().coerceIn(84f, min(innerW * 0.62f, innerH * 0.44f)).dp
-                } else {
-                    cfg.artSizeDp.toFloat().coerceIn(64f, innerH * 0.86f).dp
-                }
-
-                GlanceColumn(
-                    modifier = GlanceModifier.fillMaxSize().padding(padDp),
-                    horizontalAlignment = GlanceAlignment.Horizontal.CenterHorizontally
-                ) {
-                    if (isTallCard) {
-                        GlanceRow(
-                            modifier = GlanceModifier.fillMaxWidth(),
-                            verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                        ) {
-                            if (cfg.showSourceBadge) {
-                                GlanceBox(
-                                    modifier = GlanceModifier
-                                        .cornerRadius(11.dp)
-                                        .background(colors.pillBg)
-                                        .clickable(switchSourceAction)
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    GlanceText("▶ ${cfg.shortSourceChip().uppercase()}", style = GlanceTextStyle(ColorProvider(colors.accent), 10.sp, GlanceFontWeight.Bold), maxLines = 1)
-                                }
-                            }
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                            if (cfg.showOutputPill) {
-                                GlanceBox(
-                                    modifier = GlanceModifier
-                                        .cornerRadius(11.dp)
-                                        .background(colors.pillBg)
-                                        .clickable(actionStartActivity<MainActivity>())
-                                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                                ) {
-                                    GlanceText(snap.outputDeviceLabel, style = GlanceTextStyle(ColorProvider(colors.textPrimary), 10.sp, GlanceFontWeight.Bold), maxLines = 1)
-                                }
-                            }
-                            if (cfg.showFavorite) {
-                                GlanceSpacer(GlanceModifier.width(6.dp))
-                                LuxuryGlanceButton(
-                                    glyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-                                    tintArgb = heartTintArgb,
-                                    sizeDp = safeSecondaryIconDp,
-                                    buttonStyle = cfg.buttonStyle,
-                                    glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
-                                    action = favAction
-                                )
-                            }
-                        }
-
-                        GlanceSpacer(GlanceModifier.defaultWeight())
-                        if (cfg.showAlbumArt) {
-                            LuxuryArtTile(art, heroArtDp, cfg.artCornerPercent, colors.pillBg)
-                            GlanceSpacer(GlanceModifier.height(10.dp))
+                        if (cfg.showArtwork) {
+                            LuxuryGlanceArt(safeArt, artSize, artSize, cfg.artShape, cfg.cornerRadiusDp, palette.pillBg)
+                            GlanceSpacer(GlanceModifier.width(10.dp))
                         }
 
                         GlanceColumn(
-                            modifier = GlanceModifier.fillMaxWidth().clickable(actionStartActivity<MainActivity>()),
-                            horizontalAlignment = GlanceAlignment.Horizontal.CenterHorizontally
-                        ) {
-                            GlanceText(snap.title, style = GlanceTextStyle(ColorProvider(colors.textPrimary), titleSp, GlanceFontWeight.Bold, textAlign = GlanceTextAlign.Center), maxLines = 1)
-                            GlanceText(snap.artist, style = GlanceTextStyle(ColorProvider(colors.textSecondary), artistSp, textAlign = GlanceTextAlign.Center), maxLines = 1)
-                        }
-                    } else {
-                        GlanceRow(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = GlanceAlignment.Vertical.CenterVertically) {
-                            if (cfg.showAlbumArt) {
-                                LuxuryArtTile(art, heroArtDp, cfg.artCornerPercent, colors.pillBg)
-                                GlanceSpacer(GlanceModifier.width(12.dp))
-                            }
-                            GlanceColumn(modifier = GlanceModifier.defaultWeight().clickable(actionStartActivity<MainActivity>())) {
-                                if (cfg.showSourceBadge) {
-                                    GlanceText("▶ ${cfg.shortSourceChip().uppercase()}", style = GlanceTextStyle(ColorProvider(colors.accent), 10.sp, GlanceFontWeight.Bold), maxLines = 1, modifier = GlanceModifier.clickable(switchSourceAction))
-                                }
-                                GlanceText(snap.title, style = GlanceTextStyle(ColorProvider(colors.textPrimary), titleSp, GlanceFontWeight.Bold), maxLines = 1)
-                                GlanceText(snap.artist, style = GlanceTextStyle(ColorProvider(colors.textSecondary), artistSp), maxLines = 1)
-                            }
-                            if (cfg.showFavorite) {
-                                LuxuryGlanceButton(if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF, heartTintArgb, safeIconDp, cfg.buttonStyle, glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null, action = favAction)
-                            }
-                        }
-                    }
-
-                    GlanceSpacer(GlanceModifier.defaultWeight())
-
-                    if (cfg.showProgressBar) {
-                        val barBmp = MelovishGlassPlateRenderer.renderProgressBar(
-                            progressStyle = cfg.progressStyle,
-                            fraction = snap.progressFraction,
-                            accentArgb = accentArgb,
-                            trackArgb = colors.trackBgArgb,
-                            isDark = colors.isDark,
-                            widthPx = 260,
-                            heightPx = (safeProgressDp.value * 1.4f).roundToInt().coerceIn(14, 34),
-                            seed = snap.songId
-                        )
-                        GlanceImage(
-                            provider = ImageProvider(barBmp),
-                            contentDescription = null,
-                            modifier = GlanceModifier.fillMaxWidth().height(safeProgressDp),
-                            contentScale = GlanceContentScale.FillBounds
-                        )
-                        if (cfg.showTimestamps) {
-                            GlanceRow(modifier = GlanceModifier.fillMaxWidth()) {
-                                GlanceText(formatWidgetTime(snap.positionMs), style = GlanceTextStyle(ColorProvider(colors.textSecondary), 10.sp))
-                                GlanceSpacer(GlanceModifier.defaultWeight())
-                                GlanceText(formatWidgetRemaining(snap.positionMs, snap.durationMs), style = GlanceTextStyle(ColorProvider(colors.textSecondary), 10.sp))
-                            }
-                        }
-                        GlanceSpacer(GlanceModifier.height(6.dp))
-                    }
-
-                    // Frosted Floating Control Dock
-                    GlanceRow(
-                        modifier = GlanceModifier
-                            .fillMaxWidth()
-                            .cornerRadius(22.dp)
-                            .background(colors.pillBg)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                    ) {
-                        if (cfg.showShuffleRepeat) {
-                            LuxuryGlanceButton(WidgetVectorGlyph.SHUFFLE, if (snap.isShuffleOn) accentArgb else secondaryTintArgb, safeSecondaryIconDp, cfg.buttonStyle, action = shuffleAction)
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                        }
-                        LuxuryGlanceButton(WidgetVectorGlyph.PREV, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = prevAction)
-                        GlanceSpacer(GlanceModifier.defaultWeight())
-                        LuxuryGlanceButton(playGlyph, colors.heroBtnFgArgb, safePlayDp, cfg.buttonStyle, isHeroPlay = true, bgArgb = colors.heroBtnBgArgb, ringStrokeArgb = colors.heroBtnRingArgb, glowArgb = colors.heroBtnGlowArgb, action = playAction)
-                        GlanceSpacer(GlanceModifier.defaultWeight())
-                        LuxuryGlanceButton(WidgetVectorGlyph.NEXT, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = nextAction)
-                        if (cfg.showShuffleRepeat) {
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                            LuxuryGlanceButton(repeatGlyph, if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryTintArgb, safeSecondaryIconDp, cfg.buttonStyle, action = repeatAction)
-                        }
-                    }
-
-                    if (isTallCard && cfg.showVolumeControls) {
-                        GlanceSpacer(GlanceModifier.height(8.dp))
-                        GlanceRow(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = GlanceAlignment.Vertical.CenterVertically) {
-                            LuxuryGlanceButton(WidgetVectorGlyph.VOL_DOWN, secondaryTintArgb, 26.dp, cfg.buttonStyle, bgArgb = colors.pillBg.toArgb(), action = volDownAction)
-                            GlanceSpacer(GlanceModifier.width(8.dp))
-                            val volBmp = MelovishGlassPlateRenderer.renderProgressBar(WidgetProgressStyle.VOLUME_PILL, snap.volumeFraction, accentArgb, colors.trackBgArgb, colors.isDark, 180, 14)
-                            GlanceImage(provider = ImageProvider(volBmp), contentDescription = null, modifier = GlanceModifier.defaultWeight().height(10.dp), contentScale = GlanceContentScale.FillBounds)
-                            GlanceSpacer(GlanceModifier.width(8.dp))
-                            LuxuryGlanceButton(WidgetVectorGlyph.VOL_UP, secondaryTintArgb, 26.dp, cfg.buttonStyle, bgArgb = colors.pillBg.toArgb(), action = volUpAction)
-                        }
-                    }
-
-                    if (isTallCard && cfg.showMiniQueue && snap.upNextTracks.isNotEmpty()) {
-                        GlanceSpacer(GlanceModifier.height(8.dp))
-                        snap.upNextTracks.take(2).forEachIndexed { idx, tr ->
-                            GlanceRow(
-                                modifier = GlanceModifier
-                                    .fillMaxWidth()
-                                    .cornerRadius(11.dp)
-                                    .background(colors.pillBg)
-                                    .clickable(act(MelovishWidgetActionCallback.ACT_PLAY_TRACK, tr.id))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                            ) {
-                                GlanceText("▶ ", style = GlanceTextStyle(ColorProvider(colors.accent), 10.5.sp, GlanceFontWeight.Bold))
-                                GlanceText("${tr.title} • ${tr.artist}", style = GlanceTextStyle(ColorProvider(colors.textPrimary), 11.5.sp, GlanceFontWeight.Medium), maxLines = 1)
-                            }
-                            if (idx == 0) GlanceSpacer(GlanceModifier.height(4.dp))
-                        }
-                    }
-                }
-            }
-
-            // -----------------------------------------------------------------
-            // TEMPLATE 4: FULL-BLEED AURA (Huge Typography + Oversized Controls)
-            // -----------------------------------------------------------------
-            WidgetTemplateStyle.FULL_BLEED_AURA -> {
-                GlanceColumn(
-                    modifier = GlanceModifier.fillMaxSize().padding(padDp),
-                    verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                ) {
-                    GlanceRow(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = GlanceAlignment.Vertical.CenterVertically) {
-                        if (cfg.showAlbumArt) {
-                            val miniArt = cfg.artSizeDp.toFloat().coerceIn(44f, innerH * 0.48f).dp
-                            LuxuryArtTile(art, miniArt, cfg.artCornerPercent, colors.pillBg)
-                            GlanceSpacer(GlanceModifier.width(12.dp))
-                        }
-                        GlanceColumn(modifier = GlanceModifier.defaultWeight().clickable(actionStartActivity<MainActivity>())) {
-                            if (cfg.showSourceBadge) {
-                                GlanceText("▶ ${cfg.shortSourceChip().uppercase()}", style = GlanceTextStyle(ColorProvider(colors.accent), 10.sp, GlanceFontWeight.Bold), maxLines = 1, modifier = GlanceModifier.clickable(switchSourceAction))
-                            }
-                            GlanceText(snap.title, style = GlanceTextStyle(ColorProvider(colors.textPrimary), titleSp, GlanceFontWeight.Bold), maxLines = 1)
-                            GlanceText(snap.artist, style = GlanceTextStyle(ColorProvider(colors.textSecondary), artistSp), maxLines = 1)
-                        }
-                        if (cfg.showFavorite) {
-                            LuxuryGlanceButton(if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF, heartTintArgb, safeIconDp, cfg.buttonStyle, glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null, action = favAction)
-                        }
-                    }
-
-                    GlanceSpacer(GlanceModifier.defaultWeight())
-
-                    if (cfg.showProgressBar) {
-                        val barBmp = MelovishGlassPlateRenderer.renderProgressBar(
-                            progressStyle = cfg.progressStyle,
-                            fraction = snap.progressFraction,
-                            accentArgb = accentArgb,
-                            trackArgb = colors.trackBgArgb,
-                            isDark = colors.isDark,
-                            widthPx = 280,
-                            heightPx = (safeProgressDp.value * 1.4f).roundToInt().coerceIn(14, 34),
-                            seed = snap.songId
-                        )
-                        GlanceImage(
-                            provider = ImageProvider(barBmp),
-                            contentDescription = null,
-                            modifier = GlanceModifier.fillMaxWidth().height(safeProgressDp),
-                            contentScale = GlanceContentScale.FillBounds
-                        )
-                        if (cfg.showTimestamps) {
-                            GlanceRow(modifier = GlanceModifier.fillMaxWidth()) {
-                                GlanceText(formatWidgetTime(snap.positionMs), style = GlanceTextStyle(ColorProvider(colors.textSecondary), 10.sp))
-                                GlanceSpacer(GlanceModifier.defaultWeight())
-                                GlanceText(formatWidgetTime(snap.durationMs), style = GlanceTextStyle(ColorProvider(colors.textSecondary), 10.sp))
-                            }
-                        }
-                    }
-
-                    GlanceSpacer(GlanceModifier.defaultWeight())
-
-                    GlanceRow(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = GlanceAlignment.Vertical.CenterVertically) {
-                        if (cfg.showShuffleRepeat) {
-                            LuxuryGlanceButton(WidgetVectorGlyph.SHUFFLE, if (snap.isShuffleOn) accentArgb else secondaryTintArgb, safeSecondaryIconDp, cfg.buttonStyle, action = shuffleAction)
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                        }
-                        LuxuryGlanceButton(WidgetVectorGlyph.PREV, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = prevAction)
-                        GlanceSpacer(GlanceModifier.defaultWeight())
-                        LuxuryGlanceButton(playGlyph, colors.heroBtnFgArgb, safePlayDp, cfg.buttonStyle, isHeroPlay = true, bgArgb = colors.heroBtnBgArgb, ringStrokeArgb = colors.heroBtnRingArgb, glowArgb = colors.heroBtnGlowArgb, action = playAction)
-                        GlanceSpacer(GlanceModifier.defaultWeight())
-                        LuxuryGlanceButton(WidgetVectorGlyph.NEXT, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = nextAction)
-                        if (cfg.showShuffleRepeat) {
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                            LuxuryGlanceButton(repeatGlyph, if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryTintArgb, safeSecondaryIconDp, cfg.buttonStyle, action = repeatAction)
-                        }
-                    }
-                }
-            }
-
-            // -----------------------------------------------------------------
-            // TEMPLATE 5: SMART COLLECTION CARD (SearchScreen Luxury Aesthetic)
-            // -----------------------------------------------------------------
-            WidgetTemplateStyle.SMART_COLLECTION -> {
-                val artDp = cfg.artSizeDp.toFloat().coerceIn(56f, innerH * 0.56f).dp
-                GlanceColumn(
-                    modifier = GlanceModifier.fillMaxSize().padding(padDp),
-                    verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                ) {
-                    GlanceRow(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = GlanceAlignment.Vertical.CenterVertically) {
-                        if (cfg.showAlbumArt) {
-                            LuxuryArtTile(art, artDp, cfg.artCornerPercent, colors.pillBg)
-                            GlanceSpacer(GlanceModifier.width(12.dp))
-                        }
-                        GlanceColumn(modifier = GlanceModifier.defaultWeight().clickable(actionStartActivity<MainActivity>())) {
-                            if (cfg.showSourceBadge) {
-                                GlanceBox(
-                                    modifier = GlanceModifier
-                                        .cornerRadius(9.dp)
-                                        .background(colors.pillBg)
-                                        .clickable(switchSourceAction)
-                                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    GlanceText("▶ ${cfg.shortSourceChip().uppercase()}", style = GlanceTextStyle(ColorProvider(colors.accent), 9.5.sp, GlanceFontWeight.Bold), maxLines = 1)
-                                }
-                                GlanceSpacer(GlanceModifier.height(3.dp))
-                            }
-                            GlanceText(snap.title, style = GlanceTextStyle(ColorProvider(colors.textPrimary), titleSp, GlanceFontWeight.Bold), maxLines = 1)
-                            GlanceText(snap.artist, style = GlanceTextStyle(ColorProvider(colors.textSecondary), artistSp), maxLines = 1)
-                        }
-                        if (cfg.showFavorite) {
-                            LuxuryGlanceButton(
-                                glyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-                                tintArgb = heartTintArgb,
-                                sizeDp = safeIconDp,
-                                buttonStyle = cfg.buttonStyle,
-                                bgArgb = colors.pillBg.toArgb(),
-                                glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
-                                action = favAction
-                            )
-                        }
-                    }
-
-                    GlanceSpacer(GlanceModifier.defaultWeight())
-
-                    if (cfg.showProgressBar) {
-                        val barBmp = MelovishGlassPlateRenderer.renderProgressBar(
-                            progressStyle = cfg.progressStyle,
-                            fraction = snap.progressFraction,
-                            accentArgb = accentArgb,
-                            trackArgb = colors.trackBgArgb,
-                            isDark = colors.isDark,
-                            widthPx = 260,
-                            heightPx = (safeProgressDp.value * 1.4f).roundToInt().coerceIn(14, 34),
-                            seed = snap.songId
-                        )
-                        GlanceImage(
-                            provider = ImageProvider(barBmp),
-                            contentDescription = null,
-                            modifier = GlanceModifier.fillMaxWidth().height(safeProgressDp),
-                            contentScale = GlanceContentScale.FillBounds
-                        )
-                        if (cfg.showTimestamps) {
-                            GlanceRow(modifier = GlanceModifier.fillMaxWidth()) {
-                                GlanceText(formatWidgetTime(snap.positionMs), style = GlanceTextStyle(ColorProvider(colors.textSecondary), 10.sp))
-                                GlanceSpacer(GlanceModifier.defaultWeight())
-                                GlanceText(formatWidgetTime(snap.durationMs), style = GlanceTextStyle(ColorProvider(colors.textSecondary), 10.sp))
-                            }
-                        }
-                    }
-
-                    GlanceSpacer(GlanceModifier.defaultWeight())
-
-                    GlanceRow(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = GlanceAlignment.Vertical.CenterVertically) {
-                        if (cfg.showShuffleRepeat) {
-                            LuxuryGlanceButton(WidgetVectorGlyph.SHUFFLE, if (snap.isShuffleOn) accentArgb else secondaryTintArgb, safeSecondaryIconDp, cfg.buttonStyle, action = shuffleAction)
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                        }
-                        LuxuryGlanceButton(WidgetVectorGlyph.PREV, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = prevAction)
-                        GlanceSpacer(GlanceModifier.defaultWeight())
-                        LuxuryGlanceButton(playGlyph, colors.heroBtnFgArgb, safePlayDp, cfg.buttonStyle, isHeroPlay = true, bgArgb = colors.heroBtnBgArgb, ringStrokeArgb = colors.heroBtnRingArgb, glowArgb = colors.heroBtnGlowArgb, action = playAction)
-                        GlanceSpacer(GlanceModifier.defaultWeight())
-                        LuxuryGlanceButton(WidgetVectorGlyph.NEXT, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = nextAction)
-                        if (cfg.showOutputPill) {
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                            LuxuryGlanceButton(WidgetVectorGlyph.AUDIO_OUTPUT, secondaryTintArgb, safeSecondaryIconDp, cfg.buttonStyle, action = actionStartActivity<MainActivity>())
-                        } else if (cfg.showShuffleRepeat) {
-                            GlanceSpacer(GlanceModifier.defaultWeight())
-                            LuxuryGlanceButton(repeatGlyph, if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryTintArgb, safeSecondaryIconDp, cfg.buttonStyle, action = repeatAction)
-                        }
-                    }
-                }
-            }
-
-            // -----------------------------------------------------------------
-            // TEMPLATE 1: EDGE ART CARD (Full-Height Left Cover + Bold Right Deck)
-            // -----------------------------------------------------------------
-            else -> {
-                val maxArt = min(innerH, innerW * 0.42f)
-                val artDp = cfg.artSizeDp.toFloat().coerceIn(58f, maxArt).dp
-                GlanceRow(
-                    modifier = GlanceModifier.fillMaxSize().padding(padDp),
-                    verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                ) {
-                    if (cfg.showAlbumArt) {
-                        LuxuryArtTile(art, artDp, cfg.artCornerPercent, colors.pillBg)
-                        GlanceSpacer(GlanceModifier.width(12.dp))
-                    }
-
-                    GlanceColumn(
-                        modifier = GlanceModifier.defaultWeight().fillMaxHeight(),
-                        verticalAlignment = GlanceAlignment.Vertical.CenterVertically
-                    ) {
-                        GlanceRow(
-                            modifier = GlanceModifier.fillMaxWidth(),
+                            modifier = GlanceModifier
+                                .defaultWeight()
+                                .clickable(actionStartActivity<MainActivity>()),
                             verticalAlignment = GlanceAlignment.Vertical.CenterVertically
                         ) {
-                            GlanceColumn(modifier = GlanceModifier.defaultWeight().clickable(actionStartActivity<MainActivity>())) {
-                                if (cfg.showSourceBadge) {
-                                    GlanceText(
-                                        text = "▶ ${cfg.shortSourceChip().uppercase()}",
-                                        style = GlanceTextStyle(ColorProvider(colors.accent), 9.5.sp, GlanceFontWeight.Bold),
-                                        maxLines = 1,
-                                        modifier = GlanceModifier.clickable(switchSourceAction)
-                                    )
-                                }
-                                GlanceText(snap.title, style = GlanceTextStyle(ColorProvider(colors.textPrimary), titleSp, GlanceFontWeight.Bold), maxLines = 1)
-                                GlanceText(snap.artist, style = GlanceTextStyle(ColorProvider(colors.textSecondary), artistSp), maxLines = 1)
+                            GlanceText(
+                                text = snap.title,
+                                style = GlanceTextStyle(
+                                    color = ColorProvider(palette.textPrimary),
+                                    fontSize = titleSp,
+                                    fontWeight = GlanceFontWeight.Bold
+                                ),
+                                maxLines = 1
+                            )
+                            if (cardH >= 50.dp) {
+                                GlanceText(
+                                    text = if (cfg.showSourcePill && cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE) {
+                                        "${cfg.shortSourceChip()} • ${snap.artist}"
+                                    } else snap.artist,
+                                    style = GlanceTextStyle(
+                                        color = ColorProvider(palette.textSecondary),
+                                        fontSize = artistSp
+                                    ),
+                                    maxLines = 1
+                                )
                             }
-                            if (cfg.showFavorite) {
-                                GlanceSpacer(GlanceModifier.width(4.dp))
-                                LuxuryGlanceButton(
-                                    glyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-                                    tintArgb = heartTintArgb,
-                                    sizeDp = safeSecondaryIconDp,
-                                    buttonStyle = cfg.buttonStyle,
-                                    glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
-                                    action = favAction
+                            if (cfg.showProgressBar && cardH >= 74.dp) {
+                                GlanceSpacer(GlanceModifier.height(4.dp))
+                                val barBmp = MelovishWidgetRenderer.renderProgressBar(
+                                    progressStyle = cfg.progressStyle,
+                                    fraction = snap.progressFraction,
+                                    accentArgb = accentArgb,
+                                    trackArgb = palette.trackBgArgb,
+                                    barOpacity = cfg.progressOpacity,
+                                    isDark = palette.isDarkTextSurface,
+                                    widthPx = 180,
+                                    heightPx = 14,
+                                    seed = snap.songId
+                                )
+                                GlanceImage(
+                                    provider = ImageProvider(barBmp),
+                                    contentDescription = null,
+                                    modifier = GlanceModifier.fillMaxWidth().height(10.dp),
+                                    contentScale = GlanceContentScale.FillBounds
                                 )
                             }
                         }
 
-                        GlanceSpacer(GlanceModifier.defaultWeight())
+                        GlanceSpacer(GlanceModifier.width(8.dp))
+
+                        if (cfg.showFavorite && cardW >= 290.dp) {
+                            LuxuryGlanceControl(
+                                glyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
+                                controlStyle = cfg.controlStyle,
+                                tintArgb = heartArgb,
+                                widthDp = (actSize * 0.85f).coerceAtLeast(22.dp),
+                                glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
+                                action = favAction
+                            )
+                            GlanceSpacer(GlanceModifier.width(4.dp))
+                        }
+                        LuxuryGlanceControl(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, actSize, action = prevAction)
+                        GlanceSpacer(GlanceModifier.width(4.dp))
+                        LuxuryGlanceControl(
+                            glyph = playGlyph,
+                            controlStyle = cfg.controlStyle,
+                            tintArgb = palette.playFgArgb,
+                            widthDp = playW,
+                            heightDp = playH,
+                            bgArgb = palette.playBgArgb,
+                            ringArgb = palette.playRingArgb,
+                            glowArgb = palette.playGlowArgb,
+                            isCapsule = palette.isPlayCapsule,
+                            action = playAction
+                        )
+                        GlanceSpacer(GlanceModifier.width(4.dp))
+                        LuxuryGlanceControl(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, actSize, action = nextAction)
+                    }
+                }
+
+                // =================================================================
+                // 2. HERO POSTER (4×6 Tall — Big Upper-Half Art + Spacious Deck Below)
+                // =================================================================
+                WidgetLayoutTemplate.HERO_POSTER -> {
+                    val isEdgeToEdge = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
+                    val heroArtH = if (isTall) {
+                        (cardH * 0.52f).coerceIn(136.dp, 260.dp)
+                    } else {
+                        (cardH * 0.44f).coerceIn(72.dp, 130.dp)
+                    }
+
+                    GlanceColumn(
+                        modifier = GlanceModifier.fillMaxSize(),
+                        horizontalAlignment = GlanceAlignment.Horizontal.CenterHorizontally
+                    ) {
+                        if (cfg.showArtwork) {
+                            if (isEdgeToEdge) {
+                                val fadeArgb = if (palette.isDarkTextSurface) 0xFF0A0F1D.toInt() else 0xFFF8FAFC.toInt()
+                                val heroBmp = MelovishWidgetRenderer.renderEdgeHeroArt(
+                                    artBitmap = safeArt,
+                                    widthPx = 240,
+                                    heightPx = if (isTall) 160 else 110,
+                                    topCornerPx = cfg.cornerRadiusDp * 1.25f,
+                                    fadeToArgb = fadeArgb
+                                )
+                                GlanceBox(
+                                    modifier = GlanceModifier
+                                        .fillMaxWidth()
+                                        .height(heroArtH)
+                                        .clickable(actionStartActivity<MainActivity>()),
+                                    contentAlignment = GlanceAlignment.TopCenter
+                                ) {
+                                    GlanceImage(
+                                        provider = ImageProvider(heroBmp),
+                                        contentDescription = "Hero Cover",
+                                        modifier = GlanceModifier.fillMaxSize(),
+                                        contentScale = GlanceContentScale.FillBounds
+                                    )
+                                    if (cfg.showSourcePill || cfg.showOutputPill) {
+                                        GlanceRow(
+                                            modifier = GlanceModifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = padDp, vertical = 10.dp),
+                                            verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                                        ) {
+                                            if (cfg.showSourcePill) {
+                                                GlanceBox(
+                                                    modifier = GlanceModifier
+                                                        .cornerRadius(12.dp)
+                                                        .background(Color(0x99000000))
+                                                        .clickable(switchSourceAction)
+                                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                                ) {
+                                                    GlanceText(
+                                                        text = "▶ ${cfg.shortSourceChip()}",
+                                                        style = GlanceTextStyle(ColorProvider(Color.White), 10.5.sp, GlanceFontWeight.Bold),
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                            GlanceSpacer(GlanceModifier.defaultWeight())
+                                            if (cfg.showOutputPill) {
+                                                GlanceBox(
+                                                    modifier = GlanceModifier
+                                                        .cornerRadius(12.dp)
+                                                        .background(Color(0x99000000))
+                                                        .clickable(actionStartActivity<MainActivity>())
+                                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                                ) {
+                                                    GlanceText(
+                                                        text = snap.outputDeviceLabel,
+                                                        style = GlanceTextStyle(ColorProvider(Color.White), 10.sp, GlanceFontWeight.Bold),
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                val maxBoxW = (cardW - padDp * 2).coerceAtLeast(64.dp)
+                                val maxBoxH = (heroArtH - padDp).coerceAtLeast(64.dp)
+                                val maxSide = minOf(maxBoxW, maxBoxH).coerceAtLeast(64.dp)
+                                val finalSide = (maxSide * cfg.artScale).coerceIn(64.dp, maxSide)
+                                GlanceBox(
+                                    modifier = GlanceModifier
+                                        .fillMaxWidth()
+                                        .padding(top = padDp, start = padDp, end = padDp),
+                                    contentAlignment = GlanceAlignment.Center
+                                ) {
+                                    LuxuryGlanceArt(safeArt, finalSide, finalSide, cfg.artShape, cfg.cornerRadiusDp, palette.pillBg)
+                                }
+                            }
+                        }
+
+                        // Lower Spacious Control Deck
+                        GlanceColumn(
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .defaultWeight()
+                                .padding(horizontal = padDp, vertical = padDp.coerceAtMost(12.dp)),
+                            verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                        ) {
+                            GlanceRow(
+                                modifier = GlanceModifier.fillMaxWidth(),
+                                verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                            ) {
+                                GlanceColumn(
+                                    modifier = GlanceModifier
+                                        .defaultWeight()
+                                        .clickable(actionStartActivity<MainActivity>())
+                                ) {
+                                    if (cfg.showSourcePill && (!cfg.showArtwork || !isEdgeToEdge)) {
+                                        GlanceText(
+                                            text = "▶ ${cfg.shortSourceChip().uppercase()}",
+                                            style = GlanceTextStyle(ColorProvider(palette.accent), 10.sp, GlanceFontWeight.Bold),
+                                            maxLines = 1,
+                                            modifier = GlanceModifier.clickable(switchSourceAction)
+                                        )
+                                    }
+                                    GlanceText(
+                                        text = snap.title,
+                                        style = GlanceTextStyle(ColorProvider(palette.textPrimary), titleSp, GlanceFontWeight.Bold),
+                                        maxLines = 1
+                                    )
+                                    GlanceText(
+                                        text = snap.artist,
+                                        style = GlanceTextStyle(ColorProvider(palette.textSecondary), artistSp),
+                                        maxLines = 1
+                                    )
+                                }
+                                if (cfg.showFavorite) {
+                                    GlanceSpacer(GlanceModifier.width(8.dp))
+                                    LuxuryGlanceControl(
+                                        glyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
+                                        controlStyle = cfg.controlStyle,
+                                        tintArgb = heartArgb,
+                                        widthDp = actSize,
+                                        bgArgb = palette.pillBg.toArgb(),
+                                        glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
+                                        action = favAction
+                                    )
+                                }
+                            }
+
+                            if (cfg.showProgressBar) {
+                                GlanceSpacer(GlanceModifier.height(10.dp))
+                                val barBmp = MelovishWidgetRenderer.renderProgressBar(
+                                    progressStyle = cfg.progressStyle,
+                                    fraction = snap.progressFraction,
+                                    accentArgb = accentArgb,
+                                    trackArgb = palette.trackBgArgb,
+                                    barOpacity = cfg.progressOpacity,
+                                    isDark = palette.isDarkTextSurface,
+                                    widthPx = 200,
+                                    heightPx = if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 20 else 16,
+                                    seed = snap.songId
+                                )
+                                GlanceImage(
+                                    provider = ImageProvider(barBmp),
+                                    contentDescription = null,
+                                    modifier = GlanceModifier
+                                        .fillMaxWidth()
+                                        .height(if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 18.dp else 13.dp),
+                                    contentScale = GlanceContentScale.FillBounds
+                                )
+                                if (cfg.showTimestamps) {
+                                    GlanceSpacer(GlanceModifier.height(3.dp))
+                                    GlanceRow(modifier = GlanceModifier.fillMaxWidth()) {
+                                        GlanceText(
+                                            text = formatWidgetTime(snap.positionMs),
+                                            style = GlanceTextStyle(ColorProvider(palette.textSecondary), 10.5.sp, GlanceFontWeight.Medium)
+                                        )
+                                        GlanceSpacer(GlanceModifier.defaultWeight())
+                                        GlanceText(
+                                            text = formatWidgetRemaining(snap.positionMs, snap.durationMs),
+                                            style = GlanceTextStyle(ColorProvider(palette.textSecondary), 10.5.sp, GlanceFontWeight.Medium)
+                                        )
+                                    }
+                                }
+                            }
+
+                            GlanceSpacer(GlanceModifier.height(10.dp))
+
+                            GlanceRow(
+                                modifier = GlanceModifier.fillMaxWidth(),
+                                verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                            ) {
+                                if (cfg.showShuffleRepeat) {
+                                    LuxuryGlanceControl(
+                                        WidgetVectorGlyph.SHUFFLE,
+                                        cfg.controlStyle,
+                                        if (snap.isShuffleOn) accentArgb else secondaryArgb,
+                                        (actSize * 0.85f).coerceAtLeast(22.dp),
+                                        action = shuffleAction
+                                    )
+                                    GlanceSpacer(GlanceModifier.defaultWeight())
+                                }
+                                LuxuryGlanceControl(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, actSize, action = prevAction)
+                                GlanceSpacer(GlanceModifier.defaultWeight())
+                                LuxuryGlanceControl(
+                                    glyph = playGlyph,
+                                    controlStyle = cfg.controlStyle,
+                                    tintArgb = palette.playFgArgb,
+                                    widthDp = playW,
+                                    heightDp = playH,
+                                    bgArgb = palette.playBgArgb,
+                                    ringArgb = palette.playRingArgb,
+                                    glowArgb = palette.playGlowArgb,
+                                    isCapsule = palette.isPlayCapsule,
+                                    action = playAction
+                                )
+                                GlanceSpacer(GlanceModifier.defaultWeight())
+                                LuxuryGlanceControl(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, actSize, action = nextAction)
+                                if (cfg.showShuffleRepeat) {
+                                    GlanceSpacer(GlanceModifier.defaultWeight())
+                                    LuxuryGlanceControl(
+                                        repeatGlyph,
+                                        cfg.controlStyle,
+                                        if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryArgb,
+                                        (actSize * 0.85f).coerceAtLeast(22.dp),
+                                        action = repeatAction
+                                    )
+                                }
+                            }
+
+                            if (isTall && cfg.showVolumeControls) {
+                                GlanceSpacer(GlanceModifier.height(10.dp))
+                                GlanceRow(
+                                    modifier = GlanceModifier.fillMaxWidth(),
+                                    verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                                ) {
+                                    LuxuryGlanceControl(WidgetVectorGlyph.VOL_DOWN, cfg.controlStyle, secondaryArgb, 26.dp, bgArgb = palette.pillBg.toArgb(), action = volDownAction)
+                                    GlanceSpacer(GlanceModifier.width(8.dp))
+                                    val volBmp = MelovishWidgetRenderer.renderProgressBar(
+                                        progressStyle = WidgetProgressStyle.VOLUME_PILL,
+                                        fraction = snap.volumeFraction,
+                                        accentArgb = accentArgb,
+                                        trackArgb = palette.trackBgArgb,
+                                        barOpacity = cfg.progressOpacity,
+                                        isDark = palette.isDarkTextSurface,
+                                        widthPx = 160,
+                                        heightPx = 12
+                                    )
+                                    GlanceImage(
+                                        provider = ImageProvider(volBmp),
+                                        contentDescription = null,
+                                        modifier = GlanceModifier.defaultWeight().height(10.dp),
+                                        contentScale = GlanceContentScale.FillBounds
+                                    )
+                                    GlanceSpacer(GlanceModifier.width(8.dp))
+                                    LuxuryGlanceControl(WidgetVectorGlyph.VOL_UP, cfg.controlStyle, secondaryArgb, 26.dp, bgArgb = palette.pillBg.toArgb(), action = volUpAction)
+                                }
+                            }
+
+                            if (isTall && cfg.showMiniQueue && snap.upNextTracks.isNotEmpty()) {
+                                GlanceSpacer(GlanceModifier.height(10.dp))
+                                snap.upNextTracks.take(2).forEachIndexed { idx, tr ->
+                                    GlanceRow(
+                                        modifier = GlanceModifier
+                                            .fillMaxWidth()
+                                            .cornerRadius(11.dp)
+                                            .background(palette.pillBg)
+                                            .clickable(
+                                                actionRunCallback<MelovishWidgetActionCallback>(
+                                                    actionParametersOf(
+                                                        MelovishWidgetActionCallback.KEY_ACTION to MelovishWidgetActionCallback.ACT_PLAY_TRACK,
+                                                        MelovishWidgetActionCallback.KEY_SONG_ID to tr.id
+                                                    )
+                                                )
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                                    ) {
+                                        GlanceText("▶ ", style = GlanceTextStyle(ColorProvider(palette.accent), 10.5.sp, GlanceFontWeight.Bold))
+                                        GlanceText(
+                                            text = "${tr.title} • ${tr.artist}",
+                                            style = GlanceTextStyle(ColorProvider(palette.textPrimary), 11.5.sp, GlanceFontWeight.Medium),
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (idx == 0) GlanceSpacer(GlanceModifier.height(5.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =================================================================
+                // 3. MINIMAL STACK (Typography-First Centered Clean Deck)
+                // =================================================================
+                WidgetLayoutTemplate.MINIMAL_STACK -> {
+                    GlanceColumn(
+                        modifier = GlanceModifier.fillMaxSize().padding(padDp),
+                        verticalAlignment = GlanceAlignment.Vertical.CenterVertically,
+                        horizontalAlignment = GlanceAlignment.Horizontal.CenterHorizontally
+                    ) {
+                        if (cfg.showSourcePill) {
+                            GlanceText(
+                                text = "▶ ${cfg.shortSourceChip().uppercase()}",
+                                style = GlanceTextStyle(
+                                    color = ColorProvider(palette.accent),
+                                    fontSize = 10.sp,
+                                    fontWeight = GlanceFontWeight.Bold,
+                                    textAlign = GlanceTextAlign.Center
+                                ),
+                                maxLines = 1,
+                                modifier = GlanceModifier.clickable(switchSourceAction)
+                            )
+                            GlanceSpacer(GlanceModifier.height(2.dp))
+                        }
+                        GlanceText(
+                            text = snap.title,
+                            style = GlanceTextStyle(
+                                color = ColorProvider(palette.textPrimary),
+                                fontSize = titleSp,
+                                fontWeight = GlanceFontWeight.Bold,
+                                textAlign = GlanceTextAlign.Center
+                            ),
+                            maxLines = 1,
+                            modifier = GlanceModifier.fillMaxWidth().clickable(actionStartActivity<MainActivity>())
+                        )
+                        GlanceText(
+                            text = snap.artist,
+                            style = GlanceTextStyle(
+                                color = ColorProvider(palette.textSecondary),
+                                fontSize = artistSp,
+                                textAlign = GlanceTextAlign.Center
+                            ),
+                            maxLines = 1,
+                            modifier = GlanceModifier.fillMaxWidth().clickable(actionStartActivity<MainActivity>())
+                        )
 
                         if (cfg.showProgressBar) {
-                            val barBmp = MelovishGlassPlateRenderer.renderProgressBar(
+                            GlanceSpacer(GlanceModifier.height(8.dp))
+                            val barBmp = MelovishWidgetRenderer.renderProgressBar(
                                 progressStyle = cfg.progressStyle,
                                 fraction = snap.progressFraction,
                                 accentArgb = accentArgb,
-                                trackArgb = colors.trackBgArgb,
-                                isDark = colors.isDark,
-                                widthPx = 220,
-                                heightPx = (safeProgressDp.value * 1.4f).roundToInt().coerceIn(14, 34),
+                                trackArgb = palette.trackBgArgb,
+                                barOpacity = cfg.progressOpacity,
+                                isDark = palette.isDarkTextSurface,
+                                widthPx = 190,
+                                heightPx = if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 18 else 14,
                                 seed = snap.songId
                             )
                             GlanceImage(
                                 provider = ImageProvider(barBmp),
                                 contentDescription = null,
-                                modifier = GlanceModifier.fillMaxWidth().height(safeProgressDp),
+                                modifier = GlanceModifier.fillMaxWidth().height(if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 16.dp else 12.dp),
                                 contentScale = GlanceContentScale.FillBounds
                             )
-                            if (cfg.showTimestamps) {
-                                GlanceRow(modifier = GlanceModifier.fillMaxWidth()) {
-                                    GlanceText(formatWidgetTime(snap.positionMs), style = GlanceTextStyle(ColorProvider(colors.textSecondary), 9.5.sp))
-                                    GlanceSpacer(GlanceModifier.defaultWeight())
-                                    GlanceText(formatWidgetTime(snap.durationMs), style = GlanceTextStyle(ColorProvider(colors.textSecondary), 9.5.sp))
-                                }
-                            }
-                            GlanceSpacer(GlanceModifier.defaultWeight())
                         }
+
+                        GlanceSpacer(GlanceModifier.height(8.dp))
 
                         GlanceRow(
                             modifier = GlanceModifier.fillMaxWidth(),
                             verticalAlignment = GlanceAlignment.Vertical.CenterVertically
                         ) {
-                            if (cfg.showShuffleRepeat) {
-                                LuxuryGlanceButton(WidgetVectorGlyph.SHUFFLE, if (snap.isShuffleOn) accentArgb else secondaryTintArgb, safeSecondaryIconDp, cfg.buttonStyle, action = shuffleAction)
+                            if (cfg.showFavorite) {
+                                LuxuryGlanceControl(
+                                    if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
+                                    cfg.controlStyle,
+                                    heartArgb,
+                                    (actSize * 0.85f).coerceAtLeast(22.dp),
+                                    glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
+                                    action = favAction
+                                )
                                 GlanceSpacer(GlanceModifier.defaultWeight())
                             }
-                            LuxuryGlanceButton(WidgetVectorGlyph.PREV, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = prevAction)
+                            LuxuryGlanceControl(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, actSize, action = prevAction)
                             GlanceSpacer(GlanceModifier.defaultWeight())
-                            LuxuryGlanceButton(playGlyph, colors.heroBtnFgArgb, safePlayDp, cfg.buttonStyle, isHeroPlay = true, bgArgb = colors.heroBtnBgArgb, ringStrokeArgb = colors.heroBtnRingArgb, glowArgb = colors.heroBtnGlowArgb, action = playAction)
+                            LuxuryGlanceControl(
+                                glyph = playGlyph,
+                                controlStyle = cfg.controlStyle,
+                                tintArgb = palette.playFgArgb,
+                                widthDp = playW,
+                                heightDp = playH,
+                                bgArgb = palette.playBgArgb,
+                                ringArgb = palette.playRingArgb,
+                                glowArgb = palette.playGlowArgb,
+                                isCapsule = palette.isPlayCapsule,
+                                action = playAction
+                            )
                             GlanceSpacer(GlanceModifier.defaultWeight())
-                            LuxuryGlanceButton(WidgetVectorGlyph.NEXT, primaryTintArgb, safeIconDp, cfg.buttonStyle, action = nextAction)
+                            LuxuryGlanceControl(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, actSize, action = nextAction)
                             if (cfg.showShuffleRepeat) {
                                 GlanceSpacer(GlanceModifier.defaultWeight())
-                                LuxuryGlanceButton(repeatGlyph, if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryTintArgb, safeSecondaryIconDp, cfg.buttonStyle, action = repeatAction)
+                                LuxuryGlanceControl(
+                                    WidgetVectorGlyph.SHUFFLE,
+                                    cfg.controlStyle,
+                                    if (snap.isShuffleOn) accentArgb else secondaryArgb,
+                                    (actSize * 0.85f).coerceAtLeast(22.dp),
+                                    action = shuffleAction
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // =================================================================
+                // 4. EDGE ART CARD (4×2 Symmetrical Split — Art Locks to Card Height!)
+                // =================================================================
+                else -> {
+                    val isEdgeFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
+                    val outerPad = if (isEdgeFlush) 0.dp else padDp
+                    val maxArtW = (cardW * 0.42f).coerceAtLeast(52.dp)
+                    val availH = (cardH - padDp * 2).coerceAtLeast(52.dp)
+                    val maxArtSide = minOf(availH, maxArtW).coerceAtLeast(52.dp)
+                    val symArtSide = if (isEdgeFlush) {
+                        minOf(cardH, maxArtW).coerceAtLeast(52.dp)
+                    } else {
+                        (availH * cfg.artScale).coerceIn(52.dp, maxArtSide)
+                    }
+
+                    GlanceRow(
+                        modifier = GlanceModifier.fillMaxSize().padding(outerPad),
+                        verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                    ) {
+                        if (cfg.showArtwork) {
+                            if (isEdgeFlush) {
+                                LuxuryGlanceArt(
+                                    artBitmap = safeArt,
+                                    widthDp = symArtSide,
+                                    heightDp = cardH,
+                                    artShape = WidgetArtShapeMode.FLUSH,
+                                    cornerRadiusDp = cfg.cornerRadiusDp,
+                                    fallbackBg = palette.pillBg
+                                )
+                            } else {
+                                LuxuryGlanceArt(
+                                    artBitmap = safeArt,
+                                    widthDp = symArtSide,
+                                    heightDp = symArtSide,
+                                    artShape = cfg.artShape,
+                                    cornerRadiusDp = cfg.cornerRadiusDp,
+                                    fallbackBg = palette.pillBg
+                                )
+                            }
+                            GlanceSpacer(GlanceModifier.width(if (isEdgeFlush) 0.dp else 12.dp))
+                        }
+
+                        GlanceColumn(
+                            modifier = GlanceModifier
+                                .defaultWeight()
+                                .fillMaxHeight()
+                                .padding(
+                                    start = if (isEdgeFlush) padDp else 0.dp,
+                                    end = if (isEdgeFlush) padDp else 0.dp,
+                                    top = if (isEdgeFlush) padDp else 0.dp,
+                                    bottom = if (isEdgeFlush) padDp else 0.dp
+                                ),
+                            verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                        ) {
+                            GlanceRow(
+                                modifier = GlanceModifier.fillMaxWidth(),
+                                verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                            ) {
+                                GlanceColumn(
+                                    modifier = GlanceModifier
+                                        .defaultWeight()
+                                        .clickable(actionStartActivity<MainActivity>())
+                                ) {
+                                    if (cfg.showSourcePill) {
+                                        GlanceText(
+                                            text = "▶ ${cfg.shortSourceChip().uppercase()}",
+                                            style = GlanceTextStyle(ColorProvider(palette.accent), 9.5.sp, GlanceFontWeight.Bold),
+                                            maxLines = 1,
+                                            modifier = GlanceModifier.clickable(switchSourceAction)
+                                        )
+                                    }
+                                    GlanceText(
+                                        text = snap.title,
+                                        style = GlanceTextStyle(ColorProvider(palette.textPrimary), titleSp, GlanceFontWeight.Bold),
+                                        maxLines = 1
+                                    )
+                                    GlanceText(
+                                        text = snap.artist,
+                                        style = GlanceTextStyle(ColorProvider(palette.textSecondary), artistSp),
+                                        maxLines = 1
+                                    )
+                                }
+
+                                if (cfg.showFavorite) {
+                                    GlanceSpacer(GlanceModifier.width(6.dp))
+                                    LuxuryGlanceControl(
+                                        glyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
+                                        controlStyle = cfg.controlStyle,
+                                        tintArgb = heartArgb,
+                                        widthDp = (actSize * 0.90f).coerceAtLeast(22.dp),
+                                        glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null,
+                                        action = favAction
+                                    )
+                                }
+                            }
+
+                            if (cfg.showProgressBar) {
+                                GlanceSpacer(GlanceModifier.height(7.dp))
+                                val barBmp = MelovishWidgetRenderer.renderProgressBar(
+                                    progressStyle = cfg.progressStyle,
+                                    fraction = snap.progressFraction,
+                                    accentArgb = accentArgb,
+                                    trackArgb = palette.trackBgArgb,
+                                    barOpacity = cfg.progressOpacity,
+                                    isDark = palette.isDarkTextSurface,
+                                    widthPx = 190,
+                                    heightPx = if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 18 else 14,
+                                    seed = snap.songId
+                                )
+                                GlanceImage(
+                                    provider = ImageProvider(barBmp),
+                                    contentDescription = null,
+                                    modifier = GlanceModifier
+                                        .fillMaxWidth()
+                                        .height(if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 15.dp else 11.dp),
+                                    contentScale = GlanceContentScale.FillBounds
+                                )
+                                if (cfg.showTimestamps && cardH >= 132.dp) {
+                                    GlanceSpacer(GlanceModifier.height(2.dp))
+                                    GlanceRow(modifier = GlanceModifier.fillMaxWidth()) {
+                                        GlanceText(formatWidgetTime(snap.positionMs), style = GlanceTextStyle(ColorProvider(palette.textSecondary), 9.5.sp))
+                                        GlanceSpacer(GlanceModifier.defaultWeight())
+                                        GlanceText(formatWidgetTime(snap.durationMs), style = GlanceTextStyle(ColorProvider(palette.textSecondary), 9.5.sp))
+                                    }
+                                }
+                            }
+
+                            GlanceSpacer(GlanceModifier.height(7.dp))
+
+                            GlanceRow(
+                                modifier = GlanceModifier.fillMaxWidth(),
+                                verticalAlignment = GlanceAlignment.Vertical.CenterVertically
+                            ) {
+                                if (cfg.showShuffleRepeat) {
+                                    LuxuryGlanceControl(
+                                        WidgetVectorGlyph.SHUFFLE,
+                                        cfg.controlStyle,
+                                        if (snap.isShuffleOn) accentArgb else secondaryArgb,
+                                        (actSize * 0.80f).coerceAtLeast(20.dp),
+                                        action = shuffleAction
+                                    )
+                                    GlanceSpacer(GlanceModifier.defaultWeight())
+                                }
+                                LuxuryGlanceControl(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, actSize, action = prevAction)
+                                GlanceSpacer(GlanceModifier.defaultWeight())
+                                LuxuryGlanceControl(
+                                    glyph = playGlyph,
+                                    controlStyle = cfg.controlStyle,
+                                    tintArgb = palette.playFgArgb,
+                                    widthDp = playW,
+                                    heightDp = playH,
+                                    bgArgb = palette.playBgArgb,
+                                    ringArgb = palette.playRingArgb,
+                                    glowArgb = palette.playGlowArgb,
+                                    isCapsule = palette.isPlayCapsule,
+                                    action = playAction
+                                )
+                                GlanceSpacer(GlanceModifier.defaultWeight())
+                                LuxuryGlanceControl(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, actSize, action = nextAction)
+                                if (cfg.showShuffleRepeat) {
+                                    GlanceSpacer(GlanceModifier.defaultWeight())
+                                    LuxuryGlanceControl(
+                                        repeatGlyph,
+                                        cfg.controlStyle,
+                                        if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryArgb,
+                                        (actSize * 0.80f).coerceAtLeast(20.dp),
+                                        action = repeatAction
+                                    )
+                                }
                             }
                         }
                     }
@@ -3229,169 +3417,135 @@ private fun MelovishLuxuryWidgetRoot(
 }
 
 // =========================================================================
-// 📌 8. REACTIVE GLANCE WIDGET PROVIDERS (EACH WIDGET ID 100% INDEPENDENT)
+// 📌 CRASH-PROOF GLANCE WIDGET PROVIDERS & RECEIVERS
 // =========================================================================
 
 @UnstableApi
-abstract class BaseMelovishGlanceWidget(
-    private val defaultTemplate: WidgetTemplateStyle
-) : GlanceAppWidget() {
+private suspend fun providePerInstanceWidget(
+    context: Context,
+    id: GlanceId,
+    slotKind: WidgetSlotKind,
+    widget: GlanceAppWidget
+) {
+    val wid = runCatching {
+        GlanceAppWidgetManager(context).getAppWidgetId(id)
+    }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
 
-    override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
-    override val sizeMode: SizeMode = SizeMode.Exact
+    val unlocked = isWidgetStorageUnlocked(context)
+    val snap = if (unlocked) runCatching { MelovishWidgetStore.loadSnapshot(context) }.getOrDefault(MelovishWidgetSnapshot())
+    else MelovishWidgetSnapshot()
+    val art = if (unlocked) runCatching { MelovishWidgetStore.loadArtBitmap(context) }.getOrNull() else null
+    val cfg = if (unlocked) runCatching { MelovishWidgetPresetStore.loadWidgetConfig(context, wid, slotKind) }.getOrDefault(MelovishWidgetPresetStore.defaultConfigForSlot(slotKind))
+    else MelovishWidgetPresetStore.defaultConfigForSlot(slotKind)
 
-    override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val appWidgetId = try { GlanceAppWidgetManager(context).getAppWidgetId(id) } catch (_: Exception) { -1 }
-        provideContent {
-            val prefs = currentState<Preferences>()
-            val rev = prefs[MelovishWidgetStore.KEY_GLANCE_REV] ?: 0L
-            val cfg = MelovishWidgetStore.loadWidgetConfig(context, appWidgetId, defaultTemplate)
-            val rawSnap = MelovishWidgetStore.loadSnapshot(context)
-            val snap = rawSnap.copy(
-                isPlaying = prefs[MelovishWidgetStore.KEY_GLANCE_PLAYING] ?: rawSnap.isPlaying,
-                isFavorite = prefs[MelovishWidgetStore.KEY_GLANCE_FAV] ?: rawSnap.isFavorite
-            )
-            val art = MelovishWidgetStore.loadArtBitmap(context)
-            MelovishLuxuryWidgetRoot(
-                appWidgetId = appWidgetId,
-                cfg = cfg,
-                snap = snap,
-                art = art,
-                stateRev = rev
-            )
-        }
+    widget.provideContent {
+        MelovishGlanceWidgetRoot(
+            appWidgetId = wid,
+            slotKind = slotKind,
+            cfg = cfg,
+            snap = snap,
+            art = art
+        )
     }
 }
 
 @UnstableApi
-class MelovishWidget4x1 : BaseMelovishGlanceWidget(WidgetTemplateStyle.LIQUID_PILL)
+class MelovishWidget4x1 : GlanceAppWidget() {
+    override val sizeMode: SizeMode = SizeMode.Exact
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        providePerInstanceWidget(context, id, WidgetSlotKind.BAR_4X1, this)
+    }
+}
 
 @UnstableApi
 class MelovishWidget4x1Receiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = MelovishWidget4x1()
+    override fun onReceive(context: Context, intent: Intent) {
+        try { super.onReceive(context, intent) } catch (_: Throwable) {}
+    }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        super.onDeleted(context, appWidgetIds)
-        appWidgetIds.forEach { MelovishWidgetStore.deleteWidgetConfig(context, it) }
+        try { super.onDeleted(context, appWidgetIds) } catch (_: Throwable) {}
+        if (isWidgetStorageUnlocked(context)) {
+            appWidgetIds.forEach { MelovishWidgetPresetStore.deleteWidgetConfig(context, it) }
+        }
     }
 }
 
 @UnstableApi
-class MelovishWidget4x2 : BaseMelovishGlanceWidget(WidgetTemplateStyle.EDGE_CARD)
+class MelovishWidget4x2 : GlanceAppWidget() {
+    override val sizeMode: SizeMode = SizeMode.Exact
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        providePerInstanceWidget(context, id, WidgetSlotKind.CARD_4X2, this)
+    }
+}
 
 @UnstableApi
 class MelovishWidget4x2Receiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = MelovishWidget4x2()
+    override fun onReceive(context: Context, intent: Intent) {
+        try { super.onReceive(context, intent) } catch (_: Throwable) {}
+    }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        super.onDeleted(context, appWidgetIds)
-        appWidgetIds.forEach { MelovishWidgetStore.deleteWidgetConfig(context, it) }
+        try { super.onDeleted(context, appWidgetIds) } catch (_: Throwable) {}
+        if (isWidgetStorageUnlocked(context)) {
+            appWidgetIds.forEach { MelovishWidgetPresetStore.deleteWidgetConfig(context, it) }
+        }
     }
 }
 
 @UnstableApi
-class MelovishWidget4x4 : BaseMelovishGlanceWidget(WidgetTemplateStyle.HERO_POSTER)
+class MelovishWidget4x4 : GlanceAppWidget() {
+    override val sizeMode: SizeMode = SizeMode.Exact
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        providePerInstanceWidget(context, id, WidgetSlotKind.POSTER_4X6, this)
+    }
+}
 
 @UnstableApi
 class MelovishWidget4x4Receiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = MelovishWidget4x4()
+    override fun onReceive(context: Context, intent: Intent) {
+        try { super.onReceive(context, intent) } catch (_: Throwable) {}
+    }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        super.onDeleted(context, appWidgetIds)
-        appWidgetIds.forEach { MelovishWidgetStore.deleteWidgetConfig(context, it) }
+        try { super.onDeleted(context, appWidgetIds) } catch (_: Throwable) {}
+        if (isWidgetStorageUnlocked(context)) {
+            appWidgetIds.forEach { MelovishWidgetPresetStore.deleteWidgetConfig(context, it) }
+        }
     }
 }
 
 @UnstableApi
-class MelovishWidgetCustom : BaseMelovishGlanceWidget(WidgetTemplateStyle.SMART_COLLECTION)
+class MelovishWidgetCustom : GlanceAppWidget() {
+    override val sizeMode: SizeMode = SizeMode.Exact
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        providePerInstanceWidget(context, id, WidgetSlotKind.CUSTOM, this)
+    }
+}
 
 @UnstableApi
 class MelovishWidgetCustomReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = MelovishWidgetCustom()
+    override fun onReceive(context: Context, intent: Intent) {
+        try { super.onReceive(context, intent) } catch (_: Throwable) {}
+    }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        super.onDeleted(context, appWidgetIds)
-        appWidgetIds.forEach { MelovishWidgetStore.deleteWidgetConfig(context, it) }
-    }
-}
-
-// =========================================================================
-// 📌 9. NATIVE LONG-PRESS HOME-SCREEN WIDGET CONFIGURATION ACTIVITY
-// =========================================================================
-
-@UnstableApi
-class MelovishWidgetConfigActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setResult(Activity.RESULT_CANCELED)
-
-        val appWidgetId = intent?.getIntExtra(
-            AppWidgetManager.EXTRA_APPWIDGET_ID,
-            AppWidgetManager.INVALID_APPWIDGET_ID
-        ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
-
-        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
-            finish()
-            return
-        }
-
-        val defaultTemplate = resolveDefaultTemplateForWidgetId(appWidgetId)
-        val initialConfig = MelovishWidgetStore.loadWidgetConfig(this, appWidgetId, defaultTemplate)
-        val manager = MusicManager.activeInstance
-        val snap = MelovishWidgetStore.loadSnapshot(this)
-        val bgColor = if (manager != null) {
-            manager.getCurrentBackgroundColor()
-        } else {
-            if (snap.isDarkMode) Color(0xFF070A12) else Color(0xFFF6F7FB)
-        }
-
-        setContent {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(bgColor)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-            ) {
-                WidgetInstanceEditorScreen(
-                    manager = manager,
-                    initialConfig = initialConfig,
-                    targetWidgetId = appWidgetId,
-                    isHomeScreenConfigMode = true,
-                    onConfigSaved = { savedCfg ->
-                        MelovishWidgetStore.saveWidgetConfig(this@MelovishWidgetConfigActivity, savedCfg)
-                        setResult(
-                            Activity.RESULT_OK,
-                            Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                        )
-                        finish()
-                    },
-                    onBack = {
-                        finish()
-                    }
-                )
-            }
-        }
-    }
-
-    private fun resolveDefaultTemplateForWidgetId(appWidgetId: Int): WidgetTemplateStyle {
-        val providerName = try {
-            AppWidgetManager.getInstance(this).getAppWidgetInfo(appWidgetId)?.provider?.className
-        } catch (_: Exception) { null }
-        return when {
-            providerName?.contains("4x1") == true -> WidgetTemplateStyle.LIQUID_PILL
-            providerName?.contains("4x4") == true -> WidgetTemplateStyle.HERO_POSTER
-            providerName?.contains("Custom") == true -> WidgetTemplateStyle.SMART_COLLECTION
-            else -> WidgetTemplateStyle.EDGE_CARD
+        try { super.onDeleted(context, appWidgetIds) } catch (_: Throwable) {}
+        if (isWidgetStorageUnlocked(context)) {
+            appWidgetIds.forEach { MelovishWidgetPresetStore.deleteWidgetConfig(context, it) }
         }
     }
 }
-// --- END OF PART 2 (Append Part 3 directly below this line) ---
+
 // =========================================================================
-// 📌 10. IN-APP WIDGET STUDIO (PLACED WIDGETS MANAGER + CREATE & DIRECT PIN)
+// 📌 MELOVISH WIDGET STUDIO (STICKY LIVE PREVIEW + PER-WIDGET EDIT + DIRECT PIN)
 // =========================================================================
 
 @UnstableApi
 @Composable
 fun WidgetStudioCustomizerScreen(
     manager: MusicManager,
+    initialAppWidgetId: Int? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -3402,1636 +3556,1157 @@ fun WidgetStudioCustomizerScreen(
     val accent = manager.accentColor
     val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
 
-    var placedWidgets by remember { mutableStateOf(MelovishWidgetStore.listPlacedWidgets(context)) }
-    // -1 = Create New Draft (can Pin directly to Home Screen); >0 = editing that exact Home Screen widget ID
-    var selectedWidgetId by remember {
-        mutableIntStateOf(placedWidgets.firstOrNull()?.appWidgetId ?: -1)
-    }
-
     LaunchedEffect(Unit) {
-        MelovishMultiQueueManager.init(context)
-        placedWidgets = MelovishWidgetStore.listPlacedWidgets(context)
+        runCatching { MelovishMultiQueueManager.init(context) }
     }
 
-    val activeInitialConfig = remember(selectedWidgetId, placedWidgets) {
-        if (selectedWidgetId > 0) {
-            placedWidgets.find { it.appWidgetId == selectedWidgetId }?.config
-                ?: MelovishWidgetStore.loadWidgetConfig(context, selectedWidgetId)
+    var placedWidgets by remember { mutableStateOf(MelovishWidgetPresetStore.getAllPlacedWidgets(context)) }
+    var editingWidgetId by remember(initialAppWidgetId) { mutableStateOf(initialAppWidgetId) }
+    var targetPinSlot by remember { mutableStateOf(WidgetSlotKind.CARD_4X2) }
+    var isPreviewPinned by remember { mutableStateOf(true) }
+    var showCustomTintPicker by remember { mutableStateOf(false) }
+
+    val studioBlurTracker = remember { ModalBlurTracker() }
+
+    val activeSlotKind = remember(editingWidgetId, placedWidgets, targetPinSlot) {
+        val id = editingWidgetId
+        if (id != null) {
+            placedWidgets.find { it.appWidgetId == id }?.slotKind
+                ?: MelovishWidgetPresetStore.resolveSlotKindForId(context, id)
         } else {
-            MelovishWidgetStore.loadStudioDraft(context)
+            targetPinSlot
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Placed Widgets + Create New Strip
-        LazyRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp, bottom = 4.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            item(key = "studio_create_new_pill") {
-                val isSel = selectedWidgetId == -1
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (isSel) accent.copy(alpha = 0.22f) else cardBg)
-                        .border(1.3.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(16.dp))
-                        .pressScale()
-                        .clickable {
-                            manager.triggerHapticFeedback(false)
-                            selectedWidgetId = -1
-                        }
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
-                ) {
-                    Text(
-                        text = "+ CREATE & PLACE",
-                        color = if (isSel) accent else Color(0xFF64748B),
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.7.sp
-                    )
-                    Text(
-                        text = "New Custom Widget",
-                        color = textColor,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            items(placedWidgets, key = { it.appWidgetId }) { placed ->
-                val isSel = selectedWidgetId == placed.appWidgetId
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (isSel) accent.copy(alpha = 0.22f) else cardBg)
-                        .border(1.3.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(16.dp))
-                        .pressScale()
-                        .clickable {
-                            manager.triggerHapticFeedback(false)
-                            selectedWidgetId = placed.appWidgetId
-                        }
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
-                ) {
-                    Text(
-                        text = "${placed.sizeLabel.uppercase()} • #${placed.appWidgetId}",
-                        color = if (isSel) accent else Color(0xFF64748B),
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.6.sp
-                    )
-                    Text(
-                        text = "${placed.config.template.label} • ${placed.config.shortSourceChip()}",
-                        color = textColor,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-
-        WidgetInstanceEditorScreen(
-            manager = manager,
-            initialConfig = activeInitialConfig,
-            targetWidgetId = selectedWidgetId,
-            isHomeScreenConfigMode = false,
-            onConfigSaved = { saved ->
-                MelovishWidgetStore.saveWidgetConfig(context, saved)
-                placedWidgets = MelovishWidgetStore.listPlacedWidgets(context)
-            },
-            onWidgetPinned = {
-                placedWidgets = MelovishWidgetStore.listPlacedWidgets(context)
-            },
-            onBack = onBack
-        )
-    }
-}
-
-// =========================================================================
-// 📌 11. SHARED GRANULAR PER-WIDGET STUDIO EDITOR (IN-APP & HOME-SCREEN EDIT)
-// =========================================================================
-
-@UnstableApi
-@Composable
-fun WidgetInstanceEditorScreen(
-    manager: MusicManager?,
-    initialConfig: WidgetInstanceConfig,
-    targetWidgetId: Int,
-    isHomeScreenConfigMode: Boolean,
-    onConfigSaved: (WidgetInstanceConfig) -> Unit,
-    onWidgetPinned: () -> Unit = {},
-    onBack: () -> Unit
-) {
-    val context = LocalContext.current
-    val liveSnapshot = remember(manager?.currentSong?.id, manager?.isPlaying, manager?.isDarkMode, manager?.accentColor) {
-        MelovishWidgetStore.loadSnapshot(context)
-    }
-
-    val isDark = manager?.isDarkMode ?: liveSnapshot.isDarkMode
-    val textColor = manager?.getCurrentTextColor() ?: if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val cardBg = manager?.getCurrentSurfaceColor() ?: if (isDark) Color(0xCC11192A) else Color(0xF0FFFFFF)
-    val accent = manager?.accentColor ?: Color(liveSnapshot.accentArgb)
-    val glassBorderBrush = manager?.getGlassBorderBrush() ?: remember(isDark) {
-        Brush.linearGradient(
-            listOf(
-                Color.White.copy(alpha = if (isDark) 0.24f else 0.78f),
-                Color.White.copy(alpha = if (isDark) 0.08f else 0.30f)
-            )
-        )
-    }
-    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
-
-    var cfg by remember(targetWidgetId, initialConfig.appWidgetId) { mutableStateOf(initialConfig) }
-    var previewSize by remember(targetWidgetId) {
+    var cfg by remember(editingWidgetId) {
+        val id = editingWidgetId
         mutableStateOf(
-            when (initialConfig.template) {
-                WidgetTemplateStyle.LIQUID_PILL -> WidgetPinTargetSize.SIZE_4X1
-                WidgetTemplateStyle.HERO_POSTER -> WidgetPinTargetSize.SIZE_4X4
-                else -> WidgetPinTargetSize.SIZE_4X2
+            if (id != null) {
+                val kind = MelovishWidgetPresetStore.resolveSlotKindForId(context, id)
+                MelovishWidgetPresetStore.loadWidgetConfig(context, id, kind)
+            } else {
+                MelovishWidgetPresetStore.loadDraftConfig(context)
             }
         )
-    }
-    var selectedDragElement by remember { mutableStateOf(FreeformElementKey.ART) }
-    var showCustomColorWheel by remember { mutableStateOf(cfg.tintMode == WidgetTintMode.CUSTOM_COLOR) }
-
-    LaunchedEffect(Unit) {
-        MelovishMultiQueueManager.init(context)
-    }
-
-    val activeSong = manager?.currentSong
-    var previewArt by remember(activeSong?.id) {
-        mutableStateOf(
-            activeSong?.let { manager.getCachedAlbumArt(it.id) } ?: MelovishWidgetStore.loadArtBitmap(context)
-        )
-    }
-    LaunchedEffect(activeSong?.id) {
-        if (activeSong != null && manager != null && (previewArt == null || previewArt?.isRecycled == true)) {
-            previewArt = manager.loadAlbumArtAsync(activeSong) ?: MelovishWidgetStore.loadArtBitmap(context)
-        }
-    }
-    val safePreviewArt = previewArt?.takeIf { !it.isRecycled }
-
-    val allFolders = remember(manager?.libraryVersion) { manager?.getSortedFolders() ?: emptyList() }
-    val allPlaylists = remember(manager?.customPlaylists?.size) { manager?.customPlaylists?.toList() ?: emptyList() }
-    val savedQueueSlots = MelovishMultiQueueManager.queues.toList()
-    val recentQueueSnapshots = MelovishMultiQueueManager.recentQueues.toList()
-
-    fun haptic(heavy: Boolean = false) {
-        manager?.triggerHapticFeedback(heavy)
     }
 
     fun updateCfg(transform: (WidgetInstanceConfig) -> WidgetInstanceConfig) {
-        val next = transform(cfg).copy(appWidgetId = targetWidgetId)
+        val next = transform(cfg)
         cfg = next
-        if (!isHomeScreenConfigMode) {
-            MelovishWidgetStore.saveWidgetConfig(context, next)
+        val id = editingWidgetId
+        if (id != null) {
+            MelovishWidgetPresetStore.saveWidgetConfig(context, id, next)
+            placedWidgets = placedWidgets.map { if (it.appWidgetId == id) it.copy(config = next) else it }
+        } else {
+            MelovishWidgetPresetStore.saveDraftConfig(context, next)
         }
     }
 
-    val quickTintSwatches = remember {
-        listOf(
-            Color(0xFF7C3AED),
-            Color(0xFFFF2D78),
-            Color(0xFF0EA5E9),
-            Color(0xFF10B981),
-            Color(0xFFF59E0B),
-            Color(0xFFEF4444),
-            Color(0xFF1E293B),
-            Color(0xFFF8FAFC)
-        )
+    val activeSong = manager.currentSong
+    var previewArt by remember(activeSong?.id) {
+        mutableStateOf(activeSong?.let { manager.getCachedAlbumArt(it.id) })
+    }
+    LaunchedEffect(activeSong?.id) {
+        if (activeSong != null && (previewArt == null || previewArt?.isRecycled == true)) {
+            previewArt = runCatching { manager.loadAlbumArtAsync(activeSong) }.getOrNull()
+        }
+    }
+    val safePreviewArt = previewArt?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    val liveSnap = remember(
+        manager.currentSong?.id,
+        manager.isPlaying,
+        manager.isDarkMode,
+        manager.accentColor,
+        manager.currentPosition
+    ) {
+        val base = MelovishWidgetStore.loadSnapshot(context)
+        if (activeSong != null) {
+            val dur = activeSong.duration.coerceAtLeast(1L)
+            val pos = manager.currentPosition.coerceIn(0L, dur)
+            base.copy(
+                songId = activeSong.id,
+                title = activeSong.title,
+                artist = activeSong.artist.ifBlank { "Unknown Artist" },
+                isPlaying = manager.isPlaying,
+                isFavorite = manager.isSongFavorite(activeSong.id),
+                positionMs = pos,
+                durationMs = dur,
+                progressFraction = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                isDarkMode = manager.isDarkMode,
+                accentArgb = manager.accentColor.toArgb()
+            )
+        } else base
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        // Header
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                GlassBackButton(
-                    isDark = isDark,
-                    onClick = {
-                        haptic(false)
-                        onBack()
-                    }
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = when {
-                            isHomeScreenConfigMode -> "Edit Home Widget #$targetWidgetId"
-                            targetWidgetId > 0 -> "Editing Widget #$targetWidgetId"
-                            else -> "Luxury Widget Studio"
-                        },
-                        color = textColor,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (targetWidgetId > 0) {
-                            "Changes affect only this widget"
-                        } else {
-                            "Custom glass, live light & drag-and-drop"
-                        },
-                        color = Color(0xFF64748B),
-                        fontSize = 11.5.sp
-                    )
-                }
-            }
+    val allFolders = remember(manager.libraryVersion) { runCatching { manager.getSortedFolders() }.getOrDefault(emptyList()) }
+    val allPlaylists = remember(manager.customPlaylists.size) { runCatching { manager.customPlaylists.toList() }.getOrDefault(emptyList()) }
+    val savedQueueSlots = MelovishMultiQueueManager.queues.toList()
+    val recentQueueSnapshots = MelovishMultiQueueManager.recentQueues.toList()
 
-            if (isHomeScreenConfigMode) {
-                Button(
-                    onClick = {
-                        haptic(true)
-                        onConfigSaved(cfg.copy(appWidgetId = targetWidgetId))
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = accent),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier.height(38.dp).pressScale()
-                ) {
-                    Text("Save", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(top = 2.dp, bottom = 130.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+    Box(modifier = Modifier.fillMaxSize()) {
+        ModalBlurHostBox(
+            tracker = studioBlurTracker,
+            hasFallbackModal = showCustomTintPicker,
+            modifier = Modifier.fillMaxSize()
         ) {
-            // =================================================================
-            // 1. LIVE INTERACTIVE PREVIEW CANVAS (WITH OPTIONAL DRAG-AND-DROP)
-            // =================================================================
-            item(key = "editor_live_preview") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+            ) {
+                // 1. Top Placed-Widget Selector Strip (+ Create & Place vs Placed Widgets #ID)
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f)
+                    item(key = "chip_new_custom") {
+                        val isSel = editingWidgetId == null
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isSel) accent.copy(alpha = 0.20f) else cardBg)
+                                .border(1.3.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(16.dp))
+                                .pressScale()
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    editingWidgetId = null
+                                }
+                                .padding(horizontal = 13.dp, vertical = 8.dp)
                         ) {
-                            items(
-                                listOf(
-                                    WidgetPinTargetSize.SIZE_4X1,
-                                    WidgetPinTargetSize.SIZE_4X2,
-                                    WidgetPinTargetSize.SIZE_4X4
-                                ),
-                                key = { it.name }
-                            ) { sz ->
-                                val sel = previewSize == sz
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (sel) accent else cardBg)
-                                        .border(1.1.dp, if (sel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            haptic(false)
-                                            previewSize = sz
+                            Text(
+                                text = "+ CREATE & PLACE",
+                                color = if (isSel) accent else Color(0xFF64748B),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "New Custom Widget",
+                                color = textColor,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    items(placedWidgets, key = { "placed_${it.appWidgetId}" }) { entry ->
+                        val isSel = editingWidgetId == entry.appWidgetId
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isSel) accent.copy(alpha = 0.20f) else cardBg)
+                                .border(1.3.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(16.dp))
+                                .pressScale()
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    editingWidgetId = entry.appWidgetId
+                                }
+                                .padding(horizontal = 13.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "${entry.slotKind.shortLabel} • #${entry.appWidgetId}",
+                                color = if (isSel) accent else Color(0xFF64748B),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "${entry.config.layout.label} • ${entry.config.shortSourceChip()}",
+                                color = textColor,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                // 2. Header Row + Sticky Preview Toggle Pill
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        GlassBackButton(
+                            isDark = isDark,
+                            onClick = {
+                                manager.triggerHapticFeedback(false)
+                                onBack()
+                            }
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = if (editingWidgetId != null) "Editing Widget #$editingWidgetId" else "Widget Studio",
+                                color = textColor,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (editingWidgetId != null) "Changes affect only this widget" else "Design & place directly on Home Screen",
+                                color = Color(0xFF64748B),
+                                fontSize = 11.5.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isPreviewPinned) accent.copy(alpha = 0.20f) else cardBg)
+                            .border(1.2.dp, if (isPreviewPinned) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp))
+                            .pressScale()
+                            .clickable {
+                                manager.triggerHapticFeedback(false)
+                                isPreviewPinned = !isPreviewPinned
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = if (isPreviewPinned) "📌 Pinned" else "Pin Preview",
+                            color = if (isPreviewPinned) accent else textColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+
+                // 3. STICKY LIVE PREVIEW (Locked at Top When Pinned)
+                if (isPreviewPinned) {
+                    WidgetLiveStudioPreviewCard(
+                        cfg = cfg,
+                        slotKind = activeSlotKind,
+                        snap = liveSnap,
+                        artBitmap = safePreviewArt,
+                        modifier = Modifier.padding(bottom = 10.dp)
+                    )
+                }
+
+                // 4. Scrolling Controls Below the Sticky Preview
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 140.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    if (!isPreviewPinned) {
+                        item(key = "unpinned_preview") {
+                            WidgetLiveStudioPreviewCard(
+                                cfg = cfg,
+                                slotKind = activeSlotKind,
+                                snap = liveSnap,
+                                artBitmap = safePreviewArt
+                            )
+                        }
+                    }
+
+                    // A. Place Directly From App Card
+                    if (editingWidgetId == null) {
+                        item(key = "studio_direct_pin") {
+                            StudioGlassSectionCard(cardBg, glassBorderBrush) {
+                                Text("Widget Size & Direct Placement", color = textColor, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Pick your target grid size (including tall 4×6 Hero Poster) and place it straight onto your home screen.",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 11.5.sp
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(WidgetSlotKind.values().toList(), key = { it.name }) { kind ->
+                                        val isSel = targetPinSlot == kind
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (isSel) accent else cardBg)
+                                                .border(1.2.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp))
+                                                .pressScale()
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    targetPinSlot = kind
+                                                    if (kind == WidgetSlotKind.POSTER_4X6 && cfg.layout != WidgetLayoutTemplate.HERO_POSTER) {
+                                                        updateCfg { MelovishWidgetPresetStore.applyStarterTemplate(it, WidgetLayoutTemplate.HERO_POSTER) }
+                                                    } else if (kind == WidgetSlotKind.BAR_4X1 && cfg.layout != WidgetLayoutTemplate.LIQUID_PILL) {
+                                                        updateCfg { MelovishWidgetPresetStore.applyStarterTemplate(it, WidgetLayoutTemplate.LIQUID_PILL) }
+                                                    }
+                                                }
+                                                .padding(horizontal = 13.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(kind.displayName, color = if (isSel) Color.White else textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        manager.triggerHapticFeedback(true)
+                                        val ok = MelovishWidgetPresetStore.requestPinWidgetFromApp(context, targetPinSlot, cfg)
+                                        if (ok) {
+                                            Toast.makeText(context, "Confirm placement on your Home Screen!", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "Your launcher doesn't support in-app pinning — add '${targetPinSlot.displayName}' from your Home Screen widget picker.", Toast.LENGTH_LONG).show()
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth().height(46.dp).pressScale()
                                 ) {
-                                    Text(sz.gridLabel, color = if (sel) Color.White else textColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("+ Place ${targetPinSlot.displayName} on Home Screen", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                                 }
                             }
                         }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (cfg.freeformEnabled) accent.copy(alpha = 0.22f) else cardBg)
-                                .border(1.1.dp, if (cfg.freeformEnabled) accentBorderBrush else glassBorderBrush, RoundedCornerShape(10.dp))
-                                .clickable {
-                                    haptic(true)
-                                    updateCfg { it.copy(freeformEnabled = !it.freeformEnabled) }
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = if (cfg.freeformEnabled) "✋ Drag: ON" else "✋ Drag Layout",
-                                color = if (cfg.freeformEnabled) accent else textColor,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
                     }
 
-                    // Live Wallpaper Backing + Exact Widget Preview
-                    val previewHeightDp = when (previewSize) {
-                        WidgetPinTargetSize.SIZE_4X1 -> 84.dp
-                        WidgetPinTargetSize.SIZE_4X4 -> 290.dp
-                        else -> 168.dp
-                    }
+                    // B. Starter Templates + Framed vs Edge-to-Edge Symmetry
+                    item(key = "studio_starter_templates") {
+                        StudioGlassSectionCard(cardBg, glassBorderBrush) {
+                            Text("Starter Templates & Symmetry", color = textColor, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                            Text("Tap any layout for bold, symmetrical proportions, then fine-tune freely below.", color = Color(0xFF64748B), fontSize = 11.5.sp)
 
-                    InteractiveWidgetPreviewCanvas(
-                        cfg = cfg,
-                        snap = liveSnapshot,
-                        art = safePreviewArt,
-                        previewHeight = previewHeightDp,
-                        selectedElement = selectedDragElement,
-                        accent = accent,
-                        onSelectElement = { selectedDragElement = it },
-                        onUpdateFreeform = { newFF -> updateCfg { it.copy(freeform = newFF) } }
-                    )
-
-                    // Element Width, Center Alignment & Reset when Drag-and-Drop is ON
-                    AnimatedVisibility(
-                        visible = cfg.freeformEnabled,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Drag any element directly on the preview above (snaps to center):",
-                                color = accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(FreeformElementKey.values().toList(), key = { it.name }) { el ->
-                                    val isSel = selectedDragElement == el
-                                    Box(
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(WidgetLayoutTemplate.values().toList(), key = { it.name }) { tpl ->
+                                    val isSel = cfg.layout == tpl
+                                    Column(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (isSel) accent else cardBg)
-                                            .border(1.1.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(10.dp))
+                                            .width(146.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(if (isSel) accent.copy(alpha = 0.20f) else cardBg)
+                                            .border(1.3.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(16.dp))
+                                            .pressScale()
                                             .clickable {
-                                                haptic(false)
-                                                selectedDragElement = el
+                                                manager.triggerHapticFeedback(false)
+                                                updateCfg { MelovishWidgetPresetStore.applyStarterTemplate(it, tpl) }
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            .padding(12.dp)
                                     ) {
-                                        Text(el.label, color = if (isSel) Color.White else textColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(tpl.label, color = if (isSel) accent else textColor, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(tpl.subtitle, color = Color(0xFF64748B), fontSize = 10.5.sp, maxLines = 2)
                                     }
                                 }
                             }
 
-                            when (selectedDragElement) {
-                                FreeformElementKey.META -> {
-                                    StudioSliderRow(
-                                        label = "Title Box Width",
-                                        valueLabel = "${(cfg.freeform.metaWidthPct * 100).roundToInt()}%",
-                                        value = cfg.freeform.metaWidthPct,
-                                        range = 0.25f..0.96f,
-                                        textColor = textColor,
-                                        accent = accent,
-                                        isDark = isDark
-                                    ) { v -> updateCfg { it.copy(freeform = it.freeform.copy(metaWidthPct = v)) } }
+                            Text("Album Art Fit (Toggleable per Widget)", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            LiquidGlassSegmentedBar(
+                                items = WidgetArtFitMode.values().map { it.label },
+                                selectedIndex = WidgetArtFitMode.values().indexOf(cfg.artFitMode).coerceAtLeast(0),
+                                onItemSelected = { idx -> updateCfg { it.copy(artFitMode = WidgetArtFitMode.values()[idx]) } },
+                                manager = manager,
+                                height = 38.dp,
+                                cornerRadius = 19.dp,
+                                fontSize = 11.5.sp
+                            )
 
-                                    SettingSwitchRow(
-                                        "↔️",
-                                        "Center-Align Title & Artist",
-                                        "Center text inside its dragged frame",
-                                        cfg.freeform.metaAlignCenter,
-                                        textColor,
-                                        accent
-                                    ) { centered -> updateCfg { it.copy(freeform = it.freeform.copy(metaAlignCenter = centered)) } }
+                            Text("Artwork Shape", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            LiquidGlassSegmentedBar(
+                                items = WidgetArtShapeMode.values().map { it.label },
+                                selectedIndex = WidgetArtShapeMode.values().indexOf(cfg.artShape).coerceAtLeast(0),
+                                onItemSelected = { idx -> updateCfg { it.copy(artShape = WidgetArtShapeMode.values()[idx]) } },
+                                manager = manager,
+                                height = 38.dp,
+                                cornerRadius = 19.dp,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+
+                    // C. Surface, Frosted Blur & Colour Tint
+                    item(key = "studio_surface_blur_tint") {
+                        StudioGlassSectionCard(cardBg, glassBorderBrush) {
+                            Text("Surface, Frosted Blur & Colour Tint", color = textColor, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                            Text("Dial anything from flat minimal to frosted dialog blur, 3D sculpted glass, or Smart Card glow.", color = Color(0xFF64748B), fontSize = 11.5.sp)
+
+                            Text("Surface Style", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(WidgetSurfaceStyle.values().toList(), key = { it.name }) { style ->
+                                    val isSel = cfg.surfaceStyle == style
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (isSel) accent else cardBg)
+                                            .border(1.2.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(14.dp))
+                                            .pressScale()
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                updateCfg { it.copy(surfaceStyle = style) }
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 9.dp)
+                                    ) {
+                                        Text(style.label, color = if (isSel) Color.White else textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
-                                FreeformElementKey.PROGRESS -> {
-                                    StudioSliderRow(
-                                        label = "Progress Bar Width",
-                                        valueLabel = "${(cfg.freeform.progressWidthPct * 100).roundToInt()}%",
-                                        value = cfg.freeform.progressWidthPct,
-                                        range = 0.25f..0.96f,
-                                        textColor = textColor,
+                            }
+
+                            Text("Backdrop & Blur Layer", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(WidgetBackdropMode.values().toList(), key = { it.name }) { mode ->
+                                    val isSel = cfg.backdropMode == mode
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (isSel) accent else cardBg)
+                                            .border(1.2.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(14.dp))
+                                            .pressScale()
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                updateCfg { it.copy(backdropMode = mode) }
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 9.dp)
+                                    ) {
+                                        Text(mode.label, color = if (isSel) Color.White else textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = cfg.backdropMode == WidgetBackdropMode.BLURRED_ART,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                StudioSliderBlock(
+                                    label = "Album Art Blur Strength",
+                                    valueText = "${(cfg.artBlurStrength * 100).roundToInt()}%",
+                                    value = cfg.artBlurStrength,
+                                    range = 0f..1f,
+                                    accent = accent,
+                                    textColor = textColor,
+                                    isDark = isDark
+                                ) { v ->
+                                    val s = (v * 20f).roundToInt() / 20f
+                                    if (s != cfg.artBlurStrength) updateCfg { it.copy(artBlurStrength = s) }
+                                }
+                            }
+
+                            StudioSliderBlock(
+                                label = "Surface Opacity (Clear ↔ Opaque)",
+                                valueText = "${(cfg.surfaceOpacity * 100).roundToInt()}%",
+                                value = cfg.surfaceOpacity,
+                                range = 0f..1f,
+                                accent = accent,
+                                textColor = textColor,
+                                isDark = isDark
+                            ) { v ->
+                                val s = (v * 20f).roundToInt() / 20f
+                                if (s != cfg.surfaceOpacity) updateCfg { it.copy(surfaceOpacity = s) }
+                            }
+
+                            Text("Colour Tint Mode", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                items(WidgetTintMode.values().toList(), key = { it.name }) { mode ->
+                                    val isSel = cfg.tintMode == mode
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (isSel) accent else cardBg)
+                                            .border(1.2.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(14.dp))
+                                            .pressScale()
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                updateCfg { it.copy(tintMode = mode) }
+                                                if (mode == WidgetTintMode.CUSTOM_COLOR) {
+                                                    showCustomTintPicker = true
+                                                }
+                                            }
+                                            .padding(horizontal = 13.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (mode == WidgetTintMode.CUSTOM_COLOR) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(cfg.customTintArgb))
+                                                    .border(1.2.dp, Color.White, CircleShape)
+                                            )
+                                        }
+                                        Text(mode.label, color = if (isSel) Color.White else textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = cfg.tintMode != WidgetTintMode.PURE_GLASS,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    StudioSliderBlock(
+                                        label = "Colour Tint Intensity",
+                                        valueText = "${(cfg.tintIntensity * 100).roundToInt()}%",
+                                        value = cfg.tintIntensity,
+                                        range = 0f..1f,
                                         accent = accent,
-                                        isDark = isDark
-                                    ) { v -> updateCfg { it.copy(freeform = it.freeform.copy(progressWidthPct = v)) } }
-                                }
-                                FreeformElementKey.CONTROLS -> {
-                                    StudioSliderRow(
-                                        label = "Controls Bar Width",
-                                        valueLabel = "${(cfg.freeform.controlsWidthPct * 100).roundToInt()}%",
-                                        value = cfg.freeform.controlsWidthPct,
-                                        range = 0.30f..0.98f,
                                         textColor = textColor,
-                                        accent = accent,
                                         isDark = isDark
-                                    ) { v -> updateCfg { it.copy(freeform = it.freeform.copy(controlsWidthPct = v)) } }
+                                    ) { v ->
+                                        val s = (v * 20f).roundToInt() / 20f
+                                        if (s != cfg.tintIntensity) updateCfg { it.copy(tintIntensity = s) }
+                                    }
+
+                                    if (cfg.tintMode == WidgetTintMode.CUSTOM_COLOR) {
+                                        Button(
+                                            onClick = {
+                                                manager.triggerHapticFeedback(false)
+                                                showCustomTintPicker = true
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(cfg.customTintArgb)),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(42.dp).pressScale()
+                                        ) {
+                                            Text("🎨 Pick Custom Tint Colour", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
-                                else -> Unit
+                            }
+
+                            Text("Text & Icon Contrast", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            LiquidGlassSegmentedBar(
+                                items = WidgetContrastMode.values().map { it.label },
+                                selectedIndex = WidgetContrastMode.values().indexOf(cfg.contrastMode).coerceAtLeast(0),
+                                onItemSelected = { idx -> updateCfg { it.copy(contrastMode = WidgetContrastMode.values()[idx]) } },
+                                manager = manager,
+                                height = 38.dp,
+                                cornerRadius = 19.dp,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+
+                    // D. 5 Modern Control Sets & Progress Bar Style/Transparency
+                    item(key = "studio_controls_and_progress") {
+                        StudioGlassSectionCard(cardBg, glassBorderBrush) {
+                            Text("Play Controls (5 Modern Sets)", color = textColor, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(WidgetControlStyle.values().toList(), key = { it.name }) { cStyle ->
+                                    val isSel = cfg.controlStyle == cStyle
+                                    Column(
+                                        modifier = Modifier
+                                            .width(136.dp)
+                                            .clip(RoundedCornerShape(15.dp))
+                                            .background(if (isSel) accent.copy(alpha = 0.20f) else cardBg)
+                                            .border(1.3.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(15.dp))
+                                            .pressScale()
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                updateCfg { it.copy(controlStyle = cStyle) }
+                                            }
+                                            .padding(11.dp)
+                                    ) {
+                                        Text(cStyle.label, color = if (isSel) accent else textColor, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                                        Text(cStyle.subtitle, color = Color(0xFF64748B), fontSize = 10.sp, maxLines = 2)
+                                    }
+                                }
+                            }
+
+                            Text("Progress Bar Design", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            val barChoices = remember {
+                                listOf(
+                                    WidgetProgressStyle.SLEEK_PILL,
+                                    WidgetProgressStyle.GLASS_ORB,
+                                    WidgetProgressStyle.WAVEFORM_BARS
+                                )
+                            }
+                            LiquidGlassSegmentedBar(
+                                items = barChoices.map { it.label },
+                                selectedIndex = barChoices.indexOf(cfg.progressStyle).coerceAtLeast(0),
+                                onItemSelected = { idx -> updateCfg { it.copy(progressStyle = barChoices[idx]) } },
+                                manager = manager,
+                                height = 38.dp,
+                                cornerRadius = 19.dp,
+                                fontSize = 11.5.sp
+                            )
+
+                            StudioSliderBlock(
+                                label = "Progress Bar Opacity (Clear ↔ Opaque)",
+                                valueText = "${(cfg.progressOpacity * 100).roundToInt()}%",
+                                value = cfg.progressOpacity,
+                                range = 0.15f..1f,
+                                accent = accent,
+                                textColor = textColor,
+                                isDark = isDark
+                            ) { v ->
+                                val s = (v * 20f).roundToInt() / 20f
+                                if (s != cfg.progressOpacity) updateCfg { it.copy(progressOpacity = s) }
+                            }
+                        }
+                    }
+
+                    // E. Dimensions, Thickness, Typography & Button Sizes
+                    item(key = "studio_sizing_sliders") {
+                        StudioGlassSectionCard(cardBg, glassBorderBrush) {
+                            Text("Dimensions, Fonts & Button Sizes", color = textColor, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                            Text("Fine-tune card width, slim thickness, corner radius, typography & icon proportions.", color = Color(0xFF64748B), fontSize = 11.5.sp)
+
+                            StudioSliderBlock(
+                                label = "Card Width (Side Symmetry)",
+                                valueText = "${cfg.widthPercent}%",
+                                value = cfg.widthPercent.toFloat(),
+                                range = 72f..100f,
+                                accent = accent,
+                                textColor = textColor,
+                                isDark = isDark
+                            ) { v ->
+                                val s = (v / 2f).roundToInt() * 2
+                                if (s != cfg.widthPercent) updateCfg { it.copy(widthPercent = s.coerceIn(72, 100)) }
+                            }
+
+                            StudioSliderBlock(
+                                label = "Card Height / Slim Thickness",
+                                valueText = "${cfg.heightPercent}%",
+                                value = cfg.heightPercent.toFloat(),
+                                range = 38f..100f,
+                                accent = accent,
+                                textColor = textColor,
+                                isDark = isDark
+                            ) { v ->
+                                val s = (v / 2f).roundToInt() * 2
+                                if (s != cfg.heightPercent) updateCfg { it.copy(heightPercent = s.coerceIn(38, 100)) }
+                            }
+
+                            StudioSliderBlock(
+                                label = "Corner Radius",
+                                valueText = "${cfg.cornerRadiusDp}dp",
+                                value = cfg.cornerRadiusDp.toFloat(),
+                                range = 6f..36f,
+                                accent = accent,
+                                textColor = textColor,
+                                isDark = isDark
+                            ) { v ->
+                                val s = v.roundToInt().coerceIn(6, 36)
+                                if (s != cfg.cornerRadiusDp) updateCfg { it.copy(cornerRadiusDp = s) }
+                            }
+
+                            StudioSliderBlock(
+                                label = "Inner Card Padding",
+                                valueText = "${cfg.innerPaddingDp}dp",
+                                value = cfg.innerPaddingDp.toFloat(),
+                                range = 4f..22f,
+                                accent = accent,
+                                textColor = textColor,
+                                isDark = isDark
+                            ) { v ->
+                                val s = v.roundToInt().coerceIn(4, 22)
+                                if (s != cfg.innerPaddingDp) updateCfg { it.copy(innerPaddingDp = s) }
+                            }
+
+                            StudioSliderBlock(
+                                label = "Song Title Font Size",
+                                valueText = "${cfg.titleFontSp}sp",
+                                value = cfg.titleFontSp.toFloat(),
+                                range = 12f..24f,
+                                accent = accent,
+                                textColor = textColor,
+                                isDark = isDark
+                            ) { v ->
+                                val s = v.roundToInt().coerceIn(12, 24)
+                                if (s != cfg.titleFontSp) updateCfg { it.copy(titleFontSp = s) }
+                            }
+
+                            StudioSliderBlock(
+                                label = "Play / Pause Button Size",
+                                valueText = "${cfg.playButtonSizeDp}dp",
+                                value = cfg.playButtonSizeDp.toFloat(),
+                                range = 34f..66f,
+                                accent = accent,
+                                textColor = textColor,
+                                isDark = isDark
+                            ) { v ->
+                                val s = v.roundToInt().coerceIn(34, 66)
+                                if (s != cfg.playButtonSizeDp) updateCfg { it.copy(playButtonSizeDp = s) }
+                            }
+
+                            StudioSliderBlock(
+                                label = "Skip & Action Button Size",
+                                valueText = "${cfg.actionButtonSizeDp}dp",
+                                value = cfg.actionButtonSizeDp.toFloat(),
+                                range = 22f..44f,
+                                accent = accent,
+                                textColor = textColor,
+                                isDark = isDark
+                            ) { v ->
+                                val s = v.roundToInt().coerceIn(22, 44)
+                                if (s != cfg.actionButtonSizeDp) updateCfg { it.copy(actionButtonSizeDp = s) }
+                            }
+
+                            StudioSliderBlock(
+                                label = "Album Art Scale",
+                                valueText = "${(cfg.artScale * 100).roundToInt()}%",
+                                value = cfg.artScale,
+                                range = 0.70f..1.25f,
+                                accent = accent,
+                                textColor = textColor,
+                                isDark = isDark
+                            ) { v ->
+                                val s = (v * 20f).roundToInt() / 20f
+                                if (s != cfg.artScale) updateCfg { it.copy(artScale = s.coerceIn(0.70f, 1.25f)) }
+                            }
+                        }
+                    }
+
+                    // F. Visible Elements & Controls Toggles
+                    item(key = "studio_visible_toggles") {
+                        StudioGlassSectionCard(cardBg, glassBorderBrush) {
+                            Text("Visible Elements & Controls", color = textColor, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                            Text("Turn on only the controls you want on this widget.", color = Color(0xFF64748B), fontSize = 11.5.sp)
+
+                            SettingSwitchRow("🖼️", "Album Artwork", "Show album cover thumbnail", cfg.showArtwork, textColor, accent) {
+                                manager.triggerHapticFeedback(false); updateCfg { c -> c.copy(showArtwork = it) }
+                            }
+                            SettingSwitchRow("🏷️", "Playback Source Pill", "1-tap chip to launch bound source", cfg.showSourcePill, textColor, accent) {
+                                manager.triggerHapticFeedback(false); updateCfg { c -> c.copy(showSourcePill = it) }
+                            }
+                            SettingSwitchRow("━", "Progress / Waveform Bar", "Track progress bar or waveform", cfg.showProgressBar, textColor, accent) {
+                                manager.triggerHapticFeedback(false); updateCfg { c -> c.copy(showProgressBar = it) }
+                            }
+                            SettingSwitchRow("⏱️", "Timestamps", "Elapsed & total / remaining time", cfg.showTimestamps, textColor, accent) {
+                                manager.triggerHapticFeedback(false); updateCfg { c -> c.copy(showTimestamps = it) }
+                            }
+                            SettingSwitchRow("❤️", "Glowing Heart Button", "Like or unlike active song", cfg.showFavorite, textColor, accent) {
+                                manager.triggerHapticFeedback(false); updateCfg { c -> c.copy(showFavorite = it) }
+                            }
+                            SettingSwitchRow("🔀", "Shuffle & Repeat", "Extra playback mode buttons", cfg.showShuffleRepeat, textColor, accent) {
+                                manager.triggerHapticFeedback(false); updateCfg { c -> c.copy(showShuffleRepeat = it) }
+                            }
+                            SettingSwitchRow("🎧", "Audio Output Pill", "Active Phone / Buds / Speaker badge", cfg.showOutputPill, textColor, accent) {
+                                manager.triggerHapticFeedback(false); updateCfg { c -> c.copy(showOutputPill = it) }
+                            }
+                            SettingSwitchRow("🔊", "Volume − / + Strip", "Direct volume control on tall widgets", cfg.showVolumeControls, textColor, accent) {
+                                manager.triggerHapticFeedback(false); updateCfg { c -> c.copy(showVolumeControls = it) }
+                            }
+                            SettingSwitchRow("≡", "Mini Up-Next Queue", "Tap upcoming tracks on 4×6 Hero Poster", cfg.showMiniQueue, textColor, accent) {
+                                manager.triggerHapticFeedback(false); updateCfg { c -> c.copy(showMiniQueue = it) }
+                            }
+                        }
+                    }
+
+                    // G. Independent Playback Source Binding
+                    item(key = "studio_independent_source") {
+                        StudioGlassSectionCard(cardBg, glassBorderBrush) {
+                            Text("Independent Playback Source", color = textColor, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                            Text("Choose what THIS widget plays on 1-tap — even after phone restart.", color = Color(0xFF64748B), fontSize = 11.5.sp)
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(WidgetSourceType.values().toList(), key = { it.name }) { sType ->
+                                    val isSel = cfg.sourceType == sType
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isSel) accent else cardBg)
+                                            .border(1.2.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp))
+                                            .pressScale()
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                val defVal = when (sType) {
+                                                    WidgetSourceType.SAVED_QUEUE -> savedQueueSlots.firstOrNull()?.id ?: MelovishMultiQueueManager.MAIN_QUEUE_ID
+                                                    WidgetSourceType.FOLDER -> allFolders.firstOrNull() ?: ""
+                                                    WidgetSourceType.PLAYLIST -> allPlaylists.firstOrNull()?.id ?: ""
+                                                    else -> ""
+                                                }
+                                                val defLbl = when (sType) {
+                                                    WidgetSourceType.SAVED_QUEUE -> savedQueueSlots.firstOrNull()?.name ?: "Main"
+                                                    WidgetSourceType.FOLDER -> defVal.ifBlank { "Folder" }
+                                                    WidgetSourceType.PLAYLIST -> allPlaylists.firstOrNull()?.name ?: "Playlist"
+                                                    else -> sType.label
+                                                }
+                                                updateCfg { it.copy(sourceType = sType, sourceValue = defVal, sourceDisplayLabel = defLbl) }
+                                            }
+                                            .padding(horizontal = 13.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(sType.label, color = if (isSel) Color.White else textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = cfg.sourceType == WidgetSourceType.SAVED_QUEUE) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Saved Queues:", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(savedQueueSlots, key = { it.id }) { slot ->
+                                            val isSel = cfg.sourceValue == slot.id
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(if (isSel) accent.copy(alpha = 0.22f) else cardBg)
+                                                    .border(1.2.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        manager.triggerHapticFeedback(false)
+                                                        updateCfg { it.copy(sourceValue = slot.id, sourceDisplayLabel = slot.name) }
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                                            ) {
+                                                Text("${if (slot.isLocked) "🔒 " else "📚 "}${slot.name}", color = if (isSel) accent else textColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                    if (recentQueueSnapshots.isNotEmpty()) {
+                                        Text("Recent Sessions (Last 6):", color = Color(0xFF64748B), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(recentQueueSnapshots, key = { it.id }) { rec ->
+                                                val isSel = cfg.sourceValue == rec.id
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(if (isSel) accent.copy(alpha = 0.22f) else cardBg)
+                                                        .border(1.2.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp))
+                                                        .clickable {
+                                                            manager.triggerHapticFeedback(false)
+                                                            updateCfg { it.copy(sourceValue = rec.id, sourceDisplayLabel = rec.label) }
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                                ) {
+                                                    Text("🕒 ${rec.label}", color = if (isSel) accent else textColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = cfg.sourceType == WidgetSourceType.FOLDER) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(allFolders, key = { it }) { folderName ->
+                                        val isSel = cfg.sourceValue.equals(folderName, ignoreCase = true)
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (isSel) accent.copy(alpha = 0.22f) else cardBg)
+                                                .border(1.2.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    updateCfg { it.copy(sourceValue = folderName, sourceDisplayLabel = folderName) }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                        ) {
+                                            Text("📁 $folderName", color = if (isSel) accent else textColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = cfg.sourceType == WidgetSourceType.PLAYLIST) {
+                                if (allPlaylists.isEmpty()) {
+                                    Text("No playlists created yet.", color = Color(0xFF64748B), fontSize = 12.sp)
+                                } else {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(allPlaylists, key = { it.id }) { pl ->
+                                            val isSel = cfg.sourceValue == pl.id
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(if (isSel) accent.copy(alpha = 0.22f) else cardBg)
+                                                    .border(1.2.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        manager.triggerHapticFeedback(false)
+                                                        updateCfg { it.copy(sourceValue = pl.id, sourceDisplayLabel = pl.name) }
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                                            ) {
+                                                Text("🎵 ${pl.name}", color = if (isSel) accent else textColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE) {
+                                SettingSwitchRow("🔀", "Start Shuffled", "Shuffle this source automatically on 1-tap play", cfg.shuffleOnPlay, textColor, accent) {
+                                    manager.triggerHapticFeedback(false)
+                                    updateCfg { c -> c.copy(shuffleOnPlay = it) }
+                                }
                             }
 
                             Button(
                                 onClick = {
-                                    haptic(false)
-                                    updateCfg { it.copy(freeform = FreeformLayoutSpec()) }
+                                    manager.triggerHapticFeedback(true)
+                                    MelovishWidgetStore.syncFromManager(context, manager)
+                                    Toast.makeText(context, "Synced live to Home Screen!", Toast.LENGTH_SHORT).show()
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = cardBg),
-                                border = BorderStroke(1.1.dp, glassBorderBrush),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth().height(36.dp).pressScale()
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().height(46.dp).pressScale()
                             ) {
-                                Text("Reset Drag Positions", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // =================================================================
-            // 2. 5 ZERO-WASTE STARTER TEMPLATES
-            // =================================================================
-            item(key = "editor_templates") {
-                StudioSectionCard(
-                    title = "Starter Templates",
-                    subtitle = "Tap any layout for bold, edge-to-edge proportions, then customize freely below.",
-                    textColor = textColor,
-                    cardBg = cardBg,
-                    glassBorderBrush = glassBorderBrush
-                ) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(WidgetTemplateStyle.values().toList(), key = { it.name }) { tpl ->
-                            val isSel = !cfg.freeformEnabled && cfg.template == tpl
-                            Column(
-                                modifier = Modifier
-                                    .width(148.dp)
-                                    .clip(RoundedCornerShape(15.dp))
-                                    .background(if (isSel) accent.copy(alpha = 0.20f) else cardBg)
-                                    .border(1.2.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(15.dp))
-                                    .pressScale()
-                                    .clickable {
-                                        haptic(false)
-                                        val fresh = MelovishWidgetStore.templateConfig(tpl, targetWidgetId).copy(
-                                            sourceType = cfg.sourceType,
-                                            sourceValue = cfg.sourceValue,
-                                            sourceDisplayLabel = cfg.sourceDisplayLabel,
-                                            shuffleOnPlay = cfg.shuffleOnPlay
-                                        )
-                                        cfg = fresh
-                                        previewSize = when (tpl) {
-                                            WidgetTemplateStyle.LIQUID_PILL -> WidgetPinTargetSize.SIZE_4X1
-                                            WidgetTemplateStyle.HERO_POSTER -> WidgetPinTargetSize.SIZE_4X4
-                                            else -> WidgetPinTargetSize.SIZE_4X2
-                                        }
-                                        if (!isHomeScreenConfigMode) {
-                                            MelovishWidgetStore.saveWidgetConfig(context, fresh)
-                                        }
-                                    }
-                                    .padding(12.dp)
-                            ) {
-                                Text(tpl.label, color = if (isSel) accent else textColor, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(tpl.subtitle, color = Color(0xFF64748B), fontSize = 10.5.sp, maxLines = 2)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // =================================================================
-            // 3. SURFACE MATERIAL, BACKDROP BLUR & CUSTOM COLOUR TINT WHEEL
-            // =================================================================
-            item(key = "editor_surface_tint") {
-                StudioSectionCard(
-                    title = "Surface, Frosted Blur & Colour Tint",
-                    subtitle = "Dial anything from flat minimal to frosted dialog blur, 3D sculpted glass, or Smart Card glow.",
-                    textColor = textColor,
-                    cardBg = cardBg,
-                    glassBorderBrush = glassBorderBrush
-                ) {
-                    Text("Surface Style", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(WidgetSurfaceMaterial.values().toList(), key = { it.name }) { mat ->
-                            val isSel = cfg.material == mat
-                            StudioChip(
-                                label = mat.label,
-                                selected = isSel,
-                                accent = accent,
-                                textColor = textColor,
-                                cardBg = cardBg,
-                                accentBorderBrush = accentBorderBrush,
-                                glassBorderBrush = glassBorderBrush
-                            ) {
-                                haptic(false)
-                                updateCfg {
-                                    when (mat) {
-                                        WidgetSurfaceMaterial.FLAT_MINIMAL -> it.copy(material = mat, depth3D = 0f, prismSheen = 0f, frostGrain = 0f)
-                                        WidgetSurfaceMaterial.GLASS_3D -> it.copy(material = mat, depth3D = 0.85f, prismSheen = 0.78f)
-                                        WidgetSurfaceMaterial.FROSTED_DIALOG -> it.copy(material = mat, frostGrain = 0.55f, surfaceOpacity = 0.62f)
-                                        WidgetSurfaceMaterial.SMART_CARD -> it.copy(material = mat, surfaceOpacity = 0.86f, tintStrength = 0.78f, depth3D = 0.68f)
-                                        else -> it.copy(material = mat)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Text("Backdrop & Blur Layer", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(WidgetBackdropMode.values().toList(), key = { it.name }) { bd ->
-                            StudioChip(
-                                label = bd.label,
-                                selected = cfg.backdropMode == bd,
-                                accent = accent,
-                                textColor = textColor,
-                                cardBg = cardBg,
-                                accentBorderBrush = accentBorderBrush,
-                                glassBorderBrush = glassBorderBrush
-                            ) {
-                                haptic(false)
-                                updateCfg { it.copy(backdropMode = bd) }
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = cfg.backdropMode == WidgetBackdropMode.ALBUM_BLUR,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        StudioSliderRow(
-                            label = "Album Art Blur Strength",
-                            valueLabel = "${(cfg.blurIntensity * 100).roundToInt()}%",
-                            value = cfg.blurIntensity,
-                            range = 0.10f..1.0f,
-                            textColor = textColor,
-                            accent = accent,
-                            isDark = isDark
-                        ) { v -> updateCfg { it.copy(blurIntensity = v) } }
-                    }
-
-                    Text("Colour Tint Mode", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(WidgetTintMode.values().toList(), key = { it.name }) { tm ->
-                            StudioChip(
-                                label = tm.label,
-                                selected = cfg.tintMode == tm,
-                                accent = accent,
-                                textColor = textColor,
-                                cardBg = cardBg,
-                                accentBorderBrush = accentBorderBrush,
-                                glassBorderBrush = glassBorderBrush
-                            ) {
-                                haptic(false)
-                                showCustomColorWheel = (tm == WidgetTintMode.CUSTOM_COLOR)
-                                updateCfg { it.copy(tintMode = tm) }
-                            }
-                        }
-                    }
-
-                    // Custom Colour Wheel + Swatches (matches Settings Accent Picker)
-                    AnimatedVisibility(
-                        visible = cfg.tintMode == WidgetTintMode.CUSTOM_COLOR || showCustomColorWheel,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(cardBg.copy(alpha = 0.7f))
-                                .border(1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Custom Glass Tint Colour", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(cfg.customTintArgb))
-                                        .border(1.5.dp, Color.White, CircleShape)
+                                Text(
+                                    text = if (editingWidgetId != null) "✓ Apply & Sync Widget #$editingWidgetId" else "Sync All Widgets Now",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                quickTintSwatches.forEach { sw ->
-                                    val swArgb = sw.toArgb()
-                                    val isSel = cfg.customTintArgb == swArgb
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(sw)
-                                            .border(if (isSel) 2.2.dp else 1.dp, if (isSel) accent else Color.White.copy(alpha = 0.45f), CircleShape)
-                                            .clickable {
-                                                haptic(false)
-                                                updateCfg { it.copy(tintMode = WidgetTintMode.CUSTOM_COLOR, customTintArgb = swArgb) }
-                                            }
-                                    )
-                                }
-                            }
-
-                            InlineWidgetColorWheel(
-                                currentColor = Color(cfg.customTintArgb),
-                                onColorChanged = { picked ->
-                                    updateCfg { it.copy(tintMode = WidgetTintMode.CUSTOM_COLOR, customTintArgb = picked.toArgb()) }
-                                }
-                            )
-                        }
-                    }
-
-                    if (cfg.tintMode != WidgetTintMode.PURE_GLASS) {
-                        StudioSliderRow(
-                            label = "Colour Tint Intensity",
-                            valueLabel = "${(cfg.tintStrength * 100).roundToInt()}%",
-                            value = cfg.tintStrength,
-                            range = 0f..1f,
-                            textColor = textColor,
-                            accent = accent,
-                            isDark = isDark
-                        ) { v -> updateCfg { it.copy(tintStrength = v) } }
-                    }
-
-                    Text("Text & Icon Contrast", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf(0 to "Auto", 1 to "Light Text", 2 to "Dark Text"), key = { it.first }) { (mode, lbl) ->
-                            StudioChip(
-                                label = lbl,
-                                selected = cfg.textColorMode == mode,
-                                accent = accent,
-                                textColor = textColor,
-                                cardBg = cardBg,
-                                accentBorderBrush = accentBorderBrush,
-                                glassBorderBrush = glassBorderBrush
-                            ) {
-                                haptic(false)
-                                updateCfg { it.copy(textColorMode = mode) }
-                            }
                         }
                     }
                 }
             }
+        }
 
-            // =================================================================
-            // 4. OPTICAL GLASS & 3D LIGHT PHYSICS SLIDERS
-            // =================================================================
-            item(key = "editor_optical_physics") {
-                StudioSectionCard(
-                    title = "Optical Glass & 3D Light Physics",
-                    subtitle = "Full control from crystal transparent (0%) to solid opaque (100%).",
-                    textColor = textColor,
-                    cardBg = cardBg,
-                    glassBorderBrush = glassBorderBrush
-                ) {
-                    StudioSliderRow(
-                        label = "Surface Opacity (Clear ↔ Opaque)",
-                        valueLabel = "${(cfg.surfaceOpacity * 100).roundToInt()}%",
-                        value = cfg.surfaceOpacity,
-                        range = 0f..1f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(surfaceOpacity = v) } }
-
-                    StudioSliderRow(
-                        label = "Frost & Diffusion Grain",
-                        valueLabel = "${(cfg.frostGrain * 100).roundToInt()}%",
-                        value = cfg.frostGrain,
-                        range = 0f..1f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(frostGrain = v) } }
-
-                    StudioSliderRow(
-                        label = "3D Depth & Glass Bevel",
-                        valueLabel = "${(cfg.depth3D * 100).roundToInt()}%",
-                        value = cfg.depth3D,
-                        range = 0f..1f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(depth3D = v) } }
-
-                    StudioSliderRow(
-                        label = "Light Bounce Angle",
-                        valueLabel = "${cfg.lightAngleDeg.roundToInt()}°",
-                        value = cfg.lightAngleDeg,
-                        range = 0f..360f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark,
-                        dotCount = 12
-                    ) { v -> updateCfg { it.copy(lightAngleDeg = (v / 6f).roundToInt() * 6f) } }
-
-                    StudioSliderRow(
-                        label = "Prismatic Edge Sheen",
-                        valueLabel = "${(cfg.prismSheen * 100).roundToInt()}%",
-                        value = cfg.prismSheen,
-                        range = 0f..1f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(prismSheen = v) } }
-
-                    StudioSliderRow(
-                        label = "Glass Border Thickness",
-                        valueLabel = String.format("%.1fdp", cfg.borderWidthDp),
-                        value = cfg.borderWidthDp,
-                        range = 0f..3f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(borderWidthDp = (v * 5f).roundToInt() / 5f) } }
-
-                    StudioSliderRow(
-                        label = "Widget Corner Radius",
-                        valueLabel = "${cfg.cornerRadiusDp}dp",
-                        value = cfg.cornerRadiusDp.toFloat(),
-                        range = 0f..36f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(cornerRadiusDp = v.roundToInt().coerceIn(0, 36)) } }
-
-                    SettingSwitchRow(
-                        "✨",
-                        "Auto-Shift Light on Track Change",
-                        "Subtly rotates specular glass light when songs switch",
-                        cfg.autoShiftLightOnTrack,
-                        textColor,
-                        accent
-                    ) { on ->
-                        haptic(false)
-                        updateCfg { it.copy(autoShiftLightOnTrack = on) }
-                    }
-                }
-            }
-
-            // =================================================================
-            // 5. MODERN BUTTON SETS & PROGRESS BAR STYLE
-            // =================================================================
-            item(key = "editor_buttons_progress") {
-                StudioSectionCard(
-                    title = "Modern Button Set & Scrubber Style",
-                    subtitle = "Choose crisp vector transport styles and progress bar design.",
-                    textColor = textColor,
-                    cardBg = cardBg,
-                    glassBorderBrush = glassBorderBrush
-                ) {
-                    Text("Button & Play Control Design", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(WidgetButtonStyle.values().toList(), key = { it.name }) { bs ->
-                            StudioChip(
-                                label = bs.label,
-                                selected = cfg.buttonStyle == bs,
-                                accent = accent,
-                                textColor = textColor,
-                                cardBg = cardBg,
-                                accentBorderBrush = accentBorderBrush,
-                                glassBorderBrush = glassBorderBrush
-                            ) {
-                                haptic(false)
-                                updateCfg { it.copy(buttonStyle = bs) }
-                            }
-                        }
-                    }
-
-                    Text("Progress Bar Design", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(
-                            listOf(
-                                WidgetProgressStyle.GLASS_ORB,
-                                WidgetProgressStyle.WAVEFORM_BARS,
-                                WidgetProgressStyle.SLEEK_PILL
-                            ),
-                            key = { it.name }
-                        ) { ps ->
-                            StudioChip(
-                                label = ps.label,
-                                selected = cfg.progressStyle == ps,
-                                accent = accent,
-                                textColor = textColor,
-                                cardBg = cardBg,
-                                accentBorderBrush = accentBorderBrush,
-                                glassBorderBrush = glassBorderBrush
-                            ) {
-                                haptic(false)
-                                updateCfg { it.copy(progressStyle = ps) }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // =================================================================
-            // 6. GRANULAR ELEMENT SIZING & SPACING SLIDERS
-            // =================================================================
-            item(key = "editor_granular_sizes") {
-                StudioSectionCard(
-                    title = "Granular Element Sizes & Spacing",
-                    subtitle = "Scale album art, fonts, buttons, progress bar & padding exactly how big you want.",
-                    textColor = textColor,
-                    cardBg = cardBg,
-                    glassBorderBrush = glassBorderBrush
-                ) {
-                    StudioSliderRow(
-                        label = "Album Art Size",
-                        valueLabel = "${cfg.artSizeDp}dp",
-                        value = cfg.artSizeDp.toFloat(),
-                        range = 40f..170f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(artSizeDp = v.roundToInt().coerceIn(40, 170)) } }
-
-                    StudioSliderRow(
-                        label = "Album Art Shape (Square ↔ Vinyl Disc)",
-                        valueLabel = if (cfg.artCornerPercent >= 48) "Circle" else "${cfg.artCornerPercent}%",
-                        value = cfg.artCornerPercent.toFloat(),
-                        range = 0f..50f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(artCornerPercent = v.roundToInt().coerceIn(0, 50)) } }
-
-                    StudioSliderRow(
-                        label = "Song Title Font Size",
-                        valueLabel = "${cfg.titleFontSp}sp",
-                        value = cfg.titleFontSp.toFloat(),
-                        range = 12f..28f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(titleFontSp = v.roundToInt().coerceIn(12, 28)) } }
-
-                    StudioSliderRow(
-                        label = "Artist Font Size",
-                        valueLabel = "${cfg.artistFontSp}sp",
-                        value = cfg.artistFontSp.toFloat(),
-                        range = 10f..20f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(artistFontSp = v.roundToInt().coerceIn(10, 20)) } }
-
-                    StudioSliderRow(
-                        label = "Play / Pause Button Size",
-                        valueLabel = "${cfg.playBtnSizeDp}dp",
-                        value = cfg.playBtnSizeDp.toFloat(),
-                        range = 36f..72f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(playBtnSizeDp = v.roundToInt().coerceIn(36, 72)) } }
-
-                    StudioSliderRow(
-                        label = "Skip & Action Icons Size",
-                        valueLabel = "${cfg.actionIconSizeDp}dp",
-                        value = cfg.actionIconSizeDp.toFloat(),
-                        range = 22f..48f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(actionIconSizeDp = v.roundToInt().coerceIn(22, 48)) } }
-
-                    StudioSliderRow(
-                        label = "Progress / Waveform Height",
-                        valueLabel = "${cfg.progressThicknessDp}dp",
-                        value = cfg.progressThicknessDp.toFloat(),
-                        range = 8f..28f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(progressThicknessDp = v.roundToInt().coerceIn(8, 28)) } }
-
-                    StudioSliderRow(
-                        label = "Inner Card Padding",
-                        valueLabel = "${cfg.innerPaddingDp}dp",
-                        value = cfg.innerPaddingDp.toFloat(),
-                        range = 4f..22f,
-                        textColor = textColor,
-                        accent = accent,
-                        isDark = isDark
-                    ) { v -> updateCfg { it.copy(innerPaddingDp = v.roundToInt().coerceIn(4, 22)) } }
-                }
-            }
-
-            // =================================================================
-            // 7. VISIBLE CONTROLS TOGGLES
-            // =================================================================
-            item(key = "editor_visible_controls") {
-                StudioSectionCard(
-                    title = "Visible Elements & Controls",
-                    subtitle = "Turn on only the controls you want on this widget.",
-                    textColor = textColor,
-                    cardBg = cardBg,
-                    glassBorderBrush = glassBorderBrush
-                ) {
-                    SettingSwitchRow("🖼️", "Album Artwork", "Show album cover thumbnail", cfg.showAlbumArt, textColor, accent) {
-                        haptic(false); updateCfg { c -> c.copy(showAlbumArt = it) }
-                    }
-                    SettingSwitchRow("🏷️", "Playback Source Pill", "1-tap chip to launch bound source", cfg.showSourceBadge, textColor, accent) {
-                        haptic(false); updateCfg { c -> c.copy(showSourceBadge = it) }
-                    }
-                    SettingSwitchRow("━", "Progress / Waveform Bar", "Track progress bar or waveform", cfg.showProgressBar, textColor, accent) {
-                        haptic(false); updateCfg { c -> c.copy(showProgressBar = it) }
-                    }
-                    SettingSwitchRow("⏱", "Timestamps", "Elapsed & total / remaining time", cfg.showTimestamps, textColor, accent) {
-                        haptic(false); updateCfg { c -> c.copy(showTimestamps = it) }
-                    }
-                    SettingSwitchRow("❤", "Glowing Heart Button", "Like or unlike active song", cfg.showFavorite, textColor, accent) {
-                        haptic(false); updateCfg { c -> c.copy(showFavorite = it) }
-                    }
-                    SettingSwitchRow("🔀", "Shuffle & Repeat", "Extra playback mode buttons", cfg.showShuffleRepeat, textColor, accent) {
-                        haptic(false); updateCfg { c -> c.copy(showShuffleRepeat = it) }
-                    }
-                    SettingSwitchRow("🎧", "Audio Output Pill", "Active Phone / Buds / Speaker badge", cfg.showOutputPill, textColor, accent) {
-                        haptic(false); updateCfg { c -> c.copy(showOutputPill = it) }
-                    }
-                    SettingSwitchRow("🔊", "Volume − / + Strip", "Direct volume control on tall widgets", cfg.showVolumeControls, textColor, accent) {
-                        haptic(false); updateCfg { c -> c.copy(showVolumeControls = it) }
-                    }
-                    SettingSwitchRow("≡", "Mini Up-Next Queue", "Tap upcoming tracks on 4×4 Hero Poster", cfg.showMiniQueue, textColor, accent) {
-                        haptic(false); updateCfg { c -> c.copy(showMiniQueue = it) }
-                    }
-                }
-            }
-
-            // =================================================================
-            // 8. INDEPENDENT PLAYBACK SOURCE FOR THIS WIDGET
-            // =================================================================
-            item(key = "editor_playback_source") {
-                StudioSectionCard(
-                    title = "Independent Playback Source",
-                    subtitle = "Choose what THIS widget plays on 1-tap — even after phone restart.",
-                    textColor = textColor,
-                    cardBg = cardBg,
-                    glassBorderBrush = glassBorderBrush
-                ) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(WidgetSourceType.values().toList(), key = { it.name }) { sType ->
-                            StudioChip(
-                                label = sType.label,
-                                selected = cfg.sourceType == sType,
-                                accent = accent,
-                                textColor = textColor,
-                                cardBg = cardBg,
-                                accentBorderBrush = accentBorderBrush,
-                                glassBorderBrush = glassBorderBrush
-                            ) {
-                                haptic(false)
-                                val defaultVal = when (sType) {
-                                    WidgetSourceType.SAVED_QUEUE -> savedQueueSlots.firstOrNull()?.id ?: MelovishMultiQueueManager.MAIN_QUEUE_ID
-                                    WidgetSourceType.FOLDER -> allFolders.firstOrNull() ?: ""
-                                    WidgetSourceType.PLAYLIST -> allPlaylists.firstOrNull()?.id ?: ""
-                                    else -> ""
-                                }
-                                val defaultLbl = when (sType) {
-                                    WidgetSourceType.SAVED_QUEUE -> savedQueueSlots.firstOrNull()?.name ?: "Main"
-                                    WidgetSourceType.FOLDER -> defaultVal.ifBlank { "Select Folder" }
-                                    WidgetSourceType.PLAYLIST -> allPlaylists.firstOrNull()?.name ?: "Select Playlist"
-                                    else -> sType.label
-                                }
-                                updateCfg {
-                                    it.copy(
-                                        sourceType = sType,
-                                        sourceValue = defaultVal,
-                                        sourceDisplayLabel = defaultLbl
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = cfg.sourceType == WidgetSourceType.SAVED_QUEUE,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Independent Saved Queues:", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(savedQueueSlots, key = { it.id }) { slot ->
-                                    val isSel = cfg.sourceValue == slot.id
-                                    val count = if (manager != null && slot.id == MelovishMultiQueueManager.activeQueueId) manager.playbackQueue.size else slot.songIds.size
-                                    StudioChip(
-                                        label = "${if (slot.isLocked) "🔒 " else "📚 "}${slot.name} ($count)",
-                                        selected = isSel,
-                                        accent = accent,
-                                        textColor = textColor,
-                                        cardBg = cardBg,
-                                        accentBorderBrush = accentBorderBrush,
-                                        glassBorderBrush = glassBorderBrush
-                                    ) {
-                                        haptic(false)
-                                        updateCfg { it.copy(sourceValue = slot.id, sourceDisplayLabel = slot.name) }
-                                    }
-                                }
-                            }
-                            if (recentQueueSnapshots.isNotEmpty()) {
-                                Text("Last 6 Playing Sessions:", color = Color(0xFF64748B), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(recentQueueSnapshots, key = { it.id }) { rSnap ->
-                                        StudioChip(
-                                            label = "🕒 ${rSnap.label} (${rSnap.songIds.size})",
-                                            selected = cfg.sourceValue == rSnap.id,
-                                            accent = accent,
-                                            textColor = textColor,
-                                            cardBg = cardBg,
-                                            accentBorderBrush = accentBorderBrush,
-                                            glassBorderBrush = glassBorderBrush
-                                        ) {
-                                            haptic(false)
-                                            updateCfg { it.copy(sourceValue = rSnap.id, sourceDisplayLabel = rSnap.label) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = cfg.sourceType == WidgetSourceType.FOLDER,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Select Folder:", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            if (allFolders.isEmpty()) {
-                                Text("Open Melovish once to load your music folders.", color = Color(0xFF64748B), fontSize = 12.sp)
-                            } else {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(allFolders, key = { it }) { folderName ->
-                                        StudioChip(
-                                            label = "📁 $folderName",
-                                            selected = cfg.sourceValue.equals(folderName, ignoreCase = true),
-                                            accent = accent,
-                                            textColor = textColor,
-                                            cardBg = cardBg,
-                                            accentBorderBrush = accentBorderBrush,
-                                            glassBorderBrush = glassBorderBrush
-                                        ) {
-                                            haptic(false)
-                                            updateCfg { it.copy(sourceValue = folderName, sourceDisplayLabel = folderName) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = cfg.sourceType == WidgetSourceType.PLAYLIST,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Select Playlist:", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            if (allPlaylists.isEmpty()) {
-                                Text("Create a playlist in Melovish to bind it here.", color = Color(0xFF64748B), fontSize = 12.sp)
-                            } else {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(allPlaylists, key = { it.id }) { pl ->
-                                        StudioChip(
-                                            label = "🎵 ${pl.name} (${pl.songIds.size})",
-                                            selected = cfg.sourceValue == pl.id,
-                                            accent = accent,
-                                            textColor = textColor,
-                                            cardBg = cardBg,
-                                            accentBorderBrush = accentBorderBrush,
-                                            glassBorderBrush = glassBorderBrush
-                                        ) {
-                                            haptic(false)
-                                            updateCfg { it.copy(sourceValue = pl.id, sourceDisplayLabel = pl.name) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE) {
-                        SettingSwitchRow(
-                            "🔀",
-                            "Start Shuffled",
-                            "Shuffle this ${cfg.sourceType.label.lowercase()} on 1-tap play",
-                            cfg.shuffleOnPlay,
-                            textColor,
-                            accent
-                        ) { on ->
-                            haptic(false)
-                            updateCfg { it.copy(shuffleOnPlay = on) }
-                        }
-                    }
-                }
-            }
-
-            // =================================================================
-            // 9. PLACE DIRECTLY ON HOME SCREEN / SAVE ACTION CARD
-            // =================================================================
-            item(key = "editor_pin_or_save_card") {
-                StudioSectionCard(
-                    title = if (isHomeScreenConfigMode) {
-                        "Apply to Home Screen Widget"
-                    } else if (targetWidgetId > 0) {
-                        "Widget #$targetWidgetId Live Sync"
-                    } else {
-                        "Place Directly on Home Screen"
+        // Custom Tint Colour Wheel (Reuses Settings CircularColorPickerDialog with 1:1 Blur)
+        CompositionLocalProvider(LocalModalBlurTracker provides studioBlurTracker) {
+            if (showCustomTintPicker) {
+                CircularColorPickerDialog(
+                    manager = manager,
+                    title = "Widget Glass Tint Colour",
+                    currentColor = Color(cfg.customTintArgb),
+                    onColorSelected = { picked ->
+                        updateCfg { it.copy(tintMode = WidgetTintMode.CUSTOM_COLOR, customTintArgb = picked.toArgb()) }
+                        showCustomTintPicker = false
                     },
-                    subtitle = if (targetWidgetId > 0) {
-                        "Long-press this widget on your home screen anytime and tap Edit to reopen this studio."
-                    } else {
-                        "Choose the initial home-screen grid size and place this exact custom widget in 1 tap."
-                    },
-                    textColor = textColor,
-                    cardBg = cardBg,
-                    glassBorderBrush = glassBorderBrush
-                ) {
-                    if (isHomeScreenConfigMode) {
-                        Button(
-                            onClick = {
-                                haptic(true)
-                                onConfigSaved(cfg.copy(appWidgetId = targetWidgetId))
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().height(50.dp).pressScale()
-                        ) {
-                            Text("Save & Apply to This Widget", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
-                        }
-                    } else if (targetWidgetId > 0) {
-                        Button(
-                            onClick = {
-                                haptic(true)
-                                MelovishWidgetStore.saveWidgetConfig(context, cfg.copy(appWidgetId = targetWidgetId))
-                                Toast.makeText(context, "Updated Widget #$targetWidgetId on Home Screen", Toast.LENGTH_SHORT).show()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().height(48.dp).pressScale()
-                        ) {
-                            Text("Sync Widget #$targetWidgetId Now", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                    } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(WidgetPinTargetSize.values().toList(), key = { it.name }) { sz ->
-                                StudioChip(
-                                    label = "${sz.gridLabel} • ${sz.label}",
-                                    selected = previewSize == sz,
-                                    accent = accent,
-                                    textColor = textColor,
-                                    cardBg = cardBg,
-                                    accentBorderBrush = accentBorderBrush,
-                                    glassBorderBrush = glassBorderBrush
-                                ) {
-                                    haptic(false)
-                                    previewSize = sz
-                                }
-                            }
-                        }
-
-                        Button(
-                            onClick = {
-                                haptic(true)
-                                val ok = MelovishWidgetStore.requestPinWidgetToHomeScreen(context, cfg, previewSize)
-                                if (ok) {
-                                    Toast.makeText(context, "Confirm placement on your Home Screen!", Toast.LENGTH_SHORT).show()
-                                    onWidgetPinned()
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().height(50.dp).pressScale()
-                        ) {
-                            Text("➕ Place on Home Screen (${previewSize.gridLabel})", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
-                        }
-                    }
-                }
+                    onDismiss = { showCustomTintPicker = false }
+                )
             }
         }
     }
 }
 
 // =========================================================================
-// 📌 12. INTERACTIVE LIVE PREVIEW & DRAG-AND-DROP CANVAS COMPOSABLE
+// 📌 REAL-TIME WYSIWYG STICKY PREVIEW CARD (CRASH-SAFE & BINDER-PARITY)
 // =========================================================================
 
 @UnstableApi
 @Composable
-private fun InteractiveWidgetPreviewCanvas(
+private fun WidgetLiveStudioPreviewCard(
     cfg: WidgetInstanceConfig,
+    slotKind: WidgetSlotKind,
     snap: MelovishWidgetSnapshot,
-    art: Bitmap?,
-    previewHeight: Dp,
-    selectedElement: FreeformElementKey,
-    accent: Color,
-    onSelectElement: (FreeformElementKey) -> Unit,
-    onUpdateFreeform: (FreeformLayoutSpec) -> Unit
+    artBitmap: Bitmap?,
+    modifier: Modifier = Modifier
 ) {
-    val colors = resolveLuxuryColors(snap, cfg)
-    val density = LocalDensity.current
-    val cornerShape = RoundedCornerShape(cfg.cornerRadiusDp.dp)
-    val isUltraCompact = previewHeight <= 92.dp
-    val isTall = previewHeight >= 220.dp
+    val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    val palette = remember(cfg, snap) { MelovishWidgetRenderer.resolvePalette(cfg, snap) }
+    val isTallPreview = cfg.layout == WidgetLayoutTemplate.HERO_POSTER || slotKind == WidgetSlotKind.POSTER_4X6
+    val isSlimPreview = cfg.layout == WidgetLayoutTemplate.LIQUID_PILL || slotKind == WidgetSlotKind.BAR_4X1
 
-    val plateBmp = remember(cfg, snap.songId, snap.artPrimaryArgb, snap.accentArgb, previewHeight) {
-        val hPx = when {
-            isUltraCompact -> 88
-            isTall -> 310
-            else -> 178
-        }
-        MelovishGlassPlateRenderer.renderGlassPlate(
-            widthPx = 340,
-            heightPx = hPx,
+    val maxBoxH = when {
+        isTallPreview -> 238.dp
+        isSlimPreview -> 100.dp
+        else -> 166.dp
+    }
+    val cardHeight = (maxBoxH * (cfg.heightPercent / 100f)).coerceAtLeast(52.dp)
+    val cardWidthFraction = (cfg.widthPercent / 100f).coerceIn(0.72f, 1f)
+
+    val surfacePlate = remember(cfg, snap.songId, snap.artPrimaryArgb, snap.accentArgb, safeArt) {
+        MelovishWidgetRenderer.renderSurfacePlate(
+            widthPx = 280,
+            heightPx = if (isTallPreview) 240 else if (isSlimPreview) 84 else 156,
+            cornerRadiusPx = cfg.cornerRadiusDp * 1.25f,
             cfg = cfg,
-            snapshot = snap,
-            artBitmap = art
+            snap = snap,
+            artBitmap = safeArt
         )
     }
 
-    val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
-    val repeatGlyph = if (snap.repeatMode == Player.REPEAT_MODE_ONE) WidgetVectorGlyph.REPEAT_ONE else WidgetVectorGlyph.REPEAT
-    val primaryTintArgb = colors.textPrimary.toArgb()
-    val secondaryTintArgb = colors.textSecondary.toArgb()
-    val accentArgb = colors.accent.toArgb()
-    val heartTintArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else secondaryTintArgb
-
-    val prevBmp = remember(cfg.buttonStyle, primaryTintArgb) {
-        MelovishGlassPlateRenderer.renderVectorIcon(WidgetVectorGlyph.PREV, primaryTintArgb, 60, cfg.buttonStyle)
-    }
-    val nextBmp = remember(cfg.buttonStyle, primaryTintArgb) {
-        MelovishGlassPlateRenderer.renderVectorIcon(WidgetVectorGlyph.NEXT, primaryTintArgb, 60, cfg.buttonStyle)
-    }
-    val playBmp = remember(playGlyph, cfg.buttonStyle, colors.heroBtnFgArgb, colors.heroBtnBgArgb, colors.heroBtnRingArgb, colors.heroBtnGlowArgb) {
-        MelovishGlassPlateRenderer.renderVectorIcon(
-            glyph = playGlyph,
-            tintArgb = colors.heroBtnFgArgb,
-            sizePx = 84,
-            buttonStyle = cfg.buttonStyle,
-            isHeroPlay = true,
-            bgArgb = colors.heroBtnBgArgb,
-            ringStrokeArgb = colors.heroBtnRingArgb,
-            glowArgb = colors.heroBtnGlowArgb
-        )
-    }
-    val heartBmp = remember(snap.isFavorite, heartTintArgb, cfg.buttonStyle) {
-        MelovishGlassPlateRenderer.renderVectorIcon(
-            glyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-            tintArgb = heartTintArgb,
-            sizePx = 56,
-            buttonStyle = cfg.buttonStyle,
-            glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
-        )
-    }
-    val shufBmp = remember(snap.isShuffleOn, accentArgb, secondaryTintArgb, cfg.buttonStyle) {
-        MelovishGlassPlateRenderer.renderVectorIcon(WidgetVectorGlyph.SHUFFLE, if (snap.isShuffleOn) accentArgb else secondaryTintArgb, 52, cfg.buttonStyle)
-    }
-    val repBmp = remember(snap.repeatMode, accentArgb, secondaryTintArgb, cfg.buttonStyle) {
-        MelovishGlassPlateRenderer.renderVectorIcon(repeatGlyph, if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryTintArgb, 52, cfg.buttonStyle)
-    }
-    val barBmp = remember(cfg.progressStyle, accentArgb, colors.trackBgArgb, colors.isDark, snap.songId, cfg.progressThicknessDp) {
-        MelovishGlassPlateRenderer.renderProgressBar(
+    val barBmp = remember(cfg.progressStyle, cfg.progressOpacity, palette.accent, palette.trackBgArgb, snap.progressFraction, snap.songId) {
+        MelovishWidgetRenderer.renderProgressBar(
             progressStyle = cfg.progressStyle,
-            fraction = if (snap.progressFraction > 0.05f) snap.progressFraction else 0.56f,
-            accentArgb = accentArgb,
-            trackArgb = colors.trackBgArgb,
-            isDark = colors.isDark,
-            widthPx = 260,
-            heightPx = (cfg.progressThicknessDp * 1.4f).roundToInt().coerceIn(14, 34),
+            fraction = snap.progressFraction.coerceAtLeast(0.38f),
+            accentArgb = palette.accent.toArgb(),
+            trackArgb = palette.trackBgArgb,
+            barOpacity = cfg.progressOpacity,
+            isDark = palette.isDarkTextSurface,
+            widthPx = 200,
+            heightPx = if (cfg.progressStyle == WidgetProgressStyle.WAVEFORM_BARS) 20 else 16,
             seed = snap.songId
         )
     }
 
-    // Keep fresh config reference for smooth 120Hz dragging
-    val cfgHolder = remember { mutableStateOf(cfg) }
-    cfgHolder.value = cfg
+    val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
+    val playBmp = remember(cfg.controlStyle, playGlyph, palette) {
+        MelovishWidgetRenderer.renderControlGlyph(
+            glyph = playGlyph,
+            controlStyle = cfg.controlStyle,
+            tintArgb = palette.playFgArgb,
+            widthPx = if (palette.isPlayCapsule) 86 else 62,
+            heightPx = 62,
+            bgArgb = palette.playBgArgb,
+            ringArgb = palette.playRingArgb,
+            glowArgb = palette.playGlowArgb,
+            isCapsule = palette.isPlayCapsule
+        )
+    }
+    val prevBmp = remember(cfg.controlStyle, palette.textPrimary) {
+        MelovishWidgetRenderer.renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, palette.textPrimary.toArgb(), 48, 48)
+    }
+    val nextBmp = remember(cfg.controlStyle, palette.textPrimary) {
+        MelovishWidgetRenderer.renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, palette.textPrimary.toArgb(), 48, 48)
+    }
+    val heartBmp = remember(cfg.controlStyle, snap.isFavorite, palette.textSecondary) {
+        MelovishWidgetRenderer.renderControlGlyph(
+            if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
+            cfg.controlStyle,
+            if (snap.isFavorite) 0xFFFF2A55.toInt() else palette.textSecondary.toArgb(),
+            44, 44,
+            glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
+        )
+    }
+    val shufBmp = remember(cfg.controlStyle, palette.textSecondary) {
+        MelovishWidgetRenderer.renderControlGlyph(WidgetVectorGlyph.SHUFFLE, cfg.controlStyle, palette.textSecondary.toArgb(), 44, 44)
+    }
+    val repBmp = remember(cfg.controlStyle, palette.accent) {
+        MelovishWidgetRenderer.renderControlGlyph(WidgetVectorGlyph.REPEAT, cfg.controlStyle, palette.accent.toArgb(), 44, 44)
+    }
 
-    // Simulated colorful home-screen wallpaper behind the widget so transparency & frost shine realistically
+    val cornerShape = RoundedCornerShape(cfg.cornerRadiusDp.coerceIn(6, 36).dp)
+    val padDp = cfg.innerPaddingDp.coerceIn(4, 18).dp
+    val playH = (cfg.playButtonSizeDp * 0.80f).roundToInt().coerceIn(28, 48).dp
+    val playW = if (palette.isPlayCapsule) playH * 1.38f else playH
+    val actSz = (cfg.actionButtonSizeDp * 0.78f).roundToInt().coerceIn(20, 34).dp
+
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .height(previewHeight + 28.dp)
+            .height(maxBoxH + 22.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(
                 Brush.linearGradient(
                     listOf(
-                        Color(0xFF1D243B),
-                        Color(snap.artPrimaryArgb).copy(alpha = 0.85f),
-                        Color(0xFFEA580C).copy(alpha = 0.52f),
-                        Color(0xFF0A1120)
+                        Color(0xFF1E1B4B),
+                        Color(snap.artPrimaryArgb).copy(alpha = 0.72f),
+                        Color(0xFF0F172A)
                     )
                 )
             )
-            .padding(14.dp),
+            .padding(11.dp),
         contentAlignment = Alignment.Center
     ) {
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .shadow(16.dp, cornerShape, spotColor = colors.accent.copy(alpha = 0.35f))
+                .fillMaxWidth(cardWidthFraction)
+                .height(cardHeight)
+                .shadow(14.dp, cornerShape, spotColor = palette.accent.copy(alpha = 0.35f))
                 .clip(cornerShape)
         ) {
-            val wDp = maxWidth.value
-            val hDp = maxHeight.value
-            val wPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
-            val hPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
-
             Image(
-                bitmap = plateBmp.asImageBitmap(),
-                contentDescription = "Widget Glass Preview",
+                bitmap = surfacePlate.asImageBitmap(),
+                contentDescription = null,
                 contentScale = ContentScale.FillBounds,
                 modifier = Modifier.fillMaxSize()
             )
 
-            val padDp = cfg.innerPaddingDp.dp
-            val innerH = (hDp - cfg.innerPaddingDp * 2f).coerceAtLeast(42f)
-            val safePlayDp = cfg.playBtnSizeDp.toFloat().coerceAtMost(innerH * 0.88f).coerceAtLeast(34f).dp
-            val safePlayW = if (cfg.buttonStyle == WidgetButtonStyle.SOLID_CAPSULE) (safePlayDp.value * 1.24f).dp else safePlayDp
-            val safeIconDp = cfg.actionIconSizeDp.toFloat().coerceAtMost(innerH * 0.72f).coerceAtLeast(22f).dp
-            val safeSecIconDp = (safeIconDp.value * 0.82f).coerceAtLeast(20f).dp
-            val safeBarH = cfg.progressThicknessDp.coerceIn(8, 26).dp
-
-            if (cfg.freeformEnabled) {
-                val ff = cfg.freeform
-
-                fun snapCenter(v: Float): Float = if (abs(v - 0.5f) < 0.025f) 0.5f else v
-
-                fun dragModifier(key: FreeformElementKey): Modifier {
-                    val isSel = selectedElement == key
-                    return Modifier
-                        .then(
-                            if (isSel) Modifier.border(1.4.dp, accent, RoundedCornerShape(10.dp))
-                            else Modifier.border(0.8.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
-                        )
-                        .pointerInput(key) {
-                            detectDragGestures(
-                                onDragStart = { onSelectElement(key) }
-                            ) { change, dragAmount ->
-                                change.consume()
-                                val cur = cfgHolder.value.freeform
-                                val dx = dragAmount.x / wPx
-                                val dy = dragAmount.y / hPx
-                                val updated = when (key) {
-                                    FreeformElementKey.ART -> cur.copy(artX = (cur.artX + dx).coerceIn(0f, 0.88f), artY = (cur.artY + dy).coerceIn(0f, 0.88f))
-                                    FreeformElementKey.META -> cur.copy(metaX = snapCenter((cur.metaX + dx).coerceIn(0f, 0.88f)), metaY = (cur.metaY + dy).coerceIn(0f, 0.88f))
-                                    FreeformElementKey.PROGRESS -> cur.copy(progressX = (cur.progressX + dx).coerceIn(0f, 0.88f), progressY = (cur.progressY + dy).coerceIn(0f, 0.90f))
-                                    FreeformElementKey.CONTROLS -> cur.copy(controlsX = (cur.controlsX + dx).coerceIn(0f, 0.88f), controlsY = (cur.controlsY + dy).coerceIn(0f, 0.88f))
-                                    FreeformElementKey.HEART -> cur.copy(heartX = (cur.heartX + dx).coerceIn(0f, 0.92f), heartY = (cur.heartY + dy).coerceIn(0f, 0.92f))
-                                    FreeformElementKey.BADGE -> cur.copy(badgeX = (cur.badgeX + dx).coerceIn(0f, 0.88f), badgeY = (cur.badgeY + dy).coerceIn(0f, 0.92f))
-                                }
-                                onUpdateFreeform(updated)
+            if (isTallPreview && cfg.layout == WidgetLayoutTemplate.HERO_POSTER) {
+                val isEdge = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
+                Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (cfg.showArtwork) {
+                        val artH = (cardHeight * 0.48f).coerceAtLeast(60.dp)
+                        if (isEdge) {
+                            val fadeCol = if (palette.isDarkTextSurface) 0xFF0A0F1D.toInt() else 0xFFF8FAFC.toInt()
+                            val heroBmp = remember(safeArt, cfg.cornerRadiusDp, fadeCol) {
+                                MelovishWidgetRenderer.renderEdgeHeroArt(safeArt, 240, 150, cfg.cornerRadiusDp * 1.25f, fadeCol)
+                            }
+                            Image(heroBmp.asImageBitmap(), null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxWidth().height(artH))
+                        } else {
+                            val side = (artH - 12.dp).coerceAtLeast(44.dp)
+                            val artSh = if (cfg.artShape == WidgetArtShapeMode.CIRCLE) CircleShape else RoundedCornerShape(14.dp)
+                            Box(
+                                modifier = Modifier.padding(top = 8.dp).size(side).clip(artSh).background(Color(0xFF1E293B)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (safeArt != null) Image(safeArt.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                else Text("🎵", fontSize = 20.sp)
                             }
                         }
-                }
-
-                // 1. Draggable Art
-                if (cfg.showAlbumArt) {
-                    val artDp = cfg.artSizeDp.toFloat().coerceAtMost(min(wDp, hDp) * 0.90f).dp
-                    val artShape = RoundedCornerShape((artDp.value * (cfg.artCornerPercent / 100f)).dp)
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset((wPx * ff.artX).roundToInt(), (hPx * ff.artY).roundToInt()) }
-                            .size(artDp)
-                            .then(dragModifier(FreeformElementKey.ART))
-                            .clip(artShape)
-                            .background(colors.pillBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (art != null) Image(art.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        else Text("🎵", fontSize = 22.sp)
                     }
-                }
 
-                // 2. Draggable Source Pill
-                if (cfg.showSourceBadge) {
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset((wPx * ff.badgeX).roundToInt(), (hPx * ff.badgeY).roundToInt()) }
-                            .then(dragModifier(FreeformElementKey.BADGE))
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.pillBg)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text("▶ ${cfg.shortSourceChip().uppercase()}", color = colors.accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // 3. Draggable Title & Artist
-                Column(
-                    modifier = Modifier
-                        .offset { IntOffset((wPx * ff.metaX).roundToInt(), (hPx * ff.metaY).roundToInt()) }
-                        .width((wDp * ff.metaWidthPct).dp)
-                        .then(dragModifier(FreeformElementKey.META))
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    horizontalAlignment = if (ff.metaAlignCenter) Alignment.CenterHorizontally else Alignment.Start
-                ) {
-                    Text(snap.title, color = colors.textPrimary, fontSize = cfg.titleFontSp.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(snap.artist, color = colors.textSecondary, fontSize = cfg.artistFontSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-
-                // 4. Draggable Heart
-                if (cfg.showFavorite) {
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset((wPx * ff.heartX).roundToInt(), (hPx * ff.heartY).roundToInt()) }
-                            .size(safeIconDp)
-                            .then(dragModifier(FreeformElementKey.HEART)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(heartBmp.asImageBitmap(), null, modifier = Modifier.fillMaxSize())
-                    }
-                }
-
-                // 5. Draggable Progress
-                if (cfg.showProgressBar) {
                     Column(
-                        modifier = Modifier
-                            .offset { IntOffset((wPx * ff.progressX).roundToInt(), (hPx * ff.progressY).roundToInt()) }
-                            .width((wDp * ff.progressWidthPct).dp)
-                            .then(dragModifier(FreeformElementKey.PROGRESS))
-                            .padding(2.dp)
+                        modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = padDp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        Image(barBmp.asImageBitmap(), null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxWidth().height(safeBarH))
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                if (cfg.showSourcePill) {
+                                    Text("▶ ${cfg.shortSourceChip().uppercase()}", color = palette.accent, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                }
+                                Text(snap.title, color = palette.textPrimary, fontSize = (cfg.titleFontSp - 1).coerceIn(11, 20).sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(snap.artist, color = palette.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (cfg.showFavorite) {
+                                Image(heartBmp.asImageBitmap(), null, modifier = Modifier.size(actSz))
+                            }
+                        }
+                        if (cfg.showProgressBar) {
+                            Image(barBmp.asImageBitmap(), null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxWidth().height(11.dp))
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                            if (cfg.showShuffleRepeat) Image(shufBmp.asImageBitmap(), null, modifier = Modifier.size(actSz * 0.85f))
+                            Image(prevBmp.asImageBitmap(), null, modifier = Modifier.size(actSz))
+                            Image(playBmp.asImageBitmap(), null, modifier = Modifier.width(playW).height(playH))
+                            Image(nextBmp.asImageBitmap(), null, modifier = Modifier.size(actSz))
+                            if (cfg.showShuffleRepeat) Image(repBmp.asImageBitmap(), null, modifier = Modifier.size(actSz * 0.85f))
+                        }
                     }
                 }
-
-                // 6. Draggable Controls
+            } else if (isSlimPreview || cardHeight < 86.dp) {
                 Row(
-                    modifier = Modifier
-                        .offset { IntOffset((wPx * ff.controlsX).roundToInt(), (hPx * ff.controlsY).roundToInt()) }
-                        .width((wDp * ff.controlsWidthPct).dp)
-                        .then(dragModifier(FreeformElementKey.CONTROLS))
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = padDp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (cfg.showShuffleRepeat) Image(shufBmp.asImageBitmap(), null, modifier = Modifier.size(safeSecIconDp))
-                    Image(prevBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
-                    Image(playBmp.asImageBitmap(), null, modifier = Modifier.width(safePlayW).height(safePlayDp))
-                    Image(nextBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
-                    if (cfg.showShuffleRepeat) Image(repBmp.asImageBitmap(), null, modifier = Modifier.size(safeSecIconDp))
+                    if (cfg.showArtwork) {
+                        val sz = (cardHeight - 14.dp).coerceIn(28.dp, 54.dp)
+                        val sh = if (cfg.artShape == WidgetArtShapeMode.CIRCLE) CircleShape else RoundedCornerShape(10.dp)
+                        Box(modifier = Modifier.size(sz).clip(sh).background(Color(0xFF1E293B)), contentAlignment = Alignment.Center) {
+                            if (safeArt != null) Image(safeArt.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            else Text("🎵", fontSize = 14.sp)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(snap.title, color = palette.textPrimary, fontSize = (cfg.titleFontSp - 1).coerceIn(11, 18).sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(snap.artist, color = palette.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Image(prevBmp.asImageBitmap(), null, modifier = Modifier.size(actSz))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Image(playBmp.asImageBitmap(), null, modifier = Modifier.width(playW).height(playH))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Image(nextBmp.asImageBitmap(), null, modifier = Modifier.size(actSz))
                 }
             } else {
-                // Live Template Preview matching Glance layout 1:1
-                val effectiveTpl = if (isUltraCompact) WidgetTemplateStyle.LIQUID_PILL else cfg.template
-                when (effectiveTpl) {
-                    WidgetTemplateStyle.LIQUID_PILL -> {
-                        val artDp = cfg.artSizeDp.toFloat().coerceIn(40f, innerH).dp
-                        Row(
-                            modifier = Modifier.fillMaxSize().padding(horizontal = padDp, vertical = (cfg.innerPaddingDp * 0.75f).dp),
-                            verticalAlignment = Alignment.CenterVertically
+                // Symmetrical 4×2 Card Preview
+                val isFlush = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
+                val availSide = (cardHeight - padDp * 2).coerceAtLeast(44.dp)
+                val side = if (isFlush) {
+                    minOf(cardHeight, 124.dp).coerceAtLeast(44.dp)
+                } else {
+                    (availSide * cfg.artScale).coerceIn(44.dp, availSide)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(if (isFlush) 0.dp else padDp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (cfg.showArtwork) {
+                        val sh = when {
+                            isFlush -> RoundedCornerShape(topStart = cfg.cornerRadiusDp.dp, bottomStart = cfg.cornerRadiusDp.dp)
+                            cfg.artShape == WidgetArtShapeMode.CIRCLE -> CircleShape
+                            else -> RoundedCornerShape(14.dp)
+                        }
+                        Box(
+                            modifier = Modifier.width(side).height(if (isFlush) cardHeight else side).clip(sh).background(Color(0xFF1E293B)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            if (cfg.showAlbumArt) {
-                                PreviewArtBox(art, artDp, cfg.artCornerPercent, colors.pillBg)
-                                Spacer(Modifier.width(10.dp))
-                            }
+                            if (safeArt != null) Image(safeArt.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            else Text("🎵", fontSize = 20.sp)
+                        }
+                        Spacer(modifier = Modifier.width(if (isFlush) 0.dp else 10.dp))
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxHeight().padding(if (isFlush) padDp else 0.dp),
+                        verticalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(snap.title, color = colors.textPrimary, fontSize = cfg.titleFontSp.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(snap.artist, color = colors.textSecondary, fontSize = cfg.artistFontSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (cfg.showSourcePill) {
+                                    Text("▶ ${cfg.shortSourceChip().uppercase()}", color = palette.accent, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                }
+                                Text(snap.title, color = palette.textPrimary, fontSize = (cfg.titleFontSp - 1).coerceIn(11, 20).sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(snap.artist, color = palette.textSecondary, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Spacer(Modifier.width(6.dp))
-                            Image(prevBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
-                            Spacer(Modifier.width(cfg.controlSpacingDp.coerceAtMost(10).dp))
-                            Image(playBmp.asImageBitmap(), null, modifier = Modifier.width(safePlayW).height(safePlayDp))
-                            Spacer(Modifier.width(cfg.controlSpacingDp.coerceAtMost(10).dp))
-                            Image(nextBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
+                            if (cfg.showFavorite) Image(heartBmp.asImageBitmap(), null, modifier = Modifier.size(actSz * 0.9f))
                         }
-                    }
-
-                    WidgetTemplateStyle.HERO_POSTER -> {
-                        val heroArtDp = if (isTall) cfg.artSizeDp.toFloat().coerceIn(80f, min(wDp * 0.56f, innerH * 0.42f)).dp
-                        else cfg.artSizeDp.toFloat().coerceIn(58f, innerH * 0.78f).dp
-                        Column(
-                            modifier = Modifier.fillMaxSize().padding(padDp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            if (isTall) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    if (cfg.showSourceBadge) {
-                                        Box(modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(colors.pillBg).padding(horizontal = 9.dp, vertical = 3.dp)) {
-                                            Text("▶ ${cfg.shortSourceChip().uppercase()}", color = colors.accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    } else Spacer(Modifier.width(1.dp))
-                                    if (cfg.showFavorite) Image(heartBmp.asImageBitmap(), null, modifier = Modifier.size(safeSecIconDp))
-                                }
-                                if (cfg.showAlbumArt) PreviewArtBox(art, heroArtDp, cfg.artCornerPercent, colors.pillBg)
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(snap.title, color = colors.textPrimary, fontSize = cfg.titleFontSp.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(snap.artist, color = colors.textSecondary, fontSize = cfg.artistFontSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            } else {
-                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    if (cfg.showAlbumArt) {
-                                        PreviewArtBox(art, heroArtDp, cfg.artCornerPercent, colors.pillBg)
-                                        Spacer(Modifier.width(10.dp))
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        if (cfg.showSourceBadge) Text("▶ ${cfg.shortSourceChip().uppercase()}", color = colors.accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                        Text(snap.title, color = colors.textPrimary, fontSize = cfg.titleFontSp.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(snap.artist, color = colors.textSecondary, fontSize = cfg.artistFontSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    if (cfg.showFavorite) Image(heartBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
-                                }
-                            }
-                            if (cfg.showProgressBar) {
-                                Image(barBmp.asImageBitmap(), null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxWidth().height(safeBarH))
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(colors.pillBg)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (cfg.showShuffleRepeat) Image(shufBmp.asImageBitmap(), null, modifier = Modifier.size(safeSecIconDp))
-                                Image(prevBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
-                                Image(playBmp.asImageBitmap(), null, modifier = Modifier.width(safePlayW).height(safePlayDp))
-                                Image(nextBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
-                                if (cfg.showShuffleRepeat) Image(repBmp.asImageBitmap(), null, modifier = Modifier.size(safeSecIconDp))
-                            }
+                        if (cfg.showProgressBar) {
+                            Image(barBmp.asImageBitmap(), null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxWidth().height(11.dp))
                         }
-                    }
-
-                    WidgetTemplateStyle.FULL_BLEED_AURA, WidgetTemplateStyle.SMART_COLLECTION -> {
-                        val artDp = cfg.artSizeDp.toFloat().coerceIn(48f, innerH * 0.50f).dp
-                        Column(
-                            modifier = Modifier.fillMaxSize().padding(padDp),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                if (cfg.showAlbumArt) {
-                                    PreviewArtBox(art, artDp, cfg.artCornerPercent, colors.pillBg)
-                                    Spacer(Modifier.width(12.dp))
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    if (cfg.showSourceBadge) Text("▶ ${cfg.shortSourceChip().uppercase()}", color = colors.accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                    Text(snap.title, color = colors.textPrimary, fontSize = cfg.titleFontSp.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(snap.artist, color = colors.textSecondary, fontSize = cfg.artistFontSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (cfg.showFavorite) Image(heartBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
-                            }
-                            if (cfg.showProgressBar) {
-                                Image(barBmp.asImageBitmap(), null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxWidth().height(safeBarH))
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                if (cfg.showShuffleRepeat) Image(shufBmp.asImageBitmap(), null, modifier = Modifier.size(safeSecIconDp))
-                                Image(prevBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
-                                Image(playBmp.asImageBitmap(), null, modifier = Modifier.width(safePlayW).height(safePlayDp))
-                                Image(nextBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
-                                if (cfg.showShuffleRepeat) Image(repBmp.asImageBitmap(), null, modifier = Modifier.size(safeSecIconDp))
-                            }
-                        }
-                    }
-
-                    // EDGE_CARD
-                    else -> {
-                        val artDp = cfg.artSizeDp.toFloat().coerceIn(58f, min(innerH, wDp * 0.38f)).dp
-                        Row(
-                            modifier = Modifier.fillMaxSize().padding(padDp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (cfg.showAlbumArt) {
-                                PreviewArtBox(art, artDp, cfg.artCornerPercent, colors.pillBg)
-                                Spacer(Modifier.width(12.dp))
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                                verticalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        if (cfg.showSourceBadge) Text("▶ ${cfg.shortSourceChip().uppercase()}", color = colors.accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                        Text(snap.title, color = colors.textPrimary, fontSize = cfg.titleFontSp.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(snap.artist, color = colors.textSecondary, fontSize = cfg.artistFontSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    if (cfg.showFavorite) Image(heartBmp.asImageBitmap(), null, modifier = Modifier.size(safeSecIconDp))
-                                }
-                                if (cfg.showProgressBar) {
-                                    Image(barBmp.asImageBitmap(), null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxWidth().height(safeBarH))
-                                }
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    if (cfg.showShuffleRepeat) Image(shufBmp.asImageBitmap(), null, modifier = Modifier.size(safeSecIconDp))
-                                    Image(prevBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
-                                    Image(playBmp.asImageBitmap(), null, modifier = Modifier.width(safePlayW).height(safePlayDp))
-                                    Image(nextBmp.asImageBitmap(), null, modifier = Modifier.size(safeIconDp))
-                                    if (cfg.showShuffleRepeat) Image(repBmp.asImageBitmap(), null, modifier = Modifier.size(safeSecIconDp))
-                                }
-                            }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                            if (cfg.showShuffleRepeat) Image(shufBmp.asImageBitmap(), null, modifier = Modifier.size(actSz * 0.80f))
+                            Image(prevBmp.asImageBitmap(), null, modifier = Modifier.size(actSz))
+                            Image(playBmp.asImageBitmap(), null, modifier = Modifier.width(playW).height(playH))
+                            Image(nextBmp.asImageBitmap(), null, modifier = Modifier.size(actSz))
+                            if (cfg.showShuffleRepeat) Image(repBmp.asImageBitmap(), null, modifier = Modifier.size(actSz * 0.80f))
                         }
                     }
                 }
@@ -5041,39 +4716,9 @@ private fun InteractiveWidgetPreviewCanvas(
 }
 
 @Composable
-private fun PreviewArtBox(
-    art: Bitmap?,
-    sizeDp: Dp,
-    cornerPercent: Int,
-    fallbackBg: Color
-) {
-    val shape = RoundedCornerShape((sizeDp.value * (cornerPercent.coerceIn(0, 50) / 100f)).dp)
-    Box(
-        modifier = Modifier
-            .size(sizeDp)
-            .clip(shape)
-            .background(fallbackBg),
-        contentAlignment = Alignment.Center
-    ) {
-        if (art != null && !art.isRecycled) {
-            Image(art.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        } else {
-            Text("🎵", fontSize = 24.sp)
-        }
-    }
-}
-
-// =========================================================================
-// 📌 13. COMPACT STUDIO UI HELPERS & EMBEDDED HSV COLOUR WHEEL
-// =========================================================================
-
-@Composable
-private fun StudioSectionCard(
-    title: String,
-    subtitle: String,
-    textColor: Color,
+private fun StudioGlassSectionCard(
     cardBg: Color,
-    glassBorderBrush: Brush,
+    borderBrush: Brush,
     content: @Composable () -> Unit
 ) {
     Column(
@@ -5081,153 +4726,37 @@ private fun StudioSectionCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+            .border(1.2.dp, borderBrush, RoundedCornerShape(22.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column {
-            Text(title, color = textColor, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
-            Text(subtitle, color = Color(0xFF64748B), fontSize = 11.5.sp)
-        }
         content()
     }
 }
 
 @Composable
-private fun StudioChip(
+private fun StudioSliderBlock(
     label: String,
-    selected: Boolean,
-    accent: Color,
-    textColor: Color,
-    cardBg: Color,
-    accentBorderBrush: Brush,
-    glassBorderBrush: Brush,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) accent else cardBg)
-            .border(1.2.dp, if (selected) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp))
-            .pressScale()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 8.dp)
-    ) {
-        Text(
-            text = label,
-            color = if (selected) Color.White else textColor,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun StudioSliderRow(
-    label: String,
-    valueLabel: String,
+    valueText: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
-    textColor: Color,
     accent: Color,
+    textColor: Color,
     isDark: Boolean,
-    dotCount: Int = 10,
     onValueChange: (Float) -> Unit
 ) {
-    Column {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-            Text(valueLabel, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text(label, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(valueText, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         MelovishPillSlider(
-            value = value.coerceIn(range.start, range.endInclusive),
+            value = value,
             valueRange = range,
             onValueChange = onValueChange,
             accent = accent,
             isDark = isDark,
-            dotCount = dotCount
+            dotCount = 10
         )
-    }
-}
-
-@Composable
-private fun InlineWidgetColorWheel(
-    currentColor: Color,
-    onColorChanged: (Color) -> Unit
-) {
-    val initialHsv = remember(currentColor) {
-        FloatArray(3).also { AndroidColor.colorToHSV(currentColor.toArgb(), it) }
-    }
-    var hue by remember { mutableFloatStateOf(initialHsv[0]) }
-    var sat by remember { mutableFloatStateOf(initialHsv[1].coerceIn(0f, 1f)) }
-    var value by remember { mutableFloatStateOf(initialHsv[2].coerceIn(0f, 1f)) }
-
-    val sweepColors = remember {
-        (0..360 step 30).map { Color(AndroidColor.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f))) }
-    }
-
-    fun processTouch(touch: Offset, widthPx: Float, heightPx: Float) {
-        val center = Offset(widthPx / 2f, heightPx / 2f)
-        val dx = (touch.x - center.x).toDouble()
-        val dy = (touch.y - center.y).toDouble()
-        val dist = sqrt(dx * dx + dy * dy)
-        val radius = (widthPx / 2f).toDouble()
-        if (dist >= radius * 0.65) {
-            var angle = Math.toDegrees(atan2(dy, dx)).toFloat()
-            if (angle < 0f) angle += 360f
-            hue = angle
-        } else {
-            val halfInner = (radius * 0.55).toFloat()
-            sat = ((touch.x - (center.x - halfInner)) / (halfInner * 2f)).coerceIn(0f, 1f)
-            value = 1f - ((touch.y - (center.y - halfInner)) / (halfInner * 2f)).coerceIn(0f, 1f)
-        }
-        onColorChanged(Color(AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))))
-    }
-
-    Box(modifier = Modifier.size(196.dp), contentAlignment = Alignment.Center) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { startOffset ->
-                            processTouch(startOffset, size.width.toFloat(), size.height.toFloat())
-                        }
-                    ) { change: PointerInputChange, _ ->
-                        change.consume()
-                        processTouch(change.position, size.width.toFloat(), size.height.toFloat())
-                    }
-                }
-        ) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val radius = size.width / 2f
-            val ringThickness = radius * 0.28f
-            val pureHue = Color(AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f)))
-
-            drawCircle(
-                brush = Brush.sweepGradient(sweepColors, center),
-                radius = radius - (ringThickness / 2f),
-                style = Stroke(width = ringThickness)
-            )
-
-            val thumbRad = Math.toRadians(hue.toDouble())
-            val thumbDist = (radius - (ringThickness / 2f)).toDouble()
-            val thumbPos = Offset(
-                (center.x.toDouble() + thumbDist * cos(thumbRad)).toFloat(),
-                (center.y.toDouble() + thumbDist * sin(thumbRad)).toFloat()
-            )
-            drawCircle(Color.White, radius = 10.dp.toPx(), center = thumbPos, style = Stroke(2.5.dp.toPx()))
-            drawCircle(pureHue, radius = 7.5.dp.toPx(), center = thumbPos)
-
-            val halfBox = radius * 0.55f
-            val topLeft = Offset(center.x - halfBox, center.y - halfBox)
-            val boxSize = Size(halfBox * 2f, halfBox * 2f)
-            drawRect(brush = Brush.horizontalGradient(listOf(Color.White, pureHue)), topLeft = topLeft, size = boxSize)
-            drawRect(brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black)), topLeft = topLeft, size = boxSize)
-
-            val targetPos = Offset(topLeft.x + sat * boxSize.width, topLeft.y + (1f - value) * boxSize.height)
-            drawCircle(Color.White, radius = 7.dp.toPx(), center = targetPos, style = Stroke(2.2.dp.toPx()))
-        }
     }
 }
