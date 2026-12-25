@@ -11,6 +11,8 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1.15"
+        android:background="@drawable/widget_preview_art_bg"
+        android:clipToOutline="true"
         android:scaleType="centerCrop"
         android:src="@drawable/app_logo" />
 

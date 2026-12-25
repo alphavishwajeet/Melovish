@@ -10,6 +10,8 @@
     <ImageView
         android:layout_width="96dp"
         android:layout_height="96dp"
+        android:background="@drawable/widget_preview_art_bg"
+        android:clipToOutline="true"
         android:scaleType="centerCrop"
         android:src="@drawable/app_logo" />
 
