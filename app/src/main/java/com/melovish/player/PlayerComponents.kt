@@ -137,7 +137,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
@@ -1898,6 +1897,7 @@ fun HeartIconVector(
     }
 
     Box(modifier = modifier.size(24.dp), contentAlignment = Alignment.Center) {
+        // Cached glow radial brush + zero-allocation fireworks burst
         Spacer(
             modifier = Modifier
                 .requiredSize(56.dp)
@@ -1963,6 +1963,7 @@ fun HeartIconVector(
                 }
         )
 
+        // Cached heart paths & brushes (rebuilt only on isFavorite/defaultTint change, zero allocs during popScale)
         Spacer(
             modifier = Modifier
                 .size(24.dp)
@@ -2736,22 +2737,18 @@ private fun RetroCassetteReel(
     )
 }
 
-// Full Player Sheet with 1:1 Finger-Tracked Morph & Top-Header Drag-to-Dismiss, 7 Layouts,
-// Zero-Jitter A-B Loop Bar, Album-Art Volume Gesture, Luxury Aurora Skip & Live 1:1 Blur Fading
+// Full Player Sheet with 7 Layouts, Album-Art Volume Gesture + Fast Flicks, Luxury Aurora Skip,
+// Unified 5-Button Vector Dock, Always-Glowing Favorites Heart & Live 1:1 Blur Fading on ALL Modals
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun FullPlayerSheet(
     manager: MusicManager,
-    expandProgressProvider: () -> Float = { 1f },
-    onExpandDragDelta: (Float) -> Unit = {},
-    onExpandDragEnd: (Float) -> Unit = {},
     onDismiss: () -> Unit,
     onGoToArtist: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val playerScope = rememberCoroutineScope()
-    val localDensity = LocalDensity.current
     val isDark = manager.isDarkMode
     val userAccent = manager.accentColor
     val monoColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
@@ -2765,8 +2762,6 @@ fun FullPlayerSheet(
     if (currentQueue.isEmpty()) return
 
     val latestQueue by rememberUpdatedState(currentQueue)
-    val latestOnExpandDragDelta by rememberUpdatedState(onExpandDragDelta)
-    val latestOnExpandDragEnd by rememberUpdatedState(onExpandDragEnd)
     val currentSongIndex = currentQueue.indexOfFirst { it.id == manager.currentSong?.id }.coerceAtLeast(0)
 
     val pagerState = rememberPagerState(
@@ -2774,7 +2769,6 @@ fun FullPlayerSheet(
         pageCount = { currentQueue.size }
     )
 
-    var sheetHeightPx by remember { mutableFloatStateOf(with(localDensity) { 800.dp.toPx() }) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
     var userInitiatedScroll by remember { mutableStateOf(false) }
     var isQueueReorderingActive by remember { mutableStateOf(false) }
@@ -2990,75 +2984,9 @@ fun FullPlayerSheet(
     val latestIsAnyDialogOpen by rememberUpdatedState(isAnyPlayerDialogOpen)
     val latestShowQueueSheet by rememberUpdatedState(showQueueSheet)
 
-    // Reusable 1:1 top-header grab-to-dismiss modifier (tracks finger straight down & unblurs background smoothly)
-    val topHeaderDragModifier = Modifier.pointerInput(Unit) {
-        val touchSlop = viewConfiguration.touchSlop
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            val velocityTracker = VelocityTracker()
-            velocityTracker.addPosition(down.uptimeMillis, down.position)
-            var totalDx = 0f
-            var totalDy = 0f
-            var isDraggingDown = false
-
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-
-                if (!change.pressed) {
-                    if (isDraggingDown) {
-                        val velY = velocityTracker.calculateVelocity().y
-                        latestOnExpandDragEnd(velY)
-                    }
-                    break
-                }
-
-                if (latestIsAnyDialogOpen || latestShowQueueSheet) {
-                    if (isDraggingDown) latestOnExpandDragEnd(0f)
-                    break
-                }
-
-                velocityTracker.addPosition(change.uptimeMillis, change.position)
-                val delta = change.position - change.previousPosition
-
-                if (!isDraggingDown) {
-                    totalDx += delta.x
-                    totalDy += delta.y
-                    if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.15f) {
-                        break
-                    }
-                    if (totalDy > touchSlop && totalDy > abs(totalDx) * 1.1f) {
-                        isDraggingDown = true
-                        change.consume()
-                        val range = (sheetHeightPx * 0.85f).coerceAtLeast(1f)
-                        latestOnExpandDragDelta(-(totalDy - touchSlop) / range)
-                    }
-                } else {
-                    change.consume()
-                    val range = (sheetHeightPx * 0.85f).coerceAtLeast(1f)
-                    latestOnExpandDragDelta(-delta.y / range)
-                }
-            }
-        }
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onSizeChanged { sheetHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-            .graphicsLayer {
-                val p = expandProgressProvider().coerceIn(0f, 1f)
-                val inv = 1f - p
-                val morphScale = 0.94f + (0.06f * p)
-                transformOrigin = TransformOrigin(0.5f, 1f)
-                scaleX = morphScale
-                scaleY = morphScale
-                translationY = inv * (size.height * 0.92f)
-                alpha = (p / 0.14f).coerceIn(0f, 1f)
-                val roundTop = p < 0.992f
-                shape = if (roundTop) PlayerSheetShape28 else RectangleShape
-                clip = roundTop
-            }
             .background(Brush.verticalGradient(listOf(animBgTop, animBgBottom)))
             .pointerInput(Unit) {
                 val touchSlop = viewConfiguration.touchSlop
@@ -3072,7 +3000,7 @@ fun FullPlayerSheet(
                     velocityTracker.addPosition(down.uptimeMillis, down.position)
                     var totalDx = 0f
                     var totalDy = 0f
-                    var verticalDir = 0 // -1 = up (queue), +1 = down (1:1 live dismiss)
+                    var verticalLocked = false
                     var cancelled = false
 
                     while (true) {
@@ -3080,23 +3008,22 @@ fun FullPlayerSheet(
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
 
                         if (!change.pressed) {
-                            if (!cancelled && !latestIsAnyDialogOpen && !latestShowQueueSheet) {
+                            if (verticalLocked && !cancelled && !latestIsAnyDialogOpen && !latestShowQueueSheet) {
                                 val velY = velocityTracker.calculateVelocity().y
-                                if (verticalDir == 1) {
-                                    latestOnExpandDragEnd(velY)
-                                } else if (verticalDir == -1) {
-                                    val isUpFlick = (velY < -minFlickVelPx && totalDy < -minFlickDistPx) || totalDy < -slowSwipeDistPx
-                                    if (isUpFlick) {
-                                        manager.triggerHapticFeedback(false)
-                                        showQueueSheet = true
-                                    }
+                                val isUpFlick = (velY < -minFlickVelPx && totalDy < -minFlickDistPx) || totalDy < -slowSwipeDistPx
+                                val isDownFlick = (velY > minFlickVelPx && totalDy > minFlickDistPx) || totalDy > slowSwipeDistPx
+                                if (isUpFlick) {
+                                    manager.triggerHapticFeedback(false)
+                                    showQueueSheet = true
+                                } else if (isDownFlick) {
+                                    manager.triggerHapticFeedback(false)
+                                    onDismiss()
                                 }
                             }
                             break
                         }
 
                         if (latestIsAnyDialogOpen || latestShowQueueSheet) {
-                            if (verticalDir == 1) latestOnExpandDragEnd(0f)
                             cancelled = true
                             break
                         }
@@ -3106,25 +3033,17 @@ fun FullPlayerSheet(
                         totalDx += delta.x
                         totalDy += delta.y
 
-                        if (verticalDir == 0) {
+                        if (!verticalLocked) {
                             if (change.isConsumed || (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.1f)) {
                                 cancelled = true
                                 break
                             }
                             if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.25f) {
-                                verticalDir = if (totalDy > 0f) 1 else -1
+                                verticalLocked = true
                                 change.consume()
-                                if (verticalDir == 1) {
-                                    val range = (sheetHeightPx * 0.85f).coerceAtLeast(1f)
-                                    latestOnExpandDragDelta(-(totalDy - touchSlop) / range)
-                                }
                             }
                         } else {
                             change.consume()
-                            if (verticalDir == 1) {
-                                val range = (sheetHeightPx * 0.85f).coerceAtLeast(1f)
-                                latestOnExpandDragDelta(-delta.y / range)
-                            }
                         }
                     }
                 }
@@ -3171,7 +3090,6 @@ fun FullPlayerSheet(
                             if (manager.isAnimatedBackgroundEnabled || isGlassLayout) Color.Transparent
                             else animBgTop
                         )
-                        .then(topHeaderDragModifier)
                 )
 
                 HorizontalPager(
@@ -3330,9 +3248,8 @@ fun FullPlayerSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .then(topHeaderDragModifier)
                                         .padding(horizontal = 24.dp)
-                                        .padding(top = 2.dp, bottom = 8.dp),
+                                        .padding(bottom = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3347,10 +3264,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(44.dp)
+                                            .width(42.dp)
                                             .height(5.dp)
                                             .clip(PlayerHandleShape3)
-                                            .background(effectiveTextSecondary.copy(alpha = 0.45f))
+                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -3459,10 +3376,7 @@ fun FullPlayerSheet(
 
                             MusicPlayerLayout.VINYL -> {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .then(topHeaderDragModifier)
-                                        .padding(top = 2.dp, bottom = 8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3477,10 +3391,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(44.dp)
+                                            .width(42.dp)
                                             .height(5.dp)
                                             .clip(PlayerHandleShape3)
-                                            .background(effectiveTextSecondary.copy(alpha = 0.45f))
+                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -3619,10 +3533,7 @@ fun FullPlayerSheet(
 
                             MusicPlayerLayout.MINIMAL -> {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .then(topHeaderDragModifier)
-                                        .padding(top = 2.dp, bottom = 8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3637,10 +3548,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(44.dp)
+                                            .width(42.dp)
                                             .height(5.dp)
                                             .clip(PlayerHandleShape3)
-                                            .background(effectiveTextSecondary.copy(alpha = 0.45f))
+                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -3731,10 +3642,7 @@ fun FullPlayerSheet(
 
                             MusicPlayerLayout.GLASS -> {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .then(topHeaderDragModifier)
-                                        .padding(top = 2.dp, bottom = 8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3749,10 +3657,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(44.dp)
+                                            .width(42.dp)
                                             .height(5.dp)
                                             .clip(PlayerHandleShape3)
-                                            .background(Color.White.copy(alpha = 0.55f))
+                                            .background(Color.White.copy(alpha = 0.50f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -3831,10 +3739,7 @@ fun FullPlayerSheet(
 
                             MusicPlayerLayout.FLOATING -> {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .then(topHeaderDragModifier)
-                                        .padding(top = 2.dp, bottom = 8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3950,10 +3855,7 @@ fun FullPlayerSheet(
 
                             MusicPlayerLayout.RETRO -> {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .then(topHeaderDragModifier)
-                                        .padding(top = 2.dp, bottom = 8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3968,10 +3870,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(44.dp)
+                                            .width(42.dp)
                                             .height(5.dp)
                                             .clip(PlayerHandleShape3)
-                                            .background(effectiveTextSecondary.copy(alpha = 0.45f))
+                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -4112,10 +4014,7 @@ fun FullPlayerSheet(
 
                             else -> {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .then(topHeaderDragModifier)
-                                        .padding(top = 2.dp, bottom = 8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -4130,10 +4029,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(44.dp)
+                                            .width(42.dp)
                                             .height(5.dp)
                                             .clip(PlayerHandleShape3)
-                                            .background(effectiveTextSecondary.copy(alpha = 0.45f))
+                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -4222,7 +4121,7 @@ fun FullPlayerSheet(
                         }
 
                         // =====================================================
-                        // LOWER CONTROLS SECTION (Locked Weighted Slots -> ZERO Jitter on A-B Loop)
+                        // LOWER CONTROLS SECTION (Title, Scrubber, Transport, Dock)
                         // =====================================================
                         val lowerContainerModifier = when (activeLayout) {
                             MusicPlayerLayout.EDGE -> Modifier
@@ -4244,10 +4143,9 @@ fun FullPlayerSheet(
 
                         Column(
                             modifier = lowerContainerModifier,
+                            verticalArrangement = Arrangement.SpaceEvenly,
                             horizontalAlignment = if (activeLayout == MusicPlayerLayout.MINIMAL) Alignment.Start else Alignment.CenterHorizontally
                         ) {
-                            Spacer(modifier = Modifier.weight(0.45f))
-
                             if (activeLayout == MusicPlayerLayout.MINIMAL) {
                                 Column(
                                     horizontalAlignment = Alignment.Start,
@@ -4376,8 +4274,6 @@ fun FullPlayerSheet(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.weight(0.55f))
-
                             PlayerScrubberSection(
                                 manager = manager,
                                 pageSong = pageSong,
@@ -4387,111 +4283,94 @@ fun FullPlayerSheet(
                                 isDark = isDark || isGlassLayout
                             )
 
-                            // Dedicated Zero-Shift A-B Loop Slot (GPU-only fade + scale -> title & buttons never move by 1px)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1.15f)
-                                    .defaultMinSize(minHeight = 38.dp),
-                                contentAlignment = Alignment.Center
+                            AnimatedVisibility(
+                                visible = isCurrentActiveTrack && (showAbLoopControls || manager.abLoopStartMs != null || manager.isAbLoopActive),
+                                enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(150)),
+                                exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(120))
                             ) {
-                                androidx.compose.animation.AnimatedVisibility(
-                                    visible = isCurrentActiveTrack && (showAbLoopControls || manager.abLoopStartMs != null || manager.isAbLoopActive),
-                                    enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
-                                        scaleIn(
-                                            initialScale = 0.92f,
-                                            animationSpec = spring(dampingRatio = 1.0f, stiffness = 520f)
-                                        ),
-                                    exit = fadeOut(tween(140, easing = FastOutSlowInEasing)) +
-                                        scaleOut(
-                                            targetScale = 0.92f,
-                                            animationSpec = tween(140, easing = FastOutSlowInEasing)
-                                        )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(PlayerCardShape14)
+                                        .background(manager.getCurrentSurfaceColor())
+                                        .border(1.dp, manager.getGlassBorderBrush(), PlayerCardShape14)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
+                                    Box(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(PlayerCardShape14)
-                                            .background(manager.getCurrentSurfaceColor())
-                                            .border(1.dp, manager.getGlassBorderBrush(), PlayerCardShape14)
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .clip(PlayerChipShape8)
+                                            .background(if (manager.abLoopStartMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
+                                            .border(1.dp, if (manager.abLoopStartMs != null) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), PlayerChipShape8)
+                                            .pressScale()
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                manager.setAbLoopPointA()
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(PlayerChipShape8)
-                                                .background(if (manager.abLoopStartMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
-                                                .border(1.dp, if (manager.abLoopStartMs != null) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), PlayerChipShape8)
-                                                .pressScale()
-                                                .clickable {
-                                                    manager.triggerHapticFeedback(false)
-                                                    manager.setAbLoopPointA()
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = manager.abLoopStartMs?.let { "A ${formatTime(it)}" } ?: "Set A",
-                                                color = if (manager.abLoopStartMs != null) userAccent else effectiveTextPrimary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(PlayerChipShape8)
-                                                .background(if (manager.abLoopEndMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
-                                                .border(1.dp, if (manager.abLoopEndMs != null) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), PlayerChipShape8)
-                                                .pressScale()
-                                                .clickable {
-                                                    manager.triggerHapticFeedback(false)
-                                                    manager.setAbLoopPointB()
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = manager.abLoopEndMs?.let { "B ${formatTime(it)}" } ?: "Set B",
-                                                color = if (manager.abLoopEndMs != null) userAccent else effectiveTextPrimary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(PlayerChipShape8)
-                                                .background(if (manager.isAbLoopActive) userAccent else Color.Transparent)
-                                                .border(1.dp, if (manager.isAbLoopActive) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), PlayerChipShape8)
-                                                .pressScale()
-                                                .clickable {
-                                                    manager.triggerHapticFeedback(false)
-                                                    manager.toggleAbLoopActive()
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = if (manager.isAbLoopActive) "Loop ON" else "Loop OFF",
-                                                color = if (manager.isAbLoopActive) Color.White else effectiveTextPrimary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-
                                         Text(
-                                            text = "✕",
-                                            color = Color(0xFFEF4444),
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Black,
-                                            modifier = Modifier
-                                                .bounceClick {
-                                                    manager.triggerHapticFeedback(false)
-                                                    manager.clearAbLoop()
-                                                    showAbLoopControls = false
-                                                }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            text = manager.abLoopStartMs?.let { "A ${formatTime(it)}" } ?: "Set A",
+                                            color = if (manager.abLoopStartMs != null) userAccent else effectiveTextPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(PlayerChipShape8)
+                                            .background(if (manager.abLoopEndMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
+                                            .border(1.dp, if (manager.abLoopEndMs != null) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), PlayerChipShape8)
+                                            .pressScale()
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                manager.setAbLoopPointB()
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = manager.abLoopEndMs?.let { "B ${formatTime(it)}" } ?: "Set B",
+                                            color = if (manager.abLoopEndMs != null) userAccent else effectiveTextPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(PlayerChipShape8)
+                                            .background(if (manager.isAbLoopActive) userAccent else Color.Transparent)
+                                            .border(1.dp, if (manager.isAbLoopActive) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), PlayerChipShape8)
+                                            .pressScale()
+                                            .clickable {
+                                                manager.triggerHapticFeedback(false)
+                                                manager.toggleAbLoopActive()
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = if (manager.isAbLoopActive) "Loop ON" else "Loop OFF",
+                                            color = if (manager.isAbLoopActive) Color.White else effectiveTextPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+
+                                    Text(
+                                        text = "✕",
+                                        color = Color(0xFFEF4444),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Black,
+                                        modifier = Modifier
+                                            .bounceClick {
+                                                manager.triggerHapticFeedback(false)
+                                                manager.clearAbLoop()
+                                                showAbLoopControls = false
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
                                 }
                             }
 
@@ -4603,8 +4482,6 @@ fun FullPlayerSheet(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.weight(0.75f))
-
                             // Unified 5-Button Frosted Dock: All 5 icons are matched 24dp / 2.3dp-stroke custom vectors
                             Row(
                                 modifier = Modifier
@@ -4685,8 +4562,6 @@ fun FullPlayerSheet(
                                     MoreOptionsVectorIcon(tint = effectiveTextPrimary)
                                 }
                             }
-
-                            Spacer(modifier = Modifier.weight(0.35f))
                         }
                     }
                 }
@@ -7433,8 +7308,8 @@ private fun MiniPlayerUndoRestoreButton(
     }
 }
 
-// Mini Player Dock with 1:1 Finger-Tracked Drag-Up into FullPlayer, Directional Title Slide,
-// Bottom Progress Line, Horizontal Swipe-to-Skip, Squircle Morph & 4-Second Undo Vector
+// Mini Player Dock with Frosted Specular Border, Directional Title Slide, Bottom Progress Line,
+// Swipe-to-Skip, Squircle Morph, Option R1 4-Second Countdown Undo Vector & Long-Press Quick Queues Trigger
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -7443,8 +7318,6 @@ fun MiniPlayerDock(
     onClick: () -> Unit,
     onDismiss: () -> Unit = {},
     onLongClick: () -> Unit = {},
-    onExpandDragDelta: (Float) -> Unit = {},
-    onExpandDragEnd: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -7455,14 +7328,6 @@ fun MiniPlayerDock(
     var cachedUndoBanner by remember { mutableStateOf<QueueUndoBannerState?>(null) }
     if (undoBanner != null) {
         cachedUndoBanner = undoBanner
-    }
-
-    val latestIsPlaying by rememberUpdatedState(manager.isPlaying)
-    val latestOnDismiss by rememberUpdatedState(onDismiss)
-    val latestOnExpandDragDelta by rememberUpdatedState(onExpandDragDelta)
-    val latestOnExpandDragEnd by rememberUpdatedState(onExpandDragEnd)
-    val expandDragRangePx = remember(context) {
-        (context.resources.displayMetrics.heightPixels.toFloat() * 0.72f).coerceAtLeast(1000f)
     }
 
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
@@ -7497,72 +7362,39 @@ fun MiniPlayerDock(
             .background(scrimColor)
             .background(dialogColor)
             .border(1.2.dp, manager.getGlassBorderBrush(), PlayerCardShape24)
-            .pointerInput(song.id) {
-                val touchSlop = viewConfiguration.touchSlop
-                val horizontalSkipThresholdPx = 56.dp.toPx()
-                val dismissDownThresholdPx = 38.dp.toPx()
-
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val velocityTracker = VelocityTracker()
-                    velocityTracker.addPosition(down.uptimeMillis, down.position)
-
-                    var totalDx = 0f
-                    var totalDy = 0f
-                    // 0 = undecided, 1 = horizontal skip, 2 = 1:1 vertical expand, 3 = swipe-down dismiss
-                    var dragMode = 0
-                    var skipOrDismissFired = false
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-
-                        if (!change.pressed) {
-                            if (dragMode == 2) {
-                                val velY = velocityTracker.calculateVelocity().y
-                                latestOnExpandDragEnd(velY)
-                            }
-                            break
-                        }
-
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        val delta = change.position - change.previousPosition
-                        totalDx += delta.x
-                        totalDy += delta.y
-
-                        if (dragMode == 0) {
-                            if (change.isConsumed) break
-                            if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.15f) {
-                                dragMode = 1
-                                change.consume()
-                            } else if (totalDy < -touchSlop && abs(totalDy) > abs(totalDx) * 1.1f) {
-                                dragMode = 2
-                                change.consume()
-                                latestOnExpandDragDelta(-(totalDy + touchSlop) / expandDragRangePx)
-                            } else if (totalDy > touchSlop && abs(totalDy) > abs(totalDx) * 1.1f) {
-                                dragMode = 3
-                                change.consume()
-                            }
-                        } else {
+            .pointerInput(manager.isPlaying, song.id) {
+                var totalX = 0f
+                var totalY = 0f
+                var gestureHandled = false
+                detectDragGestures(
+                    onDragStart = {
+                        totalX = 0f
+                        totalY = 0f
+                        gestureHandled = false
+                    },
+                    onDrag = { change, dragAmount ->
+                        if (gestureHandled) return@detectDragGestures
+                        totalX += dragAmount.x
+                        totalY += dragAmount.y
+                        if (abs(totalX) > abs(totalY) && abs(totalX) > 75f) {
                             change.consume()
-                            when (dragMode) {
-                                1 -> if (!skipOrDismissFired && abs(totalDx) >= horizontalSkipThresholdPx) {
-                                    skipOrDismissFired = true
-                                    manager.triggerHapticFeedback(false)
-                                    if (totalDx < 0f) manager.playNext() else manager.playPrevious()
-                                }
-                                2 -> {
-                                    latestOnExpandDragDelta(-delta.y / expandDragRangePx)
-                                }
-                                3 -> if (!skipOrDismissFired && !latestIsPlaying && totalDy >= dismissDownThresholdPx) {
-                                    skipOrDismissFired = true
-                                    manager.triggerHapticFeedback(false)
-                                    latestOnDismiss()
-                                }
+                            gestureHandled = true
+                            manager.triggerHapticFeedback(false)
+                            if (totalX < 0f) manager.playNext() else manager.playPrevious()
+                        } else if (abs(totalY) > abs(totalX)) {
+                            if (totalY < -35f) {
+                                change.consume()
+                                gestureHandled = true
+                                onClick()
+                            } else if (totalY > 45f && !manager.isPlaying) {
+                                change.consume()
+                                gestureHandled = true
+                                manager.triggerHapticFeedback(false)
+                                onDismiss()
                             }
                         }
                     }
-                }
+                )
             }
             .combinedClickable(
                 onClick = { onClick() },

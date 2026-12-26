@@ -12,7 +12,6 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -98,11 +97,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -160,7 +157,6 @@ import coil.compose.AsyncImage
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -516,7 +512,6 @@ fun MelovishRootApp(manager: MusicManager) {
     val context = LocalContext.current
     val activity = context as? Activity
     val systemDark = isSystemInDarkTheme()
-    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         AudioEffectsManager.init(context)
@@ -543,39 +538,7 @@ fun MelovishRootApp(manager: MusicManager) {
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
     var selectedSmartCollection by remember { mutableStateOf<SmartCollectionType?>(null) }
 
-    // Unified 1:1 continuous morph state: 0f = MiniPlayer, 1f = FullPlayer (zero jitter / zero flicker)
-    val playerExpandProgress = remember { Animatable(0f) }
-    val playerMorphSpring = remember { spring<Float>(dampingRatio = 0.82f, stiffness = 380f) }
-    val isPlayerSheetMounted by remember { derivedStateOf { playerExpandProgress.value > 0.001f } }
-    val isPlayerExpanded by remember { derivedStateOf { playerExpandProgress.value > 0.5f } }
-
-    val expandFullPlayer: () -> Unit = {
-        if (manager.currentSong != null) {
-            coroutineScope.launch {
-                playerExpandProgress.animateTo(1f, playerMorphSpring)
-            }
-        }
-    }
-
-    val collapseFullPlayer: () -> Unit = {
-        coroutineScope.launch {
-            playerExpandProgress.animateTo(0f, playerMorphSpring)
-        }
-    }
-
-    val settlePlayerExpand: (Float) -> Unit = { velocityY ->
-        coroutineScope.launch {
-            val cur = playerExpandProgress.value
-            val target = when {
-                velocityY < -900f -> 1f
-                velocityY > 900f -> 0f
-                cur >= 0.42f -> 1f
-                else -> 0f
-            }
-            playerExpandProgress.animateTo(target, playerMorphSpring)
-        }
-    }
-
+    var isPlayerExpanded by remember { mutableStateOf(false) }
     var isSettingsEqOpen by remember { mutableStateOf(false) }
     var isMiniPlayerDismissed by remember { mutableStateOf(false) }
 
@@ -583,8 +546,8 @@ fun MelovishRootApp(manager: MusicManager) {
         if (manager.isPlaying) {
             isMiniPlayerDismissed = false
         }
-        if (manager.currentSong == null && playerExpandProgress.value > 0f) {
-            playerExpandProgress.snapTo(0f)
+        if (manager.currentSong == null && isPlayerExpanded) {
+            isPlayerExpanded = false
         }
     }
 
@@ -656,7 +619,7 @@ fun MelovishRootApp(manager: MusicManager) {
                 if (!manager.isPlaying) {
                     manager.togglePlayPause()
                 }
-                expandFullPlayer()
+                isPlayerExpanded = true
             } else {
                 manager.playSong(song, list, source)
             }
@@ -719,6 +682,8 @@ fun MelovishRootApp(manager: MusicManager) {
     val smartCollectionListStates = remember { mutableMapOf<SmartCollectionType, LazyListState>() }
     val smartCollectionGridStates = remember { mutableMapOf<SmartCollectionType, LazyGridState>() }
 
+    val coroutineScope = rememberCoroutineScope()
+
     var isTopBarVisible by remember { mutableStateOf(true) }
     var isNavMinimized by remember { mutableStateOf(false) }
 
@@ -740,25 +705,8 @@ fun MelovishRootApp(manager: MusicManager) {
         activePlaylistForAddSearch != null || isSettingsEqOpen || activeSongForMenu != null ||
         activeTagEditSong != null || activeAddToPlaylistSong != null || activeSongInfo != null
 
-    // Live 1:1 blur tracker synced with every root bottom sheet, dialog AND the FullPlayer morph
+    // Live 1:1 blur tracker synced with every root bottom sheet & center dialog (identical to QueueSheet)
     val rootBlurTracker = remember { ModalBlurTracker() }
-    val playerBlurToken = remember(rootBlurTracker) { rootBlurTracker.allocateId() }
-
-    DisposableEffect(rootBlurTracker, playerBlurToken) {
-        onDispose {
-            rootBlurTracker.remove(playerBlurToken)
-        }
-    }
-
-    LaunchedEffect(rootBlurTracker, playerBlurToken) {
-        snapshotFlow { playerExpandProgress.value.coerceIn(0f, 1f) }.collect { p ->
-            if (p <= 0.001f) {
-                rootBlurTracker.remove(playerBlurToken)
-            } else {
-                rootBlurTracker.update(playerBlurToken, p)
-            }
-        }
-    }
 
     val topBarNestedScrollConnection = remember(isMainTabScreen, isAnyRootModalOpen) {
         object : NestedScrollConnection {
@@ -804,7 +752,7 @@ fun MelovishRootApp(manager: MusicManager) {
         }
     }
 
-    val canGoBack = isAnyRootModalOpen || showBulkMoreMenu || isPlayerSheetMounted || selectedSongIds.isNotEmpty() ||
+    val canGoBack = isAnyRootModalOpen || showBulkMoreMenu || isPlayerExpanded || selectedSongIds.isNotEmpty() ||
         activeScreen == "settings" || activeScreen == "profile" || selectedArtist != null ||
         selectedAlbum != null || selectedPlaylist != null || selectedFolder != null ||
         selectedSmartCollection != null || activeScreen != "home"
@@ -835,7 +783,7 @@ fun MelovishRootApp(manager: MusicManager) {
             showRootGridSizeDialog -> showRootGridSizeDialog = false
             showRootArtistAddSongsDialog -> showRootArtistAddSongsDialog = false
             isSettingsEqOpen -> isSettingsEqOpen = false
-            isPlayerSheetMounted -> collapseFullPlayer()
+            isPlayerExpanded -> isPlayerExpanded = false
             selectedSongIds.isNotEmpty() -> clearSongSelection()
             activeScreen == "settings" -> {
                 activeScreen = if (previousActiveScreen != "settings") previousActiveScreen else "home"
@@ -849,19 +797,6 @@ fun MelovishRootApp(manager: MusicManager) {
             selectedFolder != null -> selectedFolder = null
             selectedSmartCollection != null -> selectedSmartCollection = null
             else -> activeScreen = "home"
-        }
-    }
-
-    // Android 15/16 Predictive Back: live edge-swipe smoothly pulls FullPlayer down & unblurs background 1:1
-    PredictiveBackHandler(enabled = isPlayerSheetMounted && !isAnyRootModalOpen && !showBulkMoreMenu) { backFlow ->
-        try {
-            backFlow.collect { backEvent ->
-                val target = (1f - (backEvent.progress * 0.85f)).coerceIn(0.15f, 1f)
-                playerExpandProgress.snapTo(target)
-            }
-            playerExpandProgress.animateTo(0f, playerMorphSpring)
-        } catch (_: CancellationException) {
-            playerExpandProgress.animateTo(1f, playerMorphSpring)
         }
     }
 
@@ -960,9 +895,9 @@ fun MelovishRootApp(manager: MusicManager) {
         }
     }
 
-    // Keep MiniPlayer & BottomNav mounted during morph so they crossfade & blur smoothly with zero pop-in
-    val showMiniPlayer = manager.currentSong != null && !isMiniPlayerDismissed && selectedSongIds.isEmpty()
-    val showBottomNav = isMainTabScreen && selectedSongIds.isEmpty()
+    // Keep MiniPlayer & BottomNav mounted inside ModalBlurHostBox so they blur/unblur smoothly behind dialogs with zero pop-in
+    val showMiniPlayer = manager.currentSong != null && !isPlayerExpanded && !isMiniPlayerDismissed && selectedSongIds.isEmpty()
+    val showBottomNav = isMainTabScreen && !isPlayerExpanded && selectedSongIds.isEmpty()
     val iosEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
 
     // Un-delegated State<Float> so 120Hz/165Hz+ nav morph NEVER recomposes MelovishRootApp or HomeScreen's LazyColumn
@@ -994,7 +929,7 @@ fun MelovishRootApp(manager: MusicManager) {
                 }
                 .nestedScroll(topBarNestedScrollConnection)
         ) {
-            // Isolated live blur host: smoothly blurs/unblurs 1:1 as FullPlayer OR ANY root modal drags down
+            // Isolated live blur host: smoothly blurs/unblurs 1:1 as ANY root bottom sheet or dialog drags down
             ModalBlurHostBox(
                 tracker = rootBlurTracker,
                 hasFallbackModal = isAnyRootModalOpen,
@@ -1357,7 +1292,7 @@ fun MelovishRootApp(manager: MusicManager) {
                     }
                 }
 
-                // Isolated Dual Floating Capsules Overlay (1:1 finger-tracked MiniPlayer drag-up morphs into FullPlayer)
+                // Isolated Dual Floating Capsules Overlay (reads navMorphProgressState locally so root never recomposes)
                 if (showMiniPlayer || showBottomNav) {
                     DualFloatingCapsulesOverlay(
                         manager = manager,
@@ -1365,18 +1300,9 @@ fun MelovishRootApp(manager: MusicManager) {
                         showMiniPlayer = showMiniPlayer,
                         showBottomNav = showBottomNav,
                         navMorphProgressState = navMorphProgressState,
-                        playerExpandProgressProvider = { playerExpandProgress.value.coerceIn(0f, 1f) },
-                        onPlayerExpandDrag = { deltaFrac ->
-                            coroutineScope.launch {
-                                playerExpandProgress.snapTo((playerExpandProgress.value + deltaFrac).coerceIn(0f, 1f))
-                            }
-                        },
-                        onPlayerExpandDragEnd = { velocityY ->
-                            settlePlayerExpand(velocityY)
-                        },
                         onTabSelected = onBottomTabSelected,
                         onExpandOrb = { isNavMinimized = false },
-                        onOpenFullPlayer = expandFullPlayer,
+                        onOpenFullPlayer = { isPlayerExpanded = true },
                         onDismissMiniPlayer = { isMiniPlayerDismissed = true },
                         onOpenQuickQueues = { showRootQuickQueuesSheet = true },
                         modifier = Modifier
@@ -1606,40 +1532,28 @@ fun MelovishRootApp(manager: MusicManager) {
                 )
             }
 
-            // Continuous 1:1 FullPlayer Sheet (Zero-recomposition GPU morph driven by playerExpandProgress)
-            if (manager.currentSong != null && isPlayerSheetMounted) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .zIndex(200f)
-                ) {
-                    FullPlayerSheet(
-                        manager = manager,
-                        expandProgressProvider = { playerExpandProgress.value.coerceIn(0f, 1f) },
-                        onExpandDragDelta = { deltaFrac ->
-                            coroutineScope.launch {
-                                playerExpandProgress.snapTo((playerExpandProgress.value + deltaFrac).coerceIn(0f, 1f))
-                            }
-                        },
-                        onExpandDragEnd = { velocityY ->
-                            settlePlayerExpand(velocityY)
-                        },
-                        onDismiss = collapseFullPlayer,
-                        onGoToArtist = { artistName ->
-                            val matchingArtist = manager.parsedArtistsList.find { it.name.equals(artistName, ignoreCase = true) }
-                                ?: ArtistItem(
-                                    name = artistName,
-                                    songs = manager.allSongs.filter { it.artist.contains(artistName, ignoreCase = true) }.toImmutableList()
-                                )
-                            selectedFolder = null
-                            selectedPlaylist = null
-                            selectedAlbum = null
-                            selectedSmartCollection = null
-                            selectedArtist = matchingArtist
-                            collapseFullPlayer()
-                        }
-                    )
-                }
+            AnimatedVisibility(
+                visible = isPlayerExpanded,
+                enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.spatialSpring()) + fadeIn(tween(150)),
+                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(130)),
+                modifier = Modifier.zIndex(200f)
+            ) {
+                FullPlayerSheet(
+                    manager = manager,
+                    onDismiss = { isPlayerExpanded = false },
+                    onGoToArtist = { artistName ->
+                        val matchingArtist = manager.parsedArtistsList.find { it.name.equals(artistName, ignoreCase = true) }
+                            ?: ArtistItem(
+                                name = artistName,
+                                songs = manager.allSongs.filter { it.artist.contains(artistName, ignoreCase = true) }.toImmutableList()
+                            )
+                        selectedFolder = null
+                        selectedPlaylist = null
+                        selectedAlbum = null
+                        selectedSmartCollection = null
+                        selectedArtist = matchingArtist
+                    }
+                )
             }
 
             // All root modals stream live 1:1 drag/minimize blur progress into rootBlurTracker
@@ -1652,7 +1566,7 @@ fun MelovishRootApp(manager: MusicManager) {
                             onRestoreMiniPlayer = { isMiniPlayerDismissed = false },
                             onOpenFullPlayer = {
                                 isMiniPlayerDismissed = false
-                                expandFullPlayer()
+                                isPlayerExpanded = true
                             },
                             onDismiss = { showRootQuickQueuesSheet = false }
                         )
@@ -2220,7 +2134,7 @@ fun MelovishRootApp(manager: MusicManager) {
     }
 }
 
-// Isolated Overlay so 120Hz/165Hz+ nav-morph & player-morph progress never recompose MelovishRootApp or HomeScreen
+// Isolated Overlay so 120Hz/165Hz+ nav-morph progress never recomposes MelovishRootApp or HomeScreen
 @UnstableApi
 @Composable
 private fun DualFloatingCapsulesOverlay(
@@ -2229,9 +2143,6 @@ private fun DualFloatingCapsulesOverlay(
     showMiniPlayer: Boolean,
     showBottomNav: Boolean,
     navMorphProgressState: State<Float>,
-    playerExpandProgressProvider: () -> Float,
-    onPlayerExpandDrag: (Float) -> Unit,
-    onPlayerExpandDragEnd: (Float) -> Unit,
     onTabSelected: (String, Boolean) -> Unit,
     onExpandOrb: () -> Unit,
     onOpenFullPlayer: () -> Unit,
@@ -2243,7 +2154,6 @@ private fun DualFloatingCapsulesOverlay(
     val isCompactEnabled = manager.isCompactNavMorphEnabled
     val floatOffsetPx = with(density) { 68.dp.toPx() }
     val slideOutPx = with(density) { 82.dp.toPx() }
-    val miniLiftPx = with(density) { 38.dp.toPx() }
 
     Box(
         modifier = modifier
@@ -2252,15 +2162,13 @@ private fun DualFloatingCapsulesOverlay(
             .padding(bottom = 10.dp)
             .height(if (showBottomNav) 132.dp else 66.dp)
     ) {
-        // 1. Lower Deck: Full BottomNavBar (draw-phase graphicsLayer reads both nav & player morph -> zero recomposition)
+        // 1. Lower Deck: Full BottomNavBar (draw-phase graphicsLayer reads state -> zero recomposition)
         if (showBottomNav) {
             BottomNavBar(
                 manager = manager,
                 activeTab = activeScreen,
                 onTabSelected = { tab, focusSearch ->
-                    if (navMorphProgressState.value < 0.45f && playerExpandProgressProvider() < 0.15f) {
-                        onTabSelected(tab, focusSearch)
-                    }
+                    if (navMorphProgressState.value < 0.45f) onTabSelected(tab, focusSearch)
                 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -2268,20 +2176,17 @@ private fun DualFloatingCapsulesOverlay(
                     .padding(horizontal = 10.dp)
                     .graphicsLayer {
                         val p = navMorphProgressState.value.coerceIn(0f, 1f)
-                        val ep = playerExpandProgressProvider().coerceIn(0f, 1f)
-                        val playerFade = (1f - (ep * 2.4f)).coerceIn(0f, 1f)
                         if (isCompactEnabled) {
                             transformOrigin = TransformOrigin(0.08f, 0.5f)
                             scaleX = 1f - (0.65f * p)
                             scaleY = 1f - (0.12f * p)
-                            translationY = slideOutPx * 0.45f * ep
-                            alpha = ((1f - (p * 1.55f)).coerceIn(0f, 1f)) * playerFade
+                            alpha = (1f - (p * 1.55f)).coerceIn(0f, 1f)
                         } else {
-                            translationY = (slideOutPx * p) + (slideOutPx * 0.45f * ep)
+                            translationY = slideOutPx * p
                             val s = 1f - (0.06f * p)
                             scaleX = s
                             scaleY = s
-                            alpha = ((1f - (p * 1.35f)).coerceIn(0f, 1f)) * playerFade
+                            alpha = (1f - (p * 1.35f)).coerceIn(0f, 1f)
                         }
                     }
             )
@@ -2294,7 +2199,7 @@ private fun DualFloatingCapsulesOverlay(
                 manager = manager,
                 onClick = {
                     val orbProgress = ((navMorphProgressState.value.coerceIn(0f, 1f) - 0.20f) / 0.80f).coerceIn(0f, 1f)
-                    if (orbProgress > 0.4f && playerExpandProgressProvider() < 0.15f) {
+                    if (orbProgress > 0.4f) {
                         manager.triggerHapticFeedback(false)
                         onExpandOrb()
                     }
@@ -2304,18 +2209,16 @@ private fun DualFloatingCapsulesOverlay(
                     .padding(start = 10.dp, bottom = 2.dp)
                     .graphicsLayer {
                         val p = navMorphProgressState.value.coerceIn(0f, 1f)
-                        val ep = playerExpandProgressProvider().coerceIn(0f, 1f)
                         val orbProgress = ((p - 0.20f) / 0.80f).coerceIn(0f, 1f)
-                        val playerFade = (1f - (ep * 2.4f)).coerceIn(0f, 1f)
                         val s = 0.68f + (0.32f * orbProgress)
                         scaleX = s
                         scaleY = s
-                        alpha = orbProgress * playerFade
+                        alpha = orbProgress
                     }
             )
         }
 
-        // 3. Single Persistent MiniPlayerDock (smoothly lifts & fades out 0f -> 0.35f as FullPlayer takes over)
+        // 3. Single Persistent MiniPlayerDock (scoped padding/offset leaf)
         if (showMiniPlayer) {
             val p = navMorphProgressState.value.coerceIn(0f, 1f)
             val startPad = when {
@@ -2334,23 +2237,12 @@ private fun DualFloatingCapsulesOverlay(
                 onClick = onOpenFullPlayer,
                 onDismiss = onDismissMiniPlayer,
                 onLongClick = onOpenQuickQueues,
-                onExpandDragDelta = onPlayerExpandDrag,
-                onExpandDragEnd = onPlayerExpandDragEnd,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(start = startPad, end = endPad)
                     .offset {
                         IntOffset(0, if (showBottomNav) (-floatOffsetPx * (1f - navMorphProgressState.value.coerceIn(0f, 1f))).roundToInt() else 0)
-                    }
-                    .graphicsLayer {
-                        val ep = playerExpandProgressProvider().coerceIn(0f, 1f)
-                        val miniFade = (1f - (ep * 2.8f)).coerceIn(0f, 1f)
-                        val s = 1f + (0.05f * ep)
-                        scaleX = s
-                        scaleY = s
-                        translationY = -miniLiftPx * ep
-                        alpha = miniFade
                     }
             )
         }
