@@ -197,7 +197,7 @@ class MusicManager(val context: Context) {
     private var isContentObserverRegistered = false
     private var isAudioDeviceCallbackRegistered = false
 
-    // Debounced preference write jobs for continuous sliders
+    // Debounced preference write jobs for continuous sliders & seekbar drags
     private var glassOpacitySaveJob: Job? = null
     private var eqBandSaveJob: Job? = null
     private var bassBoostSaveJob: Job? = null
@@ -205,6 +205,7 @@ class MusicManager(val context: Context) {
     private var volumeBoostSaveJob: Job? = null
     private var monoBalanceSaveJob: Job? = null
     private var playbackSpeedSaveJob: Job? = null
+    private var savePositionJob: Job? = null
 
     // O(1) song index + bounded artwork decoder concurrency + negative art miss cache
     private val songByIdMap = ConcurrentHashMap<Long, Song>()
@@ -310,9 +311,22 @@ class MusicManager(val context: Context) {
     private var isDucked = false
     private var callEndMonitorJob: Job? = null
 
-    // Seamless Click-Free Audio Output Switcher Lock
+    // Seamless Click-Free Audio Output Switcher & Queue Transition Guards
     private var isSwitchingAudioOutput = false
     private var outputSwitchJob: Job? = null
+    private var isPreparingQueue = false
+    private var suppressNextTransitionForSongId: Long = -1L
+
+    // ReplayGain target linear volume (preserved across fades & focus gain)
+    private var currentReplayGainVolume: Float = 1.0f
+
+    private fun targetPlaybackVolume(): Float {
+        return when {
+            isDucked -> 0.25f
+            isVolumeNormalized -> currentReplayGainVolume.coerceIn(0.25f, 1.0f)
+            else -> 1.0f
+        }
+    }
 
     // Consecutive Playback Error Circuit Breaker & Idle-Aware Position Tracker
     private var consecutivePlaybackErrors = 0
@@ -579,7 +593,7 @@ class MusicManager(val context: Context) {
                     mainHandler.post {
                         if (!isReleased && sleepTimerRemainingSeconds > 0) {
                             sleepTimerRemainingSeconds += (shakeExtendMinutes * 60)
-                            if (!isDucked) player.volume = 1.0f
+                            player.volume = targetPlaybackVolume()
                             triggerHapticFeedback(true)
                             Toast.makeText(
                                 context,
@@ -625,6 +639,7 @@ class MusicManager(val context: Context) {
     var isScanningStorage by mutableStateOf(false)
     var isInitialLoading by mutableStateOf(true)
     private var hasPendingScanRequest = false
+    private var pendingForceScanRefresh = false
 
     // Lightweight version counters so Compose remember() keys never copy full lists on every frame
     var libraryVersion by mutableIntStateOf(0)
@@ -632,6 +647,8 @@ class MusicManager(val context: Context) {
     var historyVersion by mutableIntStateOf(0)
         private set
     var queueVersion by mutableIntStateOf(0)
+        private set
+    var backupRestoreVersion by mutableIntStateOf(0)
         private set
 
     // Persistent total song count to avoid the 250-to-full number jump on cold start
@@ -1645,7 +1662,9 @@ class MusicManager(val context: Context) {
                     consecutivePlaybackErrors = 0
                     shouldResumeAfterInterruption = false
                     callEndMonitorJob?.cancel()
-                    startPositionTracker()
+                    if (!isPreparingQueue) {
+                        startPositionTracker()
+                    }
                     if (isFadeOnStart && !isCrossfadeEnabled && player.currentPosition <= 1200L) {
                         triggerFadeIn(1000L)
                     }
@@ -1683,6 +1702,15 @@ class MusicManager(val context: Context) {
                     ?: playbackQueue.find { it.uri == currentUri }
                     ?: allSongs.find { it.uri == currentUri }
                 if (matched != null) {
+                    // Suppress duplicate transition fired immediately by playSong() so playCount never doubles & initialPositionMs isn't wiped
+                    if (matched.id == suppressNextTransitionForSongId &&
+                        reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+                    ) {
+                        suppressNextTransitionForSongId = -1L
+                        return
+                    }
+                    suppressNextTransitionForSongId = -1L
+
                     val song = (songByIdMap[matched.id] ?: matched)
                         .copy(isFavorite = isSongFavorite(matched.id))
                     if (currentSong?.id != song.id) clearAbLoop()
@@ -1694,14 +1722,15 @@ class MusicManager(val context: Context) {
                     updateNotification()
                     applyVolumeNormalization()
 
+                    fadeJob?.cancel()
                     isFadingOutForCrossfade = false
                     if (isCrossfadeEnabled) {
                         val fadeMs = (crossfadeDuration * 1000).toLong().coerceIn(1000L, 12000L)
                         triggerFadeIn(fadeMs)
                     } else if (isFadeOnStart) {
                         triggerFadeIn(1200L)
-                    } else if (!isVolumeNormalized && !isDucked) {
-                        player.volume = 1.0f
+                    } else {
+                        player.volume = targetPlaybackVolume()
                     }
                 }
             }
@@ -2001,8 +2030,13 @@ class MusicManager(val context: Context) {
         }
 
         if (level <= 100f) {
-            loudnessEnhancer?.setTargetGain(0)
-            loudnessEnhancer?.enabled = isVolumeNormalized
+            try {
+                loudnessEnhancer?.setTargetGain(0)
+                loudnessEnhancer?.enabled = false
+            } catch (_: Exception) {}
+            if (isVolumeNormalized) {
+                applyVolumeNormalization()
+            }
             return
         }
 
@@ -2036,6 +2070,7 @@ class MusicManager(val context: Context) {
     private fun applyVolumeNormalization() {
         val song = currentSong
         if (!isVolumeNormalized || song == null) {
+            currentReplayGainVolume = 1.0f
             if (volumeBoostLevel <= 100f) {
                 try { loudnessEnhancer?.enabled = false } catch (_: Exception) {}
             }
@@ -2088,6 +2123,7 @@ class MusicManager(val context: Context) {
     private fun applyReplayGainDb(targetDb: Float) {
         if (targetDb < -0.05f) {
             val linear = 10f.pow(targetDb / 20f).coerceIn(0.25f, 1.0f)
+            currentReplayGainVolume = linear
             if (!isDucked) player.volume = linear
             try {
                 if (volumeBoostLevel <= 100f) {
@@ -2096,6 +2132,7 @@ class MusicManager(val context: Context) {
                 }
             } catch (_: Exception) {}
         } else if (targetDb > 0.05f) {
+            currentReplayGainVolume = 1.0f
             if (!isDucked) player.volume = 1.0f
             val baseGain = (targetDb * 80).toInt().coerceIn(0, 600)
             try {
@@ -2105,6 +2142,7 @@ class MusicManager(val context: Context) {
                 }
             } catch (_: Exception) {}
         } else {
+            currentReplayGainVolume = 1.0f
             if (!isDucked) player.volume = 1.0f
             try {
                 if (volumeBoostLevel <= 100f) {
@@ -2191,7 +2229,7 @@ class MusicManager(val context: Context) {
         isSwitchingAudioOutput = true
         val savedIndex = player.currentMediaItemIndex.coerceAtLeast(0)
         val savedPos = player.currentPosition.coerceAtLeast(currentPosition)
-        val resumeVol = if (isDucked) 0.25f else player.volume.coerceIn(0.25f, 1.0f)
+        val resumeVol = targetPlaybackVolume()
 
         outputSwitchJob = managerScope.launch {
             try {
@@ -2217,11 +2255,7 @@ class MusicManager(val context: Context) {
                     delay(20L)
                     player.volume = resumeVol * (i.toFloat() / steps)
                 }
-                if (!isDucked) {
-                    if (isVolumeNormalized) applyVolumeNormalization() else player.volume = 1.0f
-                } else {
-                    player.volume = 0.25f
-                }
+                player.volume = targetPlaybackVolume()
             } finally {
                 isSwitchingAudioOutput = false
                 if (!isReleased) {
@@ -2502,9 +2536,9 @@ class MusicManager(val context: Context) {
             val stepDelay = (durationMs / steps).coerceAtLeast(15L)
             for (i in 1..steps) {
                 delay(stepDelay)
-                player.volume = i.toFloat() / steps
+                player.volume = targetPlaybackVolume() * (i.toFloat() / steps)
             }
-            if (!isDucked) player.volume = 1.0f
+            player.volume = targetPlaybackVolume()
         }
     }
 
@@ -2522,13 +2556,21 @@ class MusicManager(val context: Context) {
         }
     }
 
+    private fun cancelActiveCrossfadeAndRestoreVolume() {
+        if (isFadingOutForCrossfade || fadeJob?.isActive == true) {
+            fadeJob?.cancel()
+            isFadingOutForCrossfade = false
+            player.volume = targetPlaybackVolume()
+        }
+    }
+
     private fun startPositionTracker() {
         if (positionTrackerJob?.isActive == true) return
         positionTrackerJob = managerScope.launch {
             var saveTickCounter = 0
             var widgetTickCounter = 0
             while (isActive && isPlaying) {
-                if (!isSwitchingAudioOutput) {
+                if (!isSwitchingAudioOutput && !isPreparingQueue) {
                     val p = player.currentPosition.coerceAtLeast(0L)
                     currentPosition = p
 
@@ -2560,11 +2602,15 @@ class MusicManager(val context: Context) {
 
                         if (isCrossfadeEnabled) {
                             val fadeWindowMs = (crossfadeDuration * 1000).toLong().coerceIn(1000L, 12000L)
-                            if (remainingMs in 1..fadeWindowMs && !isFadingOutForCrossfade) {
+                            val canAdvance = player.hasNextMediaItem() ||
+                                (repeatModeState == Player.REPEAT_MODE_ALL && playbackQueue.size > 1)
+                            if (canAdvance && remainingMs in 1..fadeWindowMs && !isFadingOutForCrossfade) {
                                 isFadingOutForCrossfade = true
                                 startCrossfadeOut(fadeWindowMs)
+                            } else if (isFadingOutForCrossfade && remainingMs > fadeWindowMs + 400L) {
+                                cancelActiveCrossfadeAndRestoreVolume()
                             }
-                            if (remainingMs <= 250L && player.hasNextMediaItem()) {
+                            if (canAdvance && remainingMs <= 250L) {
                                 playNext()
                             }
                         }
@@ -2743,7 +2789,7 @@ class MusicManager(val context: Context) {
         }
     }
 
-    fun scanStorage() {
+    fun scanStorage(forceRefresh: Boolean = false) {
         if (isReleased) return
         val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             android.Manifest.permission.READ_MEDIA_AUDIO
@@ -2756,6 +2802,7 @@ class MusicManager(val context: Context) {
         }
         if (isScanningStorage) {
             hasPendingScanRequest = true
+            if (forceRefresh) pendingForceScanRefresh = true
             return
         }
         isScanningStorage = true
@@ -2904,10 +2951,14 @@ class MusicManager(val context: Context) {
 
                 withContext(Dispatchers.Main.immediate) {
                     if (isReleased) return@withContext
+                    if (forceRefresh) {
+                        favoriteSongIdsMap.clear()
+                    }
                     for (s in songList) {
                         if (s.isFavorite) favoriteSongIdsMap[s.id] = true
                     }
-                    val listHasChanged = allSongs.size != visibleSongs.size ||
+                    val listHasChanged = forceRefresh ||
+                        allSongs.size != visibleSongs.size ||
                         allSongs.size == 250 ||
                         (allSongs.isNotEmpty() && visibleSongs.isNotEmpty() && allSongs.first().id != visibleSongs.first().id)
 
@@ -2917,6 +2968,18 @@ class MusicManager(val context: Context) {
                         allSongs.clear()
                         allSongs.addAll(visibleSongs)
                         rebuildSongIndex(visibleSongs)
+                        if (forceRefresh) {
+                            // Also refresh active track & queue entries with restored playCount/favorites/metadata
+                            currentSong?.id?.let { cid ->
+                                songByIdMap[cid]?.let { currentSong = it }
+                            }
+                            if (playbackQueue.isNotEmpty()) {
+                                for (i in playbackQueue.indices) {
+                                    songByIdMap[playbackQueue[i].id]?.let { playbackQueue[i] = it }
+                                }
+                                queueVersion++
+                            }
+                        }
                         libraryVersion++
                     } else if (songByIdMap.size != allSongs.size) {
                         rebuildSongIndex(allSongs)
@@ -2949,8 +3012,10 @@ class MusicManager(val context: Context) {
                 withContext(Dispatchers.Main.immediate) {
                     isScanningStorage = false
                     if (!isReleased && hasPendingScanRequest) {
+                        val shouldForce = pendingForceScanRefresh
                         hasPendingScanRequest = false
-                        scanStorage()
+                        pendingForceScanRefresh = false
+                        scanStorage(forceRefresh = shouldForce)
                     }
                 }
             }
@@ -3038,7 +3103,9 @@ class MusicManager(val context: Context) {
         section: String,
         initialPositionMs: Long = 0L,
         preserveShuffleState: Boolean = false,
-        isAlreadyShuffled: Boolean = false
+        isAlreadyShuffled: Boolean = false,
+        autoPlay: Boolean = true,
+        recordPlay: Boolean = true
     ) {
         if (isReleased) return
         if (!preserveShuffleState && isShuffleFromTopButton) {
@@ -3071,6 +3138,7 @@ class MusicManager(val context: Context) {
             MelovishMultiQueueManager.onBeforeQueueReplaced(context, this, effectiveQueue, section)
         }
 
+        cancelActiveCrossfadeAndRestoreVolume()
         if (currentSong?.id != liveSong.id) {
             clearAbLoop()
         }
@@ -3078,29 +3146,37 @@ class MusicManager(val context: Context) {
         currentSong = liveSong
         currentPosition = initialPositionMs
         duration = liveSong.duration
-        isPlaying = true
+        isPlaying = autoPlay
         shouldResumeAfterInterruption = false
         callEndMonitorJob?.cancel()
         player.shuffleModeEnabled = false
 
-        requestAppAudioFocus()
-        startPositionTracker()
+        if (autoPlay) {
+            requestAppAudioFocus()
+        } else {
+            stopPositionTracker()
+        }
 
         currentSectionName = section
         saveLastQueueState(section, effectiveQueue)
-        saveSongPosition(liveSong.id, initialPositionMs)
+        saveSongPosition(liveSong.id, initialPositionMs, immediate = true)
         if (isWaveformSeekbarEnabled) {
             WaveformCacheEngine.prefetchQueue(context, effectiveQueue, targetIndex)
         }
 
         if (isSameQueue && targetIndex in 0 until player.mediaItemCount) {
             playSongPrepareJob?.cancel()
+            isPreparingQueue = false
+            suppressNextTransitionForSongId = liveSong.id
             MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
             player.seekTo(targetIndex, initialPositionMs)
-            if (!player.isPlaying) {
-                player.play()
+            if (autoPlay) {
+                if (!player.isPlaying) player.play()
+                startPositionTracker()
+            } else {
+                if (player.isPlaying) player.pause()
             }
-            recordSongPlayed(liveSong)
+            if (recordPlay) recordSongPlayed(liveSong)
             applyVolumeNormalization()
             updateNotification()
             return
@@ -3112,13 +3188,16 @@ class MusicManager(val context: Context) {
         MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
 
         playSongPrepareJob?.cancel()
+        isPreparingQueue = true
         playSongPrepareJob = managerScope.launch(Dispatchers.Default) {
             val mediaItems = effectiveQueue.map { buildMediaItem(it) }
 
             withContext(Dispatchers.Main.immediate) {
                 if (isReleased) return@withContext
+                suppressNextTransitionForSongId = liveSong.id
                 player.setMediaItems(mediaItems, targetIndex, initialPositionMs)
                 player.prepare()
+                isPreparingQueue = false
 
                 if (AudioEffectsManager.isLofiEnabled.value) {
                     val spd = AudioEffectsManager.lofiSpeed.floatValue
@@ -3132,13 +3211,19 @@ class MusicManager(val context: Context) {
                     player.playbackParameters = PlaybackParameters(1.0f, 1.0f)
                 }
 
-                if (isFadeOnStart && !isCrossfadeEnabled) {
-                    triggerFadeIn(1000L)
-                } else if (!isVolumeNormalized && !isDucked) {
-                    player.volume = 1.0f
+                if (autoPlay) {
+                    if (isFadeOnStart && !isCrossfadeEnabled) {
+                        triggerFadeIn(1000L)
+                    } else {
+                        player.volume = targetPlaybackVolume()
+                    }
+                    player.play()
+                    startPositionTracker()
+                } else {
+                    player.pause()
+                    player.volume = targetPlaybackVolume()
                 }
-                player.play()
-                recordSongPlayed(liveSong)
+                if (recordPlay) recordSongPlayed(liveSong)
                 applyVolumeNormalization()
                 updateNotification()
             }
@@ -3418,7 +3503,7 @@ class MusicManager(val context: Context) {
         if (player.isPlaying) {
             shouldResumeAfterInterruption = false
             callEndMonitorJob?.cancel()
-            currentSong?.let { saveSongPosition(it.id, player.currentPosition) }
+            currentSong?.let { saveSongPosition(it.id, player.currentPosition, immediate = true) }
             player.pause()
             isPlaying = false
             stopPositionTracker()
@@ -3438,6 +3523,7 @@ class MusicManager(val context: Context) {
         if (isReleased) return
         shouldResumeAfterInterruption = false
         callEndMonitorJob?.cancel()
+        cancelActiveCrossfadeAndRestoreVolume()
         clearAbLoop()
         if (player.hasNextMediaItem()) {
             val nextIdx = player.nextMediaItemIndex
@@ -3468,6 +3554,7 @@ class MusicManager(val context: Context) {
         if (isReleased) return
         shouldResumeAfterInterruption = false
         callEndMonitorJob?.cancel()
+        cancelActiveCrossfadeAndRestoreVolume()
         if (player.currentPosition > 3000L || !player.hasPreviousMediaItem()) {
             currentPosition = 0L
             player.seekTo(0L)
@@ -3493,7 +3580,13 @@ class MusicManager(val context: Context) {
 
     fun seekTo(positionMs: Long) {
         if (isReleased) return
-        currentPosition = positionMs.coerceIn(0L, duration)
+        cancelActiveCrossfadeAndRestoreVolume()
+        val maxDur = maxOf(
+            duration,
+            currentSong?.duration ?: 0L,
+            player.duration.coerceAtLeast(0L)
+        )
+        currentPosition = if (maxDur > 0L) positionMs.coerceIn(0L, maxDur) else positionMs.coerceAtLeast(0L)
         player.seekTo(currentPosition)
         currentSong?.let { saveSongPosition(it.id, currentPosition) }
         MelovishWidgetStore.syncFromManager(context, this)
@@ -3666,7 +3759,7 @@ class MusicManager(val context: Context) {
         if (minutes <= 0) {
             sleepTimerRemainingSeconds = 0
             unregisterShakeSensor()
-            player.volume = 1.0f
+            player.volume = targetPlaybackVolume()
             return
         }
         sleepTimerRemainingSeconds = minutes * 60
@@ -3677,7 +3770,7 @@ class MusicManager(val context: Context) {
         sleepTimerJob?.cancel()
         sleepTimerRemainingSeconds = 0
         unregisterShakeSensor()
-        player.volume = 1.0f
+        player.volume = targetPlaybackVolume()
         Toast.makeText(context, "Sleep timer turned off", Toast.LENGTH_SHORT).show()
     }
 
@@ -3698,13 +3791,13 @@ class MusicManager(val context: Context) {
                     sleepTimerRemainingSeconds--
                     if (sleepTimerRemainingSeconds in 1..10) {
                         val fadeFraction = (sleepTimerRemainingSeconds / 10f).coerceIn(0.05f, 1.0f)
-                        player.volume = fadeFraction
+                        player.volume = targetPlaybackVolume() * fadeFraction
                     }
                 }
                 player.pause()
                 isPlaying = false
                 stopPositionTracker()
-                player.volume = 1.0f
+                player.volume = targetPlaybackVolume()
                 updateNotification()
             } finally {
                 unregisterShakeSensor()
@@ -3760,8 +3853,10 @@ class MusicManager(val context: Context) {
         }
     }
 
-    fun saveSongPosition(songId: Long, positionMs: Long) {
-        managerScope.launch(Dispatchers.IO) {
+    fun saveSongPosition(songId: Long, positionMs: Long, immediate: Boolean = false) {
+        savePositionJob?.cancel()
+        savePositionJob = managerScope.launch(Dispatchers.IO) {
+            if (!immediate) delay(250L)
             prefs.edit()
                 .putLong("last_pos_$songId", positionMs)
                 .putLong("last_active_song_id", songId)
@@ -4590,6 +4685,17 @@ class MusicManager(val context: Context) {
         if (currentSong?.id == song.id) currentSong = updated
         libraryVersion++
 
+        // O(1) main-thread Recently Played promotion (zero full-library sort on every track change)
+        val existingHistIdx = historySongs.indexOfFirst { it.id == song.id }
+        if (existingHistIdx != -1) {
+            historySongs.removeAt(existingHistIdx)
+        }
+        historySongs.add(0, updated)
+        if (historySongs.size > 999) {
+            historySongs.removeAt(historySongs.lastIndex)
+        }
+        historyVersion++
+
         MelovishExtendedStatsEngine.recordTrackPlay(context, song.id)
 
         managerScope.launch(Dispatchers.IO) {
@@ -4598,7 +4704,6 @@ class MusicManager(val context: Context) {
                 .putLong("last_played_${song.id}", updatedTime)
                 .apply()
         }
-        refreshHistory()
     }
 
     private fun refreshHistory() {
@@ -4663,6 +4768,23 @@ class MusicManager(val context: Context) {
                     if (e is CancellationException) throw e
                 }
             }
+        }
+    }
+
+    fun savePermanentProfileFromPath(name: String, email: String, imageFilePath: String?) {
+        profileName = name
+        profileEmail = email
+        if (!imageFilePath.isNullOrBlank()) {
+            profileImagePath = imageFilePath
+        }
+        managerScope.launch(Dispatchers.IO) {
+            val editor = prefs.edit()
+                .putString("prof_name", name)
+                .putString("prof_email", email)
+            if (!imageFilePath.isNullOrBlank()) {
+                editor.putString("prof_image_path", imageFilePath)
+            }
+            editor.apply()
         }
     }
 
@@ -4841,30 +4963,60 @@ class MusicManager(val context: Context) {
 
     private fun removeDeletedSongsFromMemory(deletedSongs: List<Song>) {
         val deletedIds = deletedSongs.map { it.id }.toHashSet()
+        val wasCurrentDeleted = currentSong?.id in deletedIds
+
         deletedIds.forEach { id ->
             favoriteSongIdsMap.remove(id)
             songByIdMap.remove(id)
             noArtSongIds.remove(id)
             memoryCache.remove(id)
         }
+
+        // Keep ExoPlayer media items strictly synchronized with playbackQueue indices
+        for (i in playbackQueue.lastIndex downTo 0) {
+            if (playbackQueue[i].id in deletedIds) {
+                if (!wasCurrentDeleted) {
+                    try {
+                        if (i < player.mediaItemCount) player.removeMediaItem(i)
+                    } catch (_: Exception) {}
+                }
+                playbackQueue.removeAt(i)
+            }
+        }
+
         allSongs.removeAll { it.id in deletedIds }
         rawStorageSongs.removeAll { it.id in deletedIds }
-        playbackQueue.removeAll { it.id in deletedIds }
         historySongs.removeAll { it.id in deletedIds }
         originalSequentialQueue = originalSequentialQueue.filter { it.id !in deletedIds }
+
+        // Prune deleted song IDs from playlists so track counts stay exact
+        var playlistsModified = false
+        for (i in customPlaylists.indices) {
+            val pl = customPlaylists[i]
+            if (pl.songIds.any { it in deletedIds }) {
+                customPlaylists[i] = pl.copy(songIds = pl.songIds.filter { it !in deletedIds }.toImmutableList())
+                playlistsModified = true
+            }
+        }
+        if (playlistsModified) savePlaylists()
+
         libraryVersion++
         queueVersion++
         historyVersion++
 
-        if (currentSong?.id in deletedIds) {
+        if (wasCurrentDeleted) {
             if (playbackQueue.isNotEmpty()) {
                 playSong(playbackQueue.first(), playbackQueue.toList(), currentSectionName)
             } else {
                 player.stop()
+                player.clearMediaItems()
                 currentSong = null
                 isPlaying = false
                 stopPositionTracker()
             }
+        } else {
+            saveLastQueueState(currentSectionName, playbackQueue)
+            MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
         }
 
         totalSongsCount = allSongs.size
@@ -4879,6 +5031,183 @@ class MusicManager(val context: Context) {
     fun deleteSongFromDevice(song: Song): Boolean {
         requestDeleteSongs(listOf(song))
         return true
+    }
+
+    // =========================================================================
+    // INSTANT LIVE SETTINGS RELOAD AFTER BACKUP IMPORT (ZERO RESTART REQUIRED)
+    // =========================================================================
+
+    fun reloadAllSettingsFromPrefs(triggerScan: Boolean = true) {
+        // 1. Theme, Frosted Glass & Accent
+        themeMode = prefs.getString("theme_mode", "System") ?: "System"
+        darkThemeSubStyle = try {
+            DarkThemeSubStyle.valueOf(
+                prefs.getString("pref_dark_sub_style", DarkThemeSubStyle.AMOLED_BLACK.name)
+                    ?: DarkThemeSubStyle.AMOLED_BLACK.name
+            )
+        } catch (_: Exception) {
+            DarkThemeSubStyle.AMOLED_BLACK
+        }
+        lightThemeSubStyle = try {
+            LightThemeSubStyle.valueOf(
+                prefs.getString("pref_light_sub_style", LightThemeSubStyle.WHITE.name)
+                    ?: LightThemeSubStyle.WHITE.name
+            )
+        } catch (_: Exception) {
+            LightThemeSubStyle.WHITE
+        }
+        customFrostedHueColor = Color(prefs.getInt("pref_light_custom_hue", 0xFFE2E8F0.toInt()))
+        customDarkFrostedHueColor = Color(prefs.getInt("pref_dark_custom_hue", 0xFF2D1B36.toInt()))
+        isFrostedGlassEnabled = prefs.getBoolean("pref_frosted_enabled", true)
+        frostedGlassOpacity = prefs.getFloat("pref_frosted_opacity", 0.45f).coerceIn(0.0f, 1.0f)
+        accentColor = Color(prefs.getInt("accent_color", 0xFF00B4D8.toInt()))
+        cachedGlassBrush = null
+        cachedGlassBrushKey = Long.MIN_VALUE
+
+        // 2. Player Appearance & Navigation
+        isColorfulPlayer = prefs.getBoolean("colorful_player", true)
+        isAnimatedBackgroundEnabled = prefs.getBoolean("animated_background_enabled", true)
+        isCompactNavMorphEnabled = prefs.getBoolean("compact_nav_morph_enabled", false)
+        isPagerTransitionEnabled = prefs.getBoolean("pager_transition_enabled", true)
+        rememberedCustomTransition = try {
+            PagerTransitionEffect.valueOf(
+                prefs.getString("pager_transition_custom_saved", PagerTransitionEffect.SLIDE.name)
+                    ?: PagerTransitionEffect.SLIDE.name
+            )
+        } catch (_: Exception) {
+            PagerTransitionEffect.SLIDE
+        }
+        pagerTransitionEffect = try {
+            PagerTransitionEffect.valueOf(
+                prefs.getString("pager_transition_effect", PagerTransitionEffect.SLIDE.name)
+                    ?: PagerTransitionEffect.SLIDE.name
+            )
+        } catch (_: Exception) {
+            PagerTransitionEffect.SLIDE
+        }
+        isMusicPlayerLayoutsEnabled = prefs.getBoolean("music_player_layouts_enabled", true)
+        rememberedCustomPlayerLayout = parseMusicPlayerLayout(
+            prefs.getString(
+                "music_player_layout_custom_saved",
+                prefs.getString("music_player_layout", MusicPlayerLayout.CLASSIC.name)
+            )
+        )
+        musicPlayerLayout = if (isMusicPlayerLayoutsEnabled) {
+            parseMusicPlayerLayout(prefs.getString("music_player_layout", MusicPlayerLayout.CLASSIC.name))
+        } else {
+            MusicPlayerLayout.CLASSIC
+        }
+        defaultStartupTab = prefs.getString("default_startup_tab", "home") ?: "home"
+        isWaveformSeekbarEnabled = prefs.getBoolean("waveform_seekbar_enabled", true)
+        isReactiveGlowEnabled = prefs.getBoolean("reactive_glow_enabled", true)
+
+        // 3. View & Sort Modes
+        homeViewMode = parseGridViewMode(prefs.getString("pref_view_home", GridViewMode.LIST.name))
+        libraryFoldersViewMode = parseGridViewMode(prefs.getString("pref_view_library_folders", GridViewMode.LIST.name))
+        folderInnerViewMode = parseGridViewMode(prefs.getString("pref_view_folder_inner", GridViewMode.LIST.name))
+        artistsViewMode = parseGridViewMode(prefs.getString("pref_view_artists", GridViewMode.LIST.name))
+        artistInnerViewMode = parseGridViewMode(prefs.getString("pref_view_artist_inner", GridViewMode.LIST.name))
+        playlistInnerViewMode = parseGridViewMode(prefs.getString("pref_view_playlist_inner", GridViewMode.LIST.name))
+        filteredSongsViewMode = parseGridViewMode(prefs.getString("pref_view_filtered_songs", GridViewMode.LIST.name))
+
+        currentSortOrder = try {
+            SongSortOrder.valueOf(prefs.getString("saved_song_sort", SongSortOrder.A_TO_Z.name) ?: SongSortOrder.A_TO_Z.name)
+        } catch (_: Exception) { SongSortOrder.A_TO_Z }
+        currentFolderSortOrder = try {
+            FolderSortOrder.valueOf(prefs.getString("saved_folder_sort", FolderSortOrder.A_TO_Z.name) ?: FolderSortOrder.A_TO_Z.name)
+        } catch (_: Exception) { FolderSortOrder.A_TO_Z }
+        folderInnerSortOrder = try {
+            SongSortOrder.valueOf(prefs.getString("folder_inner_sort", SongSortOrder.A_TO_Z.name) ?: SongSortOrder.A_TO_Z.name)
+        } catch (_: Exception) { SongSortOrder.A_TO_Z }
+        artistsSortOrder = try {
+            ArtistSortOrder.valueOf(prefs.getString("pref_sort_artists", ArtistSortOrder.NAME_A_TO_Z.name) ?: ArtistSortOrder.NAME_A_TO_Z.name)
+        } catch (_: Exception) { ArtistSortOrder.NAME_A_TO_Z }
+        artistInnerSortOrder = try {
+            SongSortOrder.valueOf(prefs.getString("pref_sort_artist_inner", SongSortOrder.A_TO_Z.name) ?: SongSortOrder.A_TO_Z.name)
+        } catch (_: Exception) { SongSortOrder.A_TO_Z }
+        playlistInnerSortOrder = try {
+            SongSortOrder.valueOf(prefs.getString("playlist_inner_sort", SongSortOrder.A_TO_Z.name) ?: SongSortOrder.A_TO_Z.name)
+        } catch (_: Exception) { SongSortOrder.A_TO_Z }
+
+        // 4. Playback, Audio, Haptics & Filter Toggles
+        isHapticsEnabled = prefs.getBoolean("haptics_enabled", true)
+        isLosslessEnabled = prefs.getBoolean("lossless", true)
+        isAlwaysPlay = prefs.getBoolean("always_play_enabled", false)
+        isHeadsetAutoResumeEnabled = prefs.getBoolean("headset_auto_resume", false)
+        minDurationFilterSeconds = prefs.getInt("min_duration_filter_sec", 0)
+        rememberedMinDurationSec = prefs.getInt("saved_min_duration_sec", 15).coerceIn(1, 180)
+        isResumeFirstOnly = prefs.getBoolean("resume_first", false)
+        isFadeOnStart = prefs.getBoolean("fade_start", false)
+        isSilenceTrimmingEnabled = prefs.getBoolean("silence_trimming", false)
+        isCrossfadeEnabled = prefs.getBoolean("crossfade_enabled", false)
+        crossfadeDuration = prefs.getFloat("crossfade_duration", 2.0f)
+        isShakeToExtendEnabled = prefs.getBoolean("shake_to_extend_sleep", true)
+        shakeExtendMinutes = prefs.getInt("shake_extend_minutes", 15).coerceIn(15, 60)
+
+        isPersistPlaybackSpeed = prefs.getBoolean("persist_playback_speed", false)
+        playbackSpeed = if (isPersistPlaybackSpeed) {
+            prefs.getFloat("saved_playback_speed", 1.0f).coerceIn(0.25f, 3.0f)
+        } else {
+            1.0f
+        }
+        repeatModeState = prefs.getInt("saved_repeat_mode", Player.REPEAT_MODE_ALL)
+        isShuffleOn = prefs.getBoolean("saved_shuffle_on", false)
+        isShuffleFromTopButton = prefs.getBoolean("saved_shuffle_from_top_button", false)
+
+        // 5. Audio DSP & Hardware Equalizer
+        isVolumeNormalized = prefs.getBoolean("vol_norm", false)
+        isVolumeBoostEnabled = prefs.getBoolean("vol_boost_enabled", false)
+        rememberedVolumeBoostLevel = prefs.getFloat("saved_vol_boost_level", 120f).coerceIn(100f, 200f)
+        volumeBoostLevel = prefs.getFloat("vol_boost", 100f)
+        isMonoAudio = prefs.getBoolean("mono", false)
+        monoChannelBalance = prefs.getFloat("mono_channel_balance", 0f).coerceIn(-1f, 1f)
+        isEqEnabled = prefs.getBoolean("eq_enabled", true)
+        selectedEqPreset = prefs.getString("selected_eq_preset", "Original") ?: "Original"
+        for (i in 0 until eqBandsCount) {
+            eqBandLevels[i] = prefs.getInt("eq_band_$i", 0)
+        }
+        savedBassBand0Level = eqBandLevels[0] ?: 0
+        bassBoostPercent = prefs.getInt("bass_boost", 50)
+        virtualizerPercent = prefs.getInt("virtualizer", 30)
+        isStopBass = prefs.getBoolean("stop_bass", false)
+        isRemoveVocals = prefs.getBoolean("remove_vocals", false)
+
+        // 6. Profile, Folder Colors, Hidden/Blacklist Lists & Color Presets
+        profileName = prefs.getString("prof_name", "Bharat Bhushan") ?: "Bharat Bhushan"
+        profileEmail = prefs.getString("prof_email", "") ?: ""
+        profileImagePath = prefs.getString("prof_image_path", null)
+        loadPreferences()
+        loadColorPresets()
+
+        // 7. Apply live engine side-effects immediately
+        try {
+            player.repeatMode = repeatModeState
+            player.skipSilenceEnabled = isSilenceTrimmingEnabled
+            if (!AudioEffectsManager.isLofiEnabled.value) {
+                player.playbackParameters = PlaybackParameters(playbackSpeed, 1.0f)
+            }
+            val spatialization = if (isLosslessEnabled) {
+                C.SPATIALIZATION_BEHAVIOR_AUTO
+            } else {
+                C.SPATIALIZATION_BEHAVIOR_NEVER
+            }
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .setUsage(C.USAGE_MEDIA)
+                    .setSpatializationBehavior(spatialization)
+                    .build(),
+                false
+            )
+            AudioEffectsManager.visualizerProcessor.enabled = isPlaying && isReactiveGlowEnabled
+        } catch (_: Exception) {}
+
+        updateAudioEffectsState()
+        backupRestoreVersion++
+        if (triggerScan) {
+            scanStorage(forceRefresh = true)
+        }
+        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     // =========================================================================
@@ -5175,7 +5504,7 @@ class MusicManager(val context: Context) {
                 ArtistDataManager.saveData()
             }
 
-            scanStorage()
+            scanStorage(forceRefresh = true)
             true
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -5489,6 +5818,14 @@ class MusicManager(val context: Context) {
         mediaStoreObserverDebounceJob?.cancel()
         playSongPrepareJob?.cancel()
         hideAudioSyncJob?.cancel()
+        savePositionJob?.cancel()
+        glassOpacitySaveJob?.cancel()
+        eqBandSaveJob?.cancel()
+        bassBoostSaveJob?.cancel()
+        virtualizerSaveJob?.cancel()
+        volumeBoostSaveJob?.cancel()
+        monoBalanceSaveJob?.cancel()
+        playbackSpeedSaveJob?.cancel()
         unregisterShakeSensor()
         AudioEffectsManager.onPlaybackSpeedChangeRequested = null
         ListeningStatsManager.onPlaybackStateChanged(false)
