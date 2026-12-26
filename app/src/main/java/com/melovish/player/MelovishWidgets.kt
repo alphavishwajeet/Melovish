@@ -1,5 +1,8 @@
 package com.melovish.player
 
+import android.app.Activity
+import android.app.Application
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
@@ -7,6 +10,7 @@ import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -26,6 +30,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.UserManager
 import android.text.TextPaint
 import android.text.TextUtils
@@ -142,8 +147,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -190,7 +197,7 @@ internal fun safeWidgetPrefs(context: Context, name: String): SharedPreferences?
 }
 
 // =========================================================================
-// 📌 MELOVISH WIDGET ENGINE v5 — ENUMS & PER-WIDGET CONFIGURATION MODEL
+// 📌 MELOVISH WIDGET ENGINE v6 — ENUMS & PER-WIDGET CONFIGURATION MODEL
 // =========================================================================
 
 enum class WidgetSlotKind(val shortLabel: String, val displayName: String) {
@@ -402,7 +409,6 @@ internal data class UnifiedCardSpec(
     val showVolOnHero: Boolean,
     val showQueueOnHero: Boolean,
     val queueCountOnHero: Int,
-    // Always 1 GlanceBox per button (zero split ripples!) and <= 9 total slots
     val edgeArtSlots: Int,
     val edgeTotalSlots: Int
 )
@@ -456,24 +462,25 @@ internal fun resolveUnifiedCardSpec(
 }
 
 // =========================================================================
-// 📌 UNIFIED SHARED CANVAS RENDERER (100% STUDIO <-> HOME SCREEN PARITY)
+// 📌 CRYSTAL-CLEAR NATIVE-DPI UNIFIED CANVAS RENDERER (ZERO HERO BLUR!)
 // =========================================================================
 
 internal object MelovishWidgetRenderer {
 
-    private val staticCardCache = object : LruCache<String, Bitmap>(3584) {
+    // KB-bounded caches sized for native-DPI cards, trimmed aggressively under memory pressure
+    private val staticCardCache = object : LruCache<String, Bitmap>(12288) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
-    private val plateCache = object : LruCache<String, Bitmap>(2048) {
+    private val plateCache = object : LruCache<String, Bitmap>(6144) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
-    private val heroArtCache = object : LruCache<String, Bitmap>(1536) {
+    private val heroArtCache = object : LruCache<String, Bitmap>(4096) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
-    private val blurredBackdropCache = object : LruCache<String, Bitmap>(256) {
+    private val blurredBackdropCache = object : LruCache<String, Bitmap>(512) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
-    private val glyphCache = object : LruCache<String, Bitmap>(1024) {
+    private val glyphCache = object : LruCache<String, Bitmap>(2048) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
@@ -533,11 +540,11 @@ internal object MelovishWidgetRenderer {
                 }
                 level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
                     level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
-                    staticCardCache.trimToSize(1024)
-                    plateCache.trimToSize(512)
-                    heroArtCache.trimToSize(384)
+                    staticCardCache.trimToSize(2048)
+                    plateCache.trimToSize(1024)
+                    heroArtCache.trimToSize(768)
                     blurredBackdropCache.trimToSize(128)
-                    glyphCache.trimToSize(512)
+                    glyphCache.trimToSize(768)
                 }
             }
         } catch (_: Throwable) {}
@@ -545,6 +552,10 @@ internal object MelovishWidgetRenderer {
 
     private fun safeFallbackBitmap(): Bitmap {
         return Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun quantizeGlyphPx(px: Float): Int {
+        return ((ceil(px.toDouble()).toInt() + 7) / 8 * 8).coerceIn(48, 224)
     }
 
     fun resolveTintArgb(cfg: WidgetInstanceConfig, snap: MelovishWidgetSnapshot): Int {
@@ -560,14 +571,12 @@ internal object MelovishWidgetRenderer {
         val hsv = FloatArray(3)
         AndroidColor.colorToHSV(argb, hsv)
         if (isDarkSurface) {
-            // Keep accents luminous and crisp on dark frosted glass
             hsv[2] = hsv[2].coerceAtLeast(0.84f)
             if (hsv[0] in 210f..275f) {
                 hsv[1] = hsv[1].coerceAtMost(0.76f)
                 hsv[2] = hsv[2].coerceAtLeast(0.92f)
             }
         } else {
-            // Deepen bright yellows/cyans/pastels so badges & active icons stay sharp on light glass
             hsv[2] = hsv[2].coerceAtMost(0.50f)
             hsv[1] = hsv[1].coerceAtLeast(0.60f)
         }
@@ -664,12 +673,19 @@ internal object MelovishWidgetRenderer {
         )
     }
 
+    /**
+     * Native-DPI Crystal-Clear Unified Renderer:
+     * Renders at true device screen density (bounded safely inside Android's 6*W*H RemoteViews
+     * memory cap) and returns an immutable Bitmap for fast zero-copy ashmem Binder transfer.
+     */
     fun renderUnifiedCard(
         cardWDp: Float,
         cardHDp: Float,
         cfg: WidgetInstanceConfig,
         snap: MelovishWidgetSnapshot,
         artBitmap: Bitmap?,
+        displayDensity: Float = 2.75f,
+        maxBudgetPx: Float = 860_000f,
         isStudioPreview: Boolean = false
     ): Bitmap {
         return try {
@@ -677,12 +693,18 @@ internal object MelovishWidgetRenderer {
             val safeHDp = cardHDp.coerceIn(36f, 680f)
             val aspect = (safeWDp / safeHDp).coerceIn(0.42f, 5.5f)
 
-            val maxPx = if (isStudioPreview) 260_000f else 132_000f
-            val boost = if (isStudioPreview) 2.15f else 1.72f
-            val targetArea = (safeWDp * boost) * (safeHDp * boost)
-            val clampedArea = targetArea.coerceIn(38_000f, maxPx)
-            val w = sqrt(clampedArea * aspect).roundToInt().coerceIn(180, if (isStudioPreview) 760 else 540)
-            val h = (w / aspect).roundToInt().coerceIn(64, if (isStudioPreview) 760 else 520)
+            val targetDensity = displayDensity.coerceIn(2.0f, 3.25f)
+            val maxSide = if (isStudioPreview) 1080 else 1040
+            val capArea = if (isStudioPreview) 760_000f else maxBudgetPx.coerceIn(260_000f, 920_000f)
+
+            var w = (safeWDp * targetDensity).roundToInt().coerceIn(240, maxSide)
+            var h = (safeHDp * targetDensity).roundToInt().coerceIn(88, maxSide)
+            val area = w.toFloat() * h.toFloat()
+            if (area > capArea) {
+                val scale = sqrt(capArea / area)
+                w = (w * scale).roundToInt().coerceIn(240, maxSide)
+                h = (h * scale).roundToInt().coerceIn(88, maxSide)
+            }
 
             val spec = resolveUnifiedCardSpec(safeWDp, safeHDp, cfg, snap)
             val palette = resolvePalette(cfg, snap)
@@ -696,8 +718,8 @@ internal object MelovishWidgetRenderer {
                 WidgetLayoutTemplate.MINIMAL_STACK -> { refW = 300f; refH = 152f }
                 else -> { refW = 310f; refH = 160f }
             }
-            val unit = minOf(h / refH, w / refW).coerceAtLeast(0.45f)
-            val cornerPx = (cfg.cornerRadiusDp.coerceIn(6, 36) * unit).coerceIn(6f, minOf(w, h) * 0.49f)
+            val unit = minOf(h / refH, w / refW).coerceAtLeast(0.55f)
+            val cornerPx = (cfg.cornerRadiusDp.coerceIn(6, 36) * unit).coerceIn(8f, minOf(w, h) * 0.49f)
 
             val artToken = safeArt?.let { "${snap.songId}_${System.identityHashCode(it)}" } ?: "none"
             val upNextToken = if (spec.showQueueOnHero) {
@@ -705,7 +727,7 @@ internal object MelovishWidgetRenderer {
             } else ""
 
             val staticKey = buildString(160) {
-                append("v5|").append(w).append('|').append(h).append('|').append(spec.effectiveLayout.ordinal)
+                append("v6|").append(w).append('|').append(h).append('|').append(spec.effectiveLayout.ordinal)
                 append('|').append(spec.edgeArtSlots).append('|').append(spec.edgeTotalSlots)
                 append('|').append(cfg.artFitMode.ordinal).append('|').append(cfg.artShape.ordinal)
                 append('|').append(cfg.surfaceStyle.ordinal).append('|').append(cfg.backdropMode.ordinal)
@@ -744,15 +766,36 @@ internal object MelovishWidgetRenderer {
                 staticCardCache.put(staticKey, staticLayer)
             }
 
-            val out = staticLayer.copy(Bitmap.Config.ARGB_8888, true) ?: staticLayer
-            val dc = AndroidCanvas(out)
+            val work = staticLayer.copy(Bitmap.Config.ARGB_8888, true) ?: staticLayer
+            val dc = AndroidCanvas(work)
             when (spec.effectiveLayout) {
                 WidgetLayoutTemplate.LIQUID_PILL -> drawLiquidPillDynamic(dc, w, h, unit, cfg, snap, palette, spec)
                 WidgetLayoutTemplate.HERO_POSTER -> drawHeroPosterDynamic(dc, w, h, unit, cfg, snap, palette, spec)
                 WidgetLayoutTemplate.MINIMAL_STACK -> drawMinimalStackDynamic(dc, w, h, unit, cfg, snap, palette)
                 else -> drawEdgeArtCardDynamic(dc, w, h, unit, cfg, snap, palette, spec)
             }
-            out
+
+            // Produce an immutable Bitmap for RemoteViews so Android uses zero-copy ashmem Binder transfer
+            if (!isStudioPreview) {
+                val immutable = try {
+                    work.copy(Bitmap.Config.ARGB_8888, false)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (immutable != null && immutable !== work) {
+                    if (work !== staticLayer && !work.isRecycled) {
+                        try { work.recycle() } catch (_: Throwable) {}
+                    }
+                    immutable
+                } else {
+                    work
+                }
+            } else {
+                work
+            }
+        } catch (_: OutOfMemoryError) {
+            clearArtCaches()
+            safeFallbackBitmap()
         } catch (_: Throwable) {
             safeFallbackBitmap()
         }
@@ -760,9 +803,6 @@ internal object MelovishWidgetRenderer {
 
     // ---------------------------------------------------------------------
     // 1. EDGE ART CARD (3 Equal Vertical Bands + Seamless Edge-to-Edge Fade)
-    //    Row 0 (0..33.3%): Title + Source + Single Heart Box (rightmost slot)
-    //    Row 1 (33.3..66.7%): Progress Bar (50% H) + Timestamps
-    //    Row 2 (66.7..100%): Single-Box Transport Controls centered at 83.3% H
     // ---------------------------------------------------------------------
 
     private fun edgeDeckLeftPx(w: Int, spec: UnifiedCardSpec): Float {
@@ -788,7 +828,6 @@ internal object MelovishWidgetRenderer {
 
         if (cfg.showArtwork && spec.edgeArtSlots > 0) {
             if (isEdge) {
-                // Seamless horizontal fade melting into frosted glass (matches Hero Poster polish!)
                 val fadeW = (deckLeft + pad * 0.90f).coerceIn(h * 0.72f, w * 0.56f).roundToInt().coerceAtLeast(60)
                 val sideBmp = renderEdgeSideArt(
                     artBitmap = safeArt,
@@ -826,13 +865,13 @@ internal object MelovishWidgetRenderer {
         val showSrc = cfg.showSourcePill && h >= 100f
         val showArtist = h >= 76f
 
-        val srcSize = (9.4f * unit).coerceIn(9f, 22f)
-        val titleSize = (cfg.titleFontSp * 1.05f * unit).coerceIn(13f, 44f)
-        val artistSize = ((cfg.titleFontSp - 3.5f) * 1.01f * unit).coerceIn(10f, 30f)
+        val srcSize = (9.4f * unit).coerceIn(10f, 38f)
+        val titleSize = (cfg.titleFontSp * 1.05f * unit).coerceIn(14f, 76f)
+        val artistSize = ((cfg.titleFontSp - 3.5f) * 1.01f * unit).coerceIn(11f, 52f)
 
-        val srcP = makeTextPaint(palette.accent.toArgb(), srcSize, boldTypeface, palette.isDarkTextSurface)
-        val titleP = makeTextPaint(palette.textPrimary.toArgb(), titleSize, boldTypeface, palette.isDarkTextSurface)
-        val artistP = makeTextPaint(palette.textSecondary.toArgb(), artistSize, regularTypeface, palette.isDarkTextSurface)
+        val srcP = makeTextPaint(palette.accent.toArgb(), srcSize, boldTypeface, unit, palette.isDarkTextSurface)
+        val titleP = makeTextPaint(palette.textPrimary.toArgb(), titleSize, boldTypeface, unit, palette.isDarkTextSurface)
+        val artistP = makeTextPaint(palette.textSecondary.toArgb(), artistSize, regularTypeface, unit, palette.isDarkTextSurface)
 
         val lineGap = 2.8f * unit
         val blockH = (if (showSrc) textHeight(srcP) + lineGap * 0.6f else 0f) +
@@ -866,33 +905,31 @@ internal object MelovishWidgetRenderer {
         val deckW = (w - deckLeft).coerceAtLeast(40f)
         val slotW = w.toFloat() / spec.edgeTotalSlots.coerceAtLeast(1).toFloat()
 
-        // Locked to 3 Equal Vertical Rows (0..33.3%, 33.3..66.7%, 66.7..100%) -> 1 Centered Ripple!
         val barCenterY = h * 0.50f
         val ctrlTop = h * 0.6667f
         val ctrlH = (h - ctrlTop).coerceAtLeast(22f)
-        val ctrlCenterY = ctrlTop + ctrlH * 0.50f // Exact 83.33% H = center of Row 2!
+        val ctrlCenterY = ctrlTop + ctrlH * 0.50f
 
         val btnCount = if (cfg.showShuffleRepeat) 5 else 3
         val cs = computeProportionalControlsPx(cfg, palette.isPlayCapsule, deckW, ctrlH * 0.90f, btnCount, unit)
 
-        // Heart centered at exact center of rightmost slot in Row 0 (y = 18.5% H)
         if (cfg.showFavorite) {
             val heartSz = cs.heartPx.coerceAtMost(h * 0.28f)
             val heartGlyph = if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF
             val heartTint = if (snap.isFavorite) 0xFFFF2A55.toInt() else palette.textSecondary.toArgb()
+            val gPx = quantizeGlyphPx(heartSz)
             val heartBmp = renderControlGlyph(
                 glyph = heartGlyph,
                 controlStyle = cfg.controlStyle,
                 tintArgb = heartTint,
-                widthPx = 56,
-                heightPx = 56,
+                widthPx = gPx,
+                heightPx = gPx,
                 glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
             )
             val heartCx = w - slotW * 0.50f
             stampCentered(c, heartBmp, heartCx, h * 0.185f, heartSz, heartSz)
         }
 
-        // Progress Bar centered at 50% height + optional Timestamps
         if (cfg.showProgressBar) {
             val barLeft = if (cfg.showArtwork) deckLeft + pad * 0.30f else pad
             val barRight = w - pad
@@ -912,8 +949,8 @@ internal object MelovishWidgetRenderer {
                 )
                 val spaceBelowBar = (ctrlCenterY - cs.playHPx * 0.5f) - (barTop + barH)
                 if (cfg.showTimestamps && spaceBelowBar >= 11f * unit) {
-                    val tsSize = (8.8f * unit).coerceIn(8f, 18f)
-                    val tsP = makeTextPaint(palette.textSecondary.toArgb(), tsSize, semiBoldTypeface, palette.isDarkTextSurface)
+                    val tsSize = (8.8f * unit).coerceIn(9f, 34f)
+                    val tsP = makeTextPaint(palette.textSecondary.toArgb(), tsSize, semiBoldTypeface, unit, palette.isDarkTextSurface)
                     val tsY = barTop + barH + 2f * unit
                     val barW = barRight - barLeft
                     drawEllipsizedText(c, formatWidgetTime(snap.positionMs), barLeft, tsY, barW * 0.48f, tsP)
@@ -924,7 +961,6 @@ internal object MelovishWidgetRenderer {
             }
         }
 
-        // Transport Controls centered at exact [deckLeft .. w] equal column centers in Row 2!
         drawTransportControlRow(
             c = c,
             left = deckLeft,
@@ -939,7 +975,7 @@ internal object MelovishWidgetRenderer {
     }
 
     // ---------------------------------------------------------------------
-    // 2. LIQUID PILL (4×1 Slim Bar — Supports Seamless Edge-to-Edge Fade!)
+    // 2. LIQUID PILL (4×1 Slim Bar — Native DPI + Seamless Edge-to-Edge Fade)
     // ---------------------------------------------------------------------
 
     private fun drawLiquidPillStatic(
@@ -991,10 +1027,10 @@ internal object MelovishWidgetRenderer {
         }
 
         val textMaxW = (splitX - textLeft - pad * 0.35f).coerceAtLeast(30f)
-        val titleSize = (cfg.titleFontSp * 0.96f * unit).coerceIn(12f, 34f)
-        val artistSize = ((cfg.titleFontSp - 4f) * 0.94f * unit).coerceIn(9.5f, 24f)
-        val titleP = makeTextPaint(palette.textPrimary.toArgb(), titleSize, boldTypeface, palette.isDarkTextSurface)
-        val artistP = makeTextPaint(palette.textSecondary.toArgb(), artistSize, regularTypeface, palette.isDarkTextSurface)
+        val titleSize = (cfg.titleFontSp * 0.96f * unit).coerceIn(13f, 60f)
+        val artistSize = ((cfg.titleFontSp - 4f) * 0.94f * unit).coerceIn(10f, 44f)
+        val titleP = makeTextPaint(palette.textPrimary.toArgb(), titleSize, boldTypeface, unit, palette.isDarkTextSurface)
+        val artistP = makeTextPaint(palette.textSecondary.toArgb(), artistSize, regularTypeface, unit, palette.isDarkTextSurface)
 
         val showBar = cfg.showProgressBar && h >= 76f
         val barReserve = if (showBar) 10f * unit else 0f
@@ -1064,37 +1100,42 @@ internal object MelovishWidgetRenderer {
         val primaryArgb = palette.textPrimary.toArgb()
         val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
 
+        val secPx = quantizeGlyphPx(cs.secondaryPx)
+        val skipPx = quantizeGlyphPx(cs.skipPx)
+        val playWPx = quantizeGlyphPx(cs.playWPx)
+        val playHPx = quantizeGlyphPx(cs.playHPx)
+
         var idx = 0
         if (spec.showFavOnPill) {
             val cx = splitX + (idx + 0.5f) * slotW
             val heartTint = if (snap.isFavorite) 0xFFFF2A55.toInt() else palette.textSecondary.toArgb()
             val heartBmp = renderControlGlyph(
                 if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-                cfg.controlStyle, heartTint, 56, 56,
+                cfg.controlStyle, heartTint, secPx, secPx,
                 glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
             )
             stampCentered(c, heartBmp, cx, cy, cs.secondaryPx, cs.secondaryPx)
             idx++
         }
-        val prevBmp = renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, 56, 56)
+        val prevBmp = renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, skipPx, skipPx)
         stampCentered(c, prevBmp, splitX + (idx + 0.5f) * slotW, cy, cs.skipPx, cs.skipPx)
         idx++
 
         val playBmp = renderControlGlyph(
             playGlyph, cfg.controlStyle, palette.playFgArgb,
-            widthPx = if (palette.isPlayCapsule) 92 else 68, heightPx = 68,
+            widthPx = playWPx, heightPx = playHPx,
             bgArgb = palette.playBgArgb, ringArgb = palette.playRingArgb,
             glowArgb = palette.playGlowArgb, isCapsule = palette.isPlayCapsule
         )
         stampCentered(c, playBmp, splitX + (idx + 0.5f) * slotW, cy, cs.playWPx, cs.playHPx)
         idx++
 
-        val nextBmp = renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, 56, 56)
+        val nextBmp = renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, skipPx, skipPx)
         stampCentered(c, nextBmp, splitX + (idx + 0.5f) * slotW, cy, cs.skipPx, cs.skipPx)
     }
 
     // ---------------------------------------------------------------------
-    // 3. HERO POSTER (4×6 Tall — Seamless Alpha Dissolve + Per-Widget Queue)
+    // 3. HERO POSTER (4×6 Tall — Crystal-Clear Native HD Cover & Crisp Deck)
     // ---------------------------------------------------------------------
 
     private fun drawHeroPosterStatic(
@@ -1124,7 +1165,7 @@ internal object MelovishWidgetRenderer {
                 )
                 c.drawBitmap(heroBmp, null, RectF(0f, 0f, w.toFloat(), artH), bitmapPaint)
                 val pillH = 22f * unit
-                val pillP = makeTextPaint(0xFFFFFFFF.toInt(), (9.5f * unit).coerceIn(9f, 20f), boldTypeface, true)
+                val pillP = makeTextPaint(0xFFFFFFFF.toInt(), (9.5f * unit).coerceIn(10f, 36f), boldTypeface, unit, true)
                 if (cfg.showSourcePill) {
                     drawHeroBadgePill(c, "▶ ${cfg.shortSourceChip()}", pad, pad * 0.85f, pillH, pillP, alignRight = false, maxW = w * 0.48f)
                 }
@@ -1161,9 +1202,9 @@ internal object MelovishWidgetRenderer {
         val textMaxW = (textRight - pad).coerceAtLeast(40f)
 
         val showDeckSrc = cfg.showSourcePill && (!cfg.showArtwork || !isEdge)
-        val srcP = makeTextPaint(palette.accent.toArgb(), (9.5f * unit).coerceIn(9f, 20f), boldTypeface, palette.isDarkTextSurface)
-        val titleP = makeTextPaint(palette.textPrimary.toArgb(), (cfg.titleFontSp * 1.04f * unit).coerceIn(13f, 42f), boldTypeface, palette.isDarkTextSurface)
-        val artistP = makeTextPaint(palette.textSecondary.toArgb(), ((cfg.titleFontSp - 4f) * 1.0f * unit).coerceIn(10f, 28f), regularTypeface, palette.isDarkTextSurface)
+        val srcP = makeTextPaint(palette.accent.toArgb(), (9.5f * unit).coerceIn(10f, 36f), boldTypeface, unit, palette.isDarkTextSurface)
+        val titleP = makeTextPaint(palette.textPrimary.toArgb(), (cfg.titleFontSp * 1.04f * unit).coerceIn(14f, 76f), boldTypeface, unit, palette.isDarkTextSurface)
+        val artistP = makeTextPaint(palette.textSecondary.toArgb(), ((cfg.titleFontSp - 4f) * 1.0f * unit).coerceIn(11f, 52f), regularTypeface, unit, palette.isDarkTextSurface)
 
         val gap = 3f * unit
         val blockH = (if (showDeckSrc) textHeight(srcP) + gap else 0f) + textHeight(titleP) + gap + textHeight(artistP)
@@ -1179,8 +1220,8 @@ internal object MelovishWidgetRenderer {
         if (spec.showQueueOnHero && spec.queueCountOnHero > 0) {
             val queueStartBand = 2 + (if (spec.showVolOnHero) 1 else 0)
             val pillBgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.pillBg.toArgb() }
-            val qAccentP = makeTextPaint(palette.accent.toArgb(), (10f * unit).coerceIn(9f, 20f), boldTypeface, palette.isDarkTextSurface)
-            val qTextP = makeTextPaint(palette.textPrimary.toArgb(), (10.5f * unit).coerceIn(9.5f, 22f), semiBoldTypeface, palette.isDarkTextSurface)
+            val qAccentP = makeTextPaint(palette.accent.toArgb(), (10f * unit).coerceIn(10f, 36f), boldTypeface, unit, palette.isDarkTextSurface)
+            val qTextP = makeTextPaint(palette.textPrimary.toArgb(), (10.5f * unit).coerceIn(10f, 38f), semiBoldTypeface, unit, palette.isDarkTextSurface)
             val tracks = snap.upNextTracks.take(spec.queueCountOnHero)
             tracks.forEachIndexed { idx, tr ->
                 val bTop = deckTop + (queueStartBand + idx) * bandH
@@ -1223,9 +1264,10 @@ internal object MelovishWidgetRenderer {
         if (cfg.showFavorite) {
             val heartSz = cs.heartPx.coerceAtMost(titleZoneH * 0.85f)
             val heartTint = if (snap.isFavorite) 0xFFFF2A55.toInt() else palette.textSecondary.toArgb()
+            val gPx = quantizeGlyphPx(heartSz)
             val heartBmp = renderControlGlyph(
                 if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-                cfg.controlStyle, heartTint, 56, 56,
+                cfg.controlStyle, heartTint, gPx, gPx,
                 bgArgb = palette.pillBg.toArgb(),
                 glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
             )
@@ -1247,8 +1289,8 @@ internal object MelovishWidgetRenderer {
                 seed = snap.songId
             )
             if (cfg.showTimestamps) {
-                val tsSize = (8.8f * unit).coerceIn(8f, 18f)
-                val tsP = makeTextPaint(palette.textSecondary.toArgb(), tsSize, semiBoldTypeface, palette.isDarkTextSurface)
+                val tsSize = (8.8f * unit).coerceIn(9f, 34f)
+                val tsP = makeTextPaint(palette.textSecondary.toArgb(), tsSize, semiBoldTypeface, unit, palette.isDarkTextSurface)
                 val tsY = barZoneTop + barH + 2.5f * unit
                 val barW = (w - pad * 2f).coerceAtLeast(40f)
                 drawEllipsizedText(c, formatWidgetTime(snap.positionMs), pad, tsY, barW * 0.45f, tsP)
@@ -1274,8 +1316,9 @@ internal object MelovishWidgetRenderer {
             val volTop = deckTop + bandH * 2f
             val volCy = volTop + bandH * 0.50f
             val btnSz = (24f * unit).coerceAtMost(bandH * 0.78f)
-            val downBmp = renderControlGlyph(WidgetVectorGlyph.VOL_DOWN, cfg.controlStyle, palette.textSecondary.toArgb(), 48, 48, bgArgb = palette.pillBg.toArgb())
-            val upBmp = renderControlGlyph(WidgetVectorGlyph.VOL_UP, cfg.controlStyle, palette.textSecondary.toArgb(), 48, 48, bgArgb = palette.pillBg.toArgb())
+            val vPx = quantizeGlyphPx(btnSz)
+            val downBmp = renderControlGlyph(WidgetVectorGlyph.VOL_DOWN, cfg.controlStyle, palette.textSecondary.toArgb(), vPx, vPx, bgArgb = palette.pillBg.toArgb())
+            val upBmp = renderControlGlyph(WidgetVectorGlyph.VOL_UP, cfg.controlStyle, palette.textSecondary.toArgb(), vPx, vPx, bgArgb = palette.pillBg.toArgb())
             stampCentered(c, downBmp, w * 0.10f, volCy, btnSz, btnSz)
             stampCentered(c, upBmp, w * 0.90f, volCy, btnSz, btnSz)
 
@@ -1297,7 +1340,7 @@ internal object MelovishWidgetRenderer {
     }
 
     // ---------------------------------------------------------------------
-    // 4. MINIMAL STACK (3 Equal Vertical Bands -> Single Centered Ripples!)
+    // 4. MINIMAL STACK (3 Equal Vertical Bands -> Native Crisp Vectors)
     // ---------------------------------------------------------------------
 
     private fun drawMinimalStackStatic(
@@ -1316,9 +1359,9 @@ internal object MelovishWidgetRenderer {
         val showSrc = cfg.showSourcePill && h >= 100f
         val showArtist = h >= 72f
 
-        val srcP = makeTextPaint(palette.accent.toArgb(), (9.5f * unit).coerceIn(9f, 20f), boldTypeface, palette.isDarkTextSurface)
-        val titleP = makeTextPaint(palette.textPrimary.toArgb(), (cfg.titleFontSp * 1.10f * unit).coerceIn(13f, 44f), boldTypeface, palette.isDarkTextSurface)
-        val artistP = makeTextPaint(palette.textSecondary.toArgb(), ((cfg.titleFontSp - 4f) * 1.0f * unit).coerceIn(10f, 28f), regularTypeface, palette.isDarkTextSurface)
+        val srcP = makeTextPaint(palette.accent.toArgb(), (9.5f * unit).coerceIn(10f, 36f), boldTypeface, unit, palette.isDarkTextSurface)
+        val titleP = makeTextPaint(palette.textPrimary.toArgb(), (cfg.titleFontSp * 1.10f * unit).coerceIn(14f, 76f), boldTypeface, unit, palette.isDarkTextSurface)
+        val artistP = makeTextPaint(palette.textSecondary.toArgb(), ((cfg.titleFontSp - 4f) * 1.0f * unit).coerceIn(11f, 52f), regularTypeface, unit, palette.isDarkTextSurface)
 
         val gap = 3.0f * unit
         val blockH = (if (showSrc) textHeight(srcP) + gap * 0.7f else 0f) +
@@ -1364,7 +1407,6 @@ internal object MelovishWidgetRenderer {
             )
         }
 
-        // Exact 66.7..100% height centered at 83.3% H matching single-row Glance buttons!
         val ctrlTop = h * 0.6667f
         val ctrlH = (h - ctrlTop).coerceAtLeast(22f)
         val ctrlCy = ctrlTop + ctrlH * 0.50f
@@ -1377,36 +1419,41 @@ internal object MelovishWidgetRenderer {
         val accentArgb = palette.accent.toArgb()
         val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
 
+        val secPx = quantizeGlyphPx(cs.secondaryPx)
+        val skipPx = quantizeGlyphPx(cs.skipPx)
+        val playWPx = quantizeGlyphPx(cs.playWPx)
+        val playHPx = quantizeGlyphPx(cs.playHPx)
+
         var idx = 0
         if (cfg.showFavorite) {
             val heartTint = if (snap.isFavorite) 0xFFFF2A55.toInt() else secondaryArgb
             val heartBmp = renderControlGlyph(
                 if (snap.isFavorite) WidgetVectorGlyph.HEART_ON else WidgetVectorGlyph.HEART_OFF,
-                cfg.controlStyle, heartTint, 56, 56,
+                cfg.controlStyle, heartTint, secPx, secPx,
                 glowArgb = if (snap.isFavorite) 0xFFFF2A55.toInt() else null
             )
             stampCentered(c, heartBmp, (idx + 0.5f) * slotW, ctrlCy, cs.secondaryPx, cs.secondaryPx)
             idx++
         }
-        val prevBmp = renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, 56, 56)
+        val prevBmp = renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, skipPx, skipPx)
         stampCentered(c, prevBmp, (idx + 0.5f) * slotW, ctrlCy, cs.skipPx, cs.skipPx)
         idx++
 
         val playBmp = renderControlGlyph(
             playGlyph, cfg.controlStyle, palette.playFgArgb,
-            widthPx = if (palette.isPlayCapsule) 92 else 68, heightPx = 68,
+            widthPx = playWPx, heightPx = playHPx,
             bgArgb = palette.playBgArgb, ringArgb = palette.playRingArgb,
             glowArgb = palette.playGlowArgb, isCapsule = palette.isPlayCapsule
         )
         stampCentered(c, playBmp, (idx + 0.5f) * slotW, ctrlCy, cs.playWPx, cs.playHPx)
         idx++
 
-        val nextBmp = renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, 56, 56)
+        val nextBmp = renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, skipPx, skipPx)
         stampCentered(c, nextBmp, (idx + 0.5f) * slotW, ctrlCy, cs.skipPx, cs.skipPx)
         idx++
 
         if (cfg.showShuffleRepeat) {
-            val shufBmp = renderControlGlyph(WidgetVectorGlyph.SHUFFLE, cfg.controlStyle, if (snap.isShuffleOn) accentArgb else secondaryArgb, 52, 52)
+            val shufBmp = renderControlGlyph(WidgetVectorGlyph.SHUFFLE, cfg.controlStyle, if (snap.isShuffleOn) accentArgb else secondaryArgb, secPx, secPx)
             stampCentered(c, shufBmp, (idx + 0.5f) * slotW, ctrlCy, cs.secondaryPx, cs.secondaryPx)
         }
     }
@@ -1457,7 +1504,7 @@ internal object MelovishWidgetRenderer {
         )
     }
 
-    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
 
     private fun stampCentered(c: AndroidCanvas, bmp: Bitmap, cx: Float, cy: Float, w: Float, h: Float) {
         if (bmp.isRecycled) return
@@ -1483,31 +1530,36 @@ internal object MelovishWidgetRenderer {
         val playGlyph = if (snap.isPlaying) WidgetVectorGlyph.PAUSE else WidgetVectorGlyph.PLAY
         val repeatGlyph = if (snap.repeatMode == Player.REPEAT_MODE_ONE) WidgetVectorGlyph.REPEAT_ONE else WidgetVectorGlyph.REPEAT
 
+        val secPx = quantizeGlyphPx(cs.secondaryPx)
+        val skipPx = quantizeGlyphPx(cs.skipPx)
+        val playWPx = quantizeGlyphPx(cs.playWPx)
+        val playHPx = quantizeGlyphPx(cs.playHPx)
+
         var idx = 0
         if (showShuffleRepeat) {
-            val shufBmp = renderControlGlyph(WidgetVectorGlyph.SHUFFLE, cfg.controlStyle, if (snap.isShuffleOn) accentArgb else secondaryArgb, 52, 52)
+            val shufBmp = renderControlGlyph(WidgetVectorGlyph.SHUFFLE, cfg.controlStyle, if (snap.isShuffleOn) accentArgb else secondaryArgb, secPx, secPx)
             stampCentered(c, shufBmp, left + (idx + 0.5f) * slotW, centerY, cs.secondaryPx, cs.secondaryPx)
             idx++
         }
-        val prevBmp = renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, 56, 56)
+        val prevBmp = renderControlGlyph(WidgetVectorGlyph.PREV, cfg.controlStyle, primaryArgb, skipPx, skipPx)
         stampCentered(c, prevBmp, left + (idx + 0.5f) * slotW, centerY, cs.skipPx, cs.skipPx)
         idx++
 
         val playBmp = renderControlGlyph(
             playGlyph, cfg.controlStyle, palette.playFgArgb,
-            widthPx = if (palette.isPlayCapsule) 92 else 68, heightPx = 68,
+            widthPx = playWPx, heightPx = playHPx,
             bgArgb = palette.playBgArgb, ringArgb = palette.playRingArgb,
             glowArgb = palette.playGlowArgb, isCapsule = palette.isPlayCapsule
         )
         stampCentered(c, playBmp, left + (idx + 0.5f) * slotW, centerY, cs.playWPx, cs.playHPx)
         idx++
 
-        val nextBmp = renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, 56, 56)
+        val nextBmp = renderControlGlyph(WidgetVectorGlyph.NEXT, cfg.controlStyle, primaryArgb, skipPx, skipPx)
         stampCentered(c, nextBmp, left + (idx + 0.5f) * slotW, centerY, cs.skipPx, cs.skipPx)
         idx++
 
         if (showShuffleRepeat) {
-            val repBmp = renderControlGlyph(repeatGlyph, cfg.controlStyle, if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryArgb, 52, 52)
+            val repBmp = renderControlGlyph(repeatGlyph, cfg.controlStyle, if (snap.repeatMode != Player.REPEAT_MODE_OFF) accentArgb else secondaryArgb, secPx, secPx)
             stampCentered(c, repBmp, left + (idx + 0.5f) * slotW, centerY, cs.secondaryPx, cs.secondaryPx)
         }
     }
@@ -1528,11 +1580,8 @@ internal object MelovishWidgetRenderer {
             WidgetArtShapeMode.ROUNDED -> (cardCornerPx - 9f * unit).coerceIn(8f * unit, minSide * 0.36f)
         }
 
-        // Lifted soft ambient shadow beneath framed cover
         val shadowRect = RectF(rect.left + 1f * unit, rect.top + 3.5f * unit, rect.right + 1f * unit, rect.bottom + 4.5f * unit)
-        val shadowP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x44000000
-        }
+        val shadowP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x44000000 }
         if (shape == WidgetArtShapeMode.CIRCLE) {
             c.drawOval(shadowRect, shadowP)
         } else {
@@ -1566,13 +1615,12 @@ internal object MelovishWidgetRenderer {
             c.drawText("♪", rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) * 0.5f, noteP)
         }
 
-        // Authentic Vinyl Disc detail (subtle groove sheen + translucent center spindle ring)
         if (shape == WidgetArtShapeMode.CIRCLE) {
             val cx = rect.centerX()
             val cy = rect.centerY()
             val grooveP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = (1.0f * unit).coerceIn(0.8f, 1.8f)
+                strokeWidth = (1.0f * unit).coerceIn(1f, 3f)
                 color = 0x26FFFFFF
             }
             c.drawCircle(cx, cy, minSide * 0.36f, grooveP)
@@ -1582,7 +1630,7 @@ internal object MelovishWidgetRenderer {
 
             val hubRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = (1.3f * unit).coerceIn(1f, 2.4f)
+                strokeWidth = (1.3f * unit).coerceIn(1.2f, 3.6f)
                 color = 0x80FFFFFF.toInt()
             }
             c.drawCircle(cx, cy, minSide * 0.145f, hubRim)
@@ -1592,10 +1640,9 @@ internal object MelovishWidgetRenderer {
         }
         c.restore()
 
-        // Crisp subtle glass rim on framed covers
         val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = (1.3f * unit).coerceIn(1f, 2.5f)
+            strokeWidth = (1.25f * unit).coerceIn(1.2f, 3.4f)
             color = 0x48FFFFFF
         }
         c.drawPath(clipPath, rimP)
@@ -1645,8 +1692,8 @@ internal object MelovishWidgetRenderer {
         when (progressStyle) {
             WidgetProgressStyle.WAVEFORM_BARS -> {
                 val count = 30
-                val gap = (w * 0.012f).coerceIn(1.8f, 4.5f)
-                val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(1.8f)
+                val gap = (w * 0.012f).coerceIn(2f, 6.5f)
+                val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(2f)
                 val filledCount = (frac * count).roundToInt()
                 val activeP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effAccent }
                 val inactiveP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effTrack }
@@ -1654,7 +1701,7 @@ internal object MelovishWidgetRenderer {
                 for (i in 0 until count) {
                     s = (s * 1103515245 + 12345) and 0x7fffffff
                     val amp = 0.26f + ((s % 72) / 100f)
-                    val bh = (h * amp).coerceAtLeast(3f)
+                    val bh = (h * amp).coerceAtLeast(4f)
                     val x = rect.left + i * (barW + gap)
                     c.drawRoundRect(
                         RectF(x, cy - bh * 0.5f, x + barW, cy + bh * 0.5f),
@@ -1665,7 +1712,7 @@ internal object MelovishWidgetRenderer {
             }
             WidgetProgressStyle.GLASS_ORB -> {
                 val padX = h * 0.45f
-                val trackH = (h * 0.44f).coerceAtLeast(3.5f)
+                val trackH = (h * 0.44f).coerceAtLeast(4f)
                 val usableW = (w - padX * 2f).coerceAtLeast(10f)
                 val startX = rect.left + padX
                 val orbX = startX + usableW * frac
@@ -1684,14 +1731,14 @@ internal object MelovishWidgetRenderer {
                 }
                 val orbRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.STROKE
-                    strokeWidth = (h * 0.16f).coerceIn(1.5f, 3.2f)
+                    strokeWidth = (h * 0.16f).coerceIn(2f, 5f)
                     color = withAlpha(AndroidColor.WHITE, op)
                 }
                 c.drawCircle(orbX, cy, orbR, orbBg)
                 c.drawCircle(orbX, cy, orbR, orbRim)
             }
             WidgetProgressStyle.SLEEK_PILL, WidgetProgressStyle.VOLUME_PILL -> {
-                val barH = (h * 0.62f).coerceAtLeast(4f)
+                val barH = (h * 0.62f).coerceAtLeast(4.5f)
                 val fillEnd = rect.left + w * frac
 
                 val trackP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = effTrack }
@@ -1716,13 +1763,17 @@ internal object MelovishWidgetRenderer {
         colorArgb: Int,
         sizePx: Float,
         tf: Typeface,
+        unit: Float,
         isDarkSurface: Boolean = true
     ): TextPaint {
-        return TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        return TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
             color = colorArgb
             textSize = sizePx
             typeface = tf
-            setShadowLayer(2.2f, 0f, 1.0f, if (isDarkSurface) 0x55000000 else 0x33FFFFFF)
+            hinting = Paint.HINTING_ON
+            val sr = (1.1f * unit).coerceIn(1.2f, 3.8f)
+            val sy = (0.55f * unit).coerceIn(0.6f, 2.0f)
+            setShadowLayer(sr, 0f, sy, if (isDarkSurface) 0x55000000 else 0x33FFFFFF)
         }
     }
 
@@ -1745,7 +1796,7 @@ internal object MelovishWidgetRenderer {
     }
 
     // ---------------------------------------------------------------------
-    // SURFACE PLATE, HORIZONTAL & VERTICAL EDGE-TO-EDGE ART, VECTOR GLYPHS
+    // NATIVE-DPI SURFACE PLATE, EDGE-TO-EDGE ART & CRISP VECTOR GLYPHS
     // ---------------------------------------------------------------------
 
     fun renderSurfacePlate(
@@ -1757,8 +1808,8 @@ internal object MelovishWidgetRenderer {
         artBitmap: Bitmap?
     ): Bitmap {
         return try {
-            val w = widthPx.coerceIn(120, 760)
-            val h = heightPx.coerceIn(56, 760)
+            val w = widthPx.coerceIn(120, 1080)
+            val h = heightPx.coerceIn(56, 1080)
             val r = cornerRadiusPx.coerceIn(6f, minOf(w, h) * 0.49f)
             val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
 
@@ -1788,7 +1839,7 @@ internal object MelovishWidgetRenderer {
 
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = AndroidCanvas(bmp)
-            val strokeInset = (minOf(w, h) * 0.008f).coerceIn(1.5f, 3f)
+            val strokeInset = (minOf(w, h) * 0.006f).coerceIn(1.5f, 4f)
             val rect = RectF(strokeInset, strokeInset, w - strokeInset, h - strokeInset)
             val clipPath = AndroidPath().apply {
                 addRoundRect(rect, r, r, AndroidPath.Direction.CW)
@@ -1803,7 +1854,7 @@ internal object MelovishWidgetRenderer {
                         val blurRad = (cfg.artBlurStrength.coerceIn(0f, 1f) * 14f).roundToInt().coerceIn(0, 14)
                         val blurred = createFastBlurredBackdrop(safeArt, blurRad)
                         if (!blurred.isRecycled && blurred.width > 0 && blurred.height > 0) {
-                            val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                            val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
                                 alpha = ((0.35f + opacity * 0.65f).coerceIn(0.25f, 1f) * 255f).roundToInt()
                             }
                             val srcRect = centerCropRect(blurred.width, blurred.height, w, h, 0.5f)
@@ -1827,7 +1878,7 @@ internal object MelovishWidgetRenderer {
                     val orbAlpha = (0.20f + tintIntensity * 0.44f).coerceIn(0.12f, 0.68f)
 
                     val r1 = (maxOf(w, h) * 0.68f).coerceAtLeast(10f)
-                    val orb1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    val orb1 = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
                         shader = RadialGradient(
                             w * 0.18f, h * 0.22f, r1,
                             intArrayOf(withAlpha(orb1Color, orbAlpha), AndroidColor.TRANSPARENT),
@@ -1838,7 +1889,7 @@ internal object MelovishWidgetRenderer {
                     canvas.drawCircle(w * 0.18f, h * 0.22f, r1, orb1)
 
                     val r2 = (maxOf(w, h) * 0.64f).coerceAtLeast(10f)
-                    val orb2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    val orb2 = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
                         shader = RadialGradient(
                             w * 0.84f, h * 0.80f, r2,
                             intArrayOf(withAlpha(orb2Color, orbAlpha * 0.88f), AndroidColor.TRANSPARENT),
@@ -1869,7 +1920,7 @@ internal object MelovishWidgetRenderer {
                     else -> (0.08f + tintIntensity * 0.46f).coerceIn(0.05f, 0.72f)
                 }
                 val botTintAlpha = if (cfg.surfaceStyle == WidgetSurfaceStyle.FLAT_MINIMAL) topTintAlpha * 0.86f else topTintAlpha * 0.24f
-                val washPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                val washPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
                     shader = LinearGradient(
                         0f, 0f, w.toFloat(), h.toFloat(),
                         withAlpha(tintArgb, topTintAlpha),
@@ -1914,7 +1965,7 @@ internal object MelovishWidgetRenderer {
 
                     val innerBevel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.style = Paint.Style.STROKE
-                        strokeWidth = (minOf(w, h) * 0.022f).coerceIn(2.5f, 6f)
+                        strokeWidth = (minOf(w, h) * 0.018f).coerceIn(2.5f, 8f)
                         shader = LinearGradient(
                             0f, 0f, 0f, h.toFloat(),
                             withAlpha(AndroidColor.WHITE, if (dark) 0.44f else 0.78f),
@@ -1922,8 +1973,8 @@ internal object MelovishWidgetRenderer {
                             Shader.TileMode.CLAMP
                         )
                     }
-                    val innerRect = RectF(rect.left + 3f, rect.top + 3f, rect.right - 3f, rect.bottom - 3f)
-                    canvas.drawRoundRect(innerRect, (r - 3f).coerceAtLeast(4f), (r - 3f).coerceAtLeast(4f), innerBevel)
+                    val innerRect = RectF(rect.left + 3.5f, rect.top + 3.5f, rect.right - 3.5f, rect.bottom - 3.5f)
+                    canvas.drawRoundRect(innerRect, (r - 3.5f).coerceAtLeast(4f), (r - 3.5f).coerceAtLeast(4f), innerBevel)
                 }
                 WidgetSurfaceStyle.FROSTED_DIALOG -> {
                     val frostVeil = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1943,9 +1994,9 @@ internal object MelovishWidgetRenderer {
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.style = Paint.Style.STROKE
                 strokeWidth = when (cfg.surfaceStyle) {
-                    WidgetSurfaceStyle.FLAT_MINIMAL -> (minOf(w, h) * 0.009f).coerceIn(1.4f, 2.5f)
-                    WidgetSurfaceStyle.SCULPTED_3D -> (minOf(w, h) * 0.015f).coerceIn(2.2f, 4.2f)
-                    else -> (minOf(w, h) * 0.012f).coerceIn(1.8f, 3.4f)
+                    WidgetSurfaceStyle.FLAT_MINIMAL -> (minOf(w, h) * 0.008f).coerceIn(1.6f, 3.4f)
+                    WidgetSurfaceStyle.SCULPTED_3D -> (minOf(w, h) * 0.013f).coerceIn(2.4f, 5.5f)
+                    else -> (minOf(w, h) * 0.010f).coerceIn(2.0f, 4.4f)
                 }
                 shader = when (cfg.surfaceStyle) {
                     WidgetSurfaceStyle.FLAT_MINIMAL -> LinearGradient(
@@ -1980,11 +2031,6 @@ internal object MelovishWidgetRenderer {
         }
     }
 
-    /**
-     * Seamless horizontal Edge-to-Edge cover for Edge Art Card (4×2) & Liquid Pill (4×1):
-     * hugs top-left, left, and bottom-left card corners flush and dissolves the right edge
-     * into pure transparency via DST_IN so it melts smoothly into any frosted glass surface.
-     */
     fun renderEdgeSideArt(
         artBitmap: Bitmap?,
         widthPx: Int,
@@ -1993,12 +2039,12 @@ internal object MelovishWidgetRenderer {
         accentArgb: Int
     ): Bitmap {
         return try {
-            val w = widthPx.coerceIn(48, 420)
-            val h = heightPx.coerceIn(48, 420)
+            val w = widthPx.coerceIn(48, 720)
+            val h = heightPx.coerceIn(48, 720)
             val safeCorner = leftCornerPx.coerceIn(0f, minOf(w, h) * 0.49f)
             val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
             val artToken = safeArt?.let { "${System.identityHashCode(it)}_${it.width}x${it.height}" } ?: "none_$accentArgb"
-            val cacheKey = "side_v1|$w|$h|${safeCorner.roundToInt()}|$artToken"
+            val cacheKey = "side_v2|$w|$h|${safeCorner.roundToInt()}|$artToken"
 
             heroArtCache.get(cacheKey)?.takeIf { !it.isRecycled && it.width == w && it.height == h }?.let { return it }
 
@@ -2026,7 +2072,6 @@ internal object MelovishWidgetRenderer {
             }
             c.restore()
 
-            // Silky right-edge alpha dissolve into the frosted deck
             val fadeStart = w * 0.54f
             val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
@@ -2054,12 +2099,12 @@ internal object MelovishWidgetRenderer {
         accentArgb: Int
     ): Bitmap {
         return try {
-            val w = widthPx.coerceIn(110, 560)
-            val h = heightPx.coerceIn(72, 420)
+            val w = widthPx.coerceIn(110, 1080)
+            val h = heightPx.coerceIn(72, 720)
             val safeCorner = topCornerPx.coerceIn(0f, minOf(w, h) * 0.46f)
             val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
             val artToken = safeArt?.let { "${System.identityHashCode(it)}_${it.width}x${it.height}" } ?: "none_$accentArgb"
-            val cacheKey = "hero_v3|$w|$h|${safeCorner.roundToInt()}|$artToken"
+            val cacheKey = "hero_v4|$w|$h|${safeCorner.roundToInt()}|$artToken"
 
             heroArtCache.get(cacheKey)?.takeIf { !it.isRecycled && it.width == w && it.height == h }?.let { return it }
 
@@ -2110,16 +2155,16 @@ internal object MelovishWidgetRenderer {
         glyph: WidgetVectorGlyph,
         controlStyle: WidgetControlStyle,
         tintArgb: Int,
-        widthPx: Int = 56,
-        heightPx: Int = 56,
+        widthPx: Int = 96,
+        heightPx: Int = 96,
         bgArgb: Int? = null,
         ringArgb: Int? = null,
         glowArgb: Int? = null,
         isCapsule: Boolean = false
     ): Bitmap {
         return try {
-            val w = widthPx.coerceIn(32, 96)
-            val h = heightPx.coerceIn(32, 72)
+            val w = widthPx.coerceIn(48, 224)
+            val h = heightPx.coerceIn(48, 224)
             val cacheKey = "${glyph.ordinal}|${controlStyle.ordinal}|$tintArgb|$w|$h|${bgArgb ?: 0}|${ringArgb ?: 0}|${glowArgb ?: 0}|$isCapsule"
             glyphCache.get(cacheKey)?.takeIf { !it.isRecycled && it.width == w && it.height == h }?.let { return it }
 
@@ -2377,8 +2422,8 @@ internal object MelovishWidgetRenderer {
         val blurKey = "${System.identityHashCode(source)}|${source.width}x${source.height}|$radius"
         blurredBackdropCache.get(blurKey)?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let { return it }
 
-        val tinyW = 64
-        val tinyH = 64
+        val tinyW = 72
+        val tinyH = 72
         val scaled = try {
             Bitmap.createScaledBitmap(source, tinyW, tinyH, true)
         } catch (_: Throwable) {
@@ -2683,10 +2728,8 @@ object MelovishWidgetPresetStore {
         val appCtx = context.applicationContext
         try {
             prefs(appCtx)?.edit()?.putString("widget_cfg_$appWidgetId", serializeConfig(config))?.apply()
-            MusicManager.activeInstance?.let { mgr ->
-                saveWidgetTracks(appCtx, appWidgetId, resolveTracksForConfig(appCtx, mgr, config, limit = 4))
-            }
         } catch (_: Throwable) {}
+        MelovishWidgetStore.refreshWidgetSourceTracksAsync(appCtx, appWidgetId, config)
         MelovishWidgetStore.requestAllWidgetsRefresh(appCtx)
     }
 
@@ -2845,11 +2888,9 @@ object MelovishWidgetPresetStore {
                 .remove("pending_pin_slot")
                 .remove("pending_pin_ts")
                 .apply()
-            MusicManager.activeInstance?.let { mgr ->
-                val cfg = loadWidgetConfig(context, appWidgetId, resolveSlotKindForId(context, appWidgetId))
-                if (cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE) {
-                    saveWidgetTracks(context, appWidgetId, resolveTracksForConfig(context, mgr, cfg, limit = 4))
-                }
+            val cfg = loadWidgetConfig(context, appWidgetId, resolveSlotKindForId(context, appWidgetId))
+            if (cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE) {
+                MelovishWidgetStore.refreshWidgetSourceTracksAsync(context, appWidgetId, cfg)
             }
         } catch (_: Throwable) {}
         MelovishWidgetStore.requestAllWidgetsRefresh(context)
@@ -2972,15 +3013,6 @@ object MelovishWidgetPresetStore {
         }
     }
 
-    /**
-     * Smart Widget Playback:
-     * - Source Pill (`forceRestartSource = true`):
-     *   • On `ACTIVE_QUEUE`: cycles to the next Saved Queue (or opens Melovish if only 1 queue exists) — NEVER pauses!
-     *   • On Folder/Playlist/Favourites/Saved Queue/All Songs: immediately switches & plays that bound source.
-     * - Play/Pause (`forceRestartSource = false`):
-     *   • On `ACTIVE_QUEUE` or when already playing this widget's bound source: toggles Play/Pause.
-     *   • When currently on a different source: switches straight to this widget's bound source and starts playing.
-     */
     fun playWidgetSourceNow(
         context: Context,
         manager: MusicManager,
@@ -3005,7 +3037,6 @@ object MelovishWidgetPresetStore {
                         MelovishMultiQueueManager.restoreRecentQueueSmooth(context, manager, otherRecent.id, delayMs = 0L)
                         return true
                     }
-                    // No alternate queue to cycle -> open Melovish cleanly instead of pausing playback!
                     val launch = Intent(context.applicationContext, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                     }
@@ -3181,13 +3212,14 @@ object MelovishWidgetPresetStore {
 }
 
 // =========================================================================
-// 📌 REACTIVE GLANCE WIDGET STORE + CACHED ART + SYNCHRONIZED 1s TICKER
+// 📌 SMART ZERO-WASTE BATTERY ENGINE + HD ART CACHE + REACTIVE WIDGET STORE
 // =========================================================================
 
 @UnstableApi
 object MelovishWidgetStore {
     private const val PREFS_NAME = "melovish_widgets_v2"
-    private const val ART_FILE_NAME = "melovish_widget_art_v2.jpg"
+    private const val ART_FILE_NAME = "melovish_widget_art_v3.jpg"
+    private const val ACTIVE_SMOOTH_WINDOW_MS = 25_000L
 
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         if (throwable !is CancellationException && BuildConfig.DEBUG) {
@@ -3201,6 +3233,14 @@ object MelovishWidgetStore {
     private val tickerLock = Any()
     private val artCacheLock = Any()
 
+    // Lifecycle & Screen Visibility Tracking (0% battery waste when screen off, locked, or in-app!)
+    private val hooksRegistered = AtomicBoolean(false)
+    private val startedActivities = AtomicInteger(0)
+    @Volatile private var isAppInForeground: Boolean = false
+    @Volatile private var activeWindowUntilMs: Long = 0L
+    @Volatile private var lastTickProgressBucket: Int = -1
+    @Volatile private var lastTickSecondBucket: Long = -1L
+
     private var liveTickerJob: Job? = null
     @Volatile private var lastArtSongId: Long = -999L
     @Volatile private var lastPrimaryArgb: Int = 0xFF1E293B.toInt()
@@ -3211,6 +3251,128 @@ object MelovishWidgetStore {
     @Volatile private var cachedDiskArtLength: Long = -1L
 
     private fun prefs(context: Context): SharedPreferences? = safeWidgetPrefs(context, PREFS_NAME)
+
+    /**
+     * Marks the widget as actively being interacted with / viewed on Home Screen so
+     * it runs at full 1-second smooth cadence for ACTIVE_SMOOTH_WINDOW_MS before cruising.
+     */
+    fun markWidgetActiveWindow() {
+        activeWindowUntilMs = SystemClock.elapsedRealtime() + ACTIVE_SMOOTH_WINDOW_MS
+    }
+
+    private fun ensureVisibilityHooks(context: Context) {
+        if (!hooksRegistered.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+
+        // 1. Track whether Melovish itself is in foreground (pause background widget ticks while in-app)
+        try {
+            (appCtx as? Application)?.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityStarted(activity: Activity) {
+                    val count = startedActivities.incrementAndGet()
+                    isAppInForeground = count > 0
+                    // Pause periodic ticker while user is inside Melovish (widgets are occluded!)
+                    stopLiveProgressTicker()
+                }
+                override fun onActivityStopped(activity: Activity) {
+                    val count = startedActivities.decrementAndGet().coerceAtLeast(0)
+                    isAppInForeground = count > 0
+                    if (!isAppInForeground) {
+                        // User just left Melovish -> likely landed on Home Screen! Refresh immediately & run smooth ticks.
+                        markWidgetActiveWindow()
+                        val mgr = MusicManager.activeInstance
+                        if (mgr != null && mgr.isPlaying && mgr.currentSong != null) {
+                            syncLivePositionAndStartTicker(appCtx, mgr)
+                        }
+                    }
+                }
+                override fun onActivityCreated(a: Activity, s: Bundle?) {}
+                override fun onActivityResumed(a: Activity) {}
+                override fun onActivityPaused(a: Activity) {}
+                override fun onActivitySaveInstanceState(a: Activity, out: Bundle) {}
+                override fun onActivityDestroyed(a: Activity) {}
+            })
+        } catch (_: Throwable) {}
+
+        // 2. Hard-stop ticker on SCREEN_OFF (0 wakeups!) & wake instantly on UNLOCK / SCREEN_ON
+        try {
+            val screenReceiver = object : BroadcastReceiver() {
+                override fun onReceive(c: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        Intent.ACTION_SCREEN_OFF -> {
+                            stopLiveProgressTicker()
+                        }
+                        Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> {
+                            val km = try { appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager } catch (_: Throwable) { null }
+                            val locked = try { km?.isKeyguardLocked ?: false } catch (_: Throwable) { false }
+                            if (!locked && !isAppInForeground) {
+                                markWidgetActiveWindow()
+                                val mgr = MusicManager.activeInstance
+                                if (mgr != null && mgr.isPlaying && mgr.currentSong != null) {
+                                    syncLivePositionAndStartTicker(appCtx, mgr)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(appCtx, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        } catch (_: Throwable) {}
+    }
+
+    private fun isHomeScreenPotentiallyVisible(appCtx: Context): Boolean {
+        if (isAppInForeground) return false
+        val pm = try { appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager } catch (_: Throwable) { null }
+        val screenOn = try { pm?.isInteractive ?: true } catch (_: Throwable) { true }
+        if (!screenOn) return false
+        val km = try { appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager } catch (_: Throwable) { null }
+        val locked = try { km?.isKeyguardLocked ?: false } catch (_: Throwable) { false }
+        return !locked
+    }
+
+    private fun syncLivePositionAndStartTicker(appCtx: Context, mgr: MusicManager) {
+        if (!isWidgetStorageUnlocked(appCtx)) return
+        widgetScope.launch {
+            try {
+                if (!MelovishWidgetPresetStore.hasAnyPlacedWidgets(appCtx)) return@launch
+                val (posMs, durMs) = withContext(Dispatchers.Main.immediate) {
+                    val livePos = try { mgr.player.currentPosition.coerceAtLeast(0L) } catch (_: Throwable) { mgr.currentPosition }
+                    val liveDur = (mgr.currentSong?.duration ?: mgr.duration).coerceAtLeast(1L)
+                    livePos to liveDur
+                }
+                val frac = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                prefs(appCtx)?.edit()
+                    ?.putBoolean("snap_playing", mgr.isPlaying)
+                    ?.putLong("snap_pos_ms", posMs)
+                    ?.putLong("snap_dur_ms", durMs)
+                    ?.putFloat("snap_progress", frac)
+                    ?.apply()
+                runSerializedWidgetUpdate(appCtx)
+                if (mgr.isPlaying && isHomeScreenPotentiallyVisible(appCtx)) {
+                    ensureLiveProgressTickerRunning(appCtx)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun refreshWidgetSourceTracksAsync(context: Context, appWidgetId: Int, cfg: WidgetInstanceConfig) {
+        val appCtx = context.applicationContext
+        val mgr = MusicManager.activeInstance ?: return
+        widgetScope.launch {
+            try {
+                if (cfg.sourceType != WidgetSourceType.ACTIVE_QUEUE) {
+                    val tracks = MelovishWidgetPresetStore.resolveTracksForConfig(appCtx, mgr, cfg, limit = 4)
+                    MelovishWidgetPresetStore.saveWidgetTracks(appCtx, appWidgetId, tracks)
+                }
+            } catch (_: Throwable) {}
+        }
+    }
 
     fun loadSnapshot(context: Context): MelovishWidgetSnapshot {
         val p = prefs(context) ?: return MelovishWidgetSnapshot()
@@ -3267,7 +3429,7 @@ object MelovishWidgetStore {
                 }
             }
             val opts = BitmapFactory.Options().apply {
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             val decoded = BitmapFactory.decodeFile(file.absolutePath, opts)
                 ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
@@ -3302,6 +3464,7 @@ object MelovishWidgetStore {
     fun syncFromManager(context: Context, manager: MusicManager) {
         val appCtx = context.applicationContext
         if (!isWidgetStorageUnlocked(appCtx)) return
+        ensureVisibilityHooks(appCtx)
         try {
             val song = manager.currentSong
             val isPlaying = manager.isPlaying
@@ -3341,9 +3504,6 @@ object MelovishWidgetStore {
                 .map { WidgetTrackEntry(it.id, it.title, it.artist.ifBlank { "Unknown" }) }
                 .toList()
 
-            // Keep every placed widget's own bound source track list fresh
-            MelovishWidgetPresetStore.syncAllPlacedWidgetSourceTracks(appCtx, manager)
-
             val cachedArt = song?.let { manager.getCachedAlbumArt(it.id) }
 
             prefs(appCtx)?.edit()?.apply {
@@ -3368,14 +3528,20 @@ object MelovishWidgetStore {
                 apply()
             }
 
-            if (isPlaying && song != null) {
+            // Only run live ticker when playing AND Home Screen can actually be visible (zero wasted CPU!)
+            if (isPlaying && song != null && isHomeScreenPotentiallyVisible(appCtx)) {
                 ensureLiveProgressTickerRunning(appCtx)
             } else {
                 stopLiveProgressTicker()
             }
 
+            // Heavy work (HD art write + per-widget source tracks + Glance IPC) runs strictly off Main thread!
             widgetScope.launch {
                 try {
+                    if (!MelovishWidgetPresetStore.hasAnyPlacedWidgets(appCtx)) return@launch
+
+                    MelovishWidgetPresetStore.syncAllPlacedWidgetSourceTracks(appCtx, manager)
+
                     var pArgb = lastPrimaryArgb
                     var sArgb = lastSecondaryArgb
                     var gArgb = lastGlowArgb
@@ -3436,16 +3602,31 @@ object MelovishWidgetStore {
             liveTickerJob = widgetScope.launch {
                 val pm = try { appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager } catch (_: Throwable) { null }
                 while (isActive) {
-                    delay(1000L)
+                    val now = SystemClock.elapsedRealtime()
+                    val isPowerSave = try { pm?.isPowerSaveMode ?: false } catch (_: Throwable) { false }
+                    val isActivelyViewing = now <= activeWindowUntilMs
+                    val intervalMs = when {
+                        isPowerSave -> 10_000L
+                        isActivelyViewing -> 1000L // Full 1s smooth live ticker when actively visible!
+                        else -> 5000L              // Ultra-low-power 5s cruise when likely in another app
+                    }
+                    delay(intervalMs)
+
                     try {
-                        if (!isWidgetStorageUnlocked(appCtx)) continue
+                        if (!isWidgetStorageUnlocked(appCtx)) break
+                        if (!isHomeScreenPotentiallyVisible(appCtx)) {
+                            // Screen off, locked, or Melovish in foreground -> hard-stop coroutine (0% battery!)
+                            break
+                        }
                         val mgr = MusicManager.activeInstance
                         if (mgr == null || !mgr.isPlaying || mgr.currentSong == null) {
                             break
                         }
-                        val screenOn = try { pm?.isInteractive ?: true } catch (_: Throwable) { true }
-                        if (!screenOn) continue
-                        if (!MelovishWidgetPresetStore.hasAnyPlacedWidgets(appCtx)) continue
+                        val placed = MelovishWidgetPresetStore.getAllPlacedWidgets(appCtx)
+                        if (placed.isEmpty()) break
+
+                        val anyNeedsProgress = placed.any { it.config.showProgressBar || it.config.showTimestamps }
+                        if (!anyNeedsProgress) break
 
                         val (posMs, durMs) = withContext(Dispatchers.Main.immediate) {
                             val livePos = try { mgr.player.currentPosition.coerceAtLeast(0L) } catch (_: Throwable) { mgr.currentPosition }
@@ -3453,6 +3634,17 @@ object MelovishWidgetStore {
                             livePos to liveDur
                         }
                         val frac = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                        val secBucket = posMs / 1000L
+                        val progBucket = (frac * 150f).roundToInt()
+                        val anyShowsTimestamps = placed.any { it.config.showTimestamps && it.config.showProgressBar }
+
+                        // Skip redundant Binder pushes if nothing visible actually moved
+                        if (!anyShowsTimestamps && progBucket == lastTickProgressBucket) continue
+                        if (anyShowsTimestamps && secBucket == lastTickSecondBucket) continue
+
+                        lastTickSecondBucket = secBucket
+                        lastTickProgressBucket = progBucket
+
                         prefs(appCtx)?.edit()
                             ?.putBoolean("snap_playing", true)
                             ?.putLong("snap_pos_ms", posMs)
@@ -3479,6 +3671,7 @@ object MelovishWidgetStore {
     fun requestAllWidgetsRefresh(context: Context) {
         val appCtx = context.applicationContext
         if (!isWidgetStorageUnlocked(appCtx)) return
+        ensureVisibilityHooks(appCtx)
         widgetScope.launch {
             runSerializedWidgetUpdate(appCtx)
         }
@@ -3566,17 +3759,24 @@ object MelovishWidgetStore {
         }
     }
 
+    /**
+     * Stores crisp 640×640 HD cover art on disk (~45 KB) so Hero Poster (4×6) never looks blurry.
+     */
     private fun writeCompactWidgetArt(source: Bitmap, outFile: File) {
         var scaled: Bitmap? = null
         try {
             if (source.isRecycled || source.width <= 0 || source.height <= 0) return
-            scaled = if (source.width > 240 || source.height > 240) {
-                Bitmap.createScaledBitmap(source, 240, 240, true)
+            val maxDim = 640
+            scaled = if (source.width > maxDim || source.height > maxDim) {
+                val ratio = minOf(maxDim.toFloat() / source.width, maxDim.toFloat() / source.height)
+                val tw = (source.width * ratio).roundToInt().coerceAtLeast(1)
+                val th = (source.height * ratio).roundToInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(source, tw, th, true)
             } else {
                 source
             }
             FileOutputStream(outFile).use { fos ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+                scaled.compress(Bitmap.CompressFormat.JPEG, 92, fos)
             }
             invalidateDiskArtCache()
         } catch (_: Throwable) {
@@ -3727,6 +3927,9 @@ class MelovishWidgetActionCallback : ActionCallback {
         parameters: ActionParameters
     ) {
         try {
+            // User just tapped the widget -> immediately wake 1s ultra-responsive live window!
+            MelovishWidgetStore.markWidgetActiveWindow()
+
             val action = parameters[KEY_ACTION] ?: return
             val manager = MusicManager.activeInstance
             if (manager != null) {
@@ -3848,6 +4051,8 @@ class MelovishPresetActionCallback : ActionCallback {
         parameters: ActionParameters
     ) {
         try {
+            MelovishWidgetStore.markWidgetActiveWindow()
+
             val mode = parameters[KEY_MODE] ?: MODE_PLAY_SOURCE
             val wid = parameters[KEY_WIDGET_ID] ?: runCatching {
                 GlanceAppWidgetManager(context).getAppWidgetId(glanceId)
@@ -3963,7 +4168,7 @@ class MelovishWidgetConfigActivity : ComponentActivity() {
 }
 
 // =========================================================================
-// 📌 TRUE PORTRAIT / LANDSCAPE BOUNDS RESOLVER
+// 📌 TRUE PORTRAIT / LANDSCAPE BOUNDS & NATIVE DPI BUDGET RESOLVER
 // =========================================================================
 
 private fun resolveTrueWidgetSize(
@@ -4019,8 +4224,22 @@ private fun resolveTrueWidgetSize(
     return resolvedW.dp to resolvedH.dp
 }
 
+private fun resolveSafeRemoteViewsPixelBudget(context: Context): Pair<Float, Float> {
+    return try {
+        val dm = context.resources.displayMetrics
+        val density = dm.density.coerceIn(2.0f, 3.25f)
+        // Android's RemoteViews bitmap memory limit is 6 * screenW * screenH bytes (= 1.5 * screenW * screenH ARGB_8888 pixels).
+        // Keeping each widget well below 0.90x screen pixels guarantees crystal-clear native DPI with zero Binder OOM.
+        val screenPixels = dm.widthPixels.toFloat().coerceAtLeast(720f) * dm.heightPixels.toFloat().coerceAtLeast(1280f)
+        val safeBudgetPx = (screenPixels * 0.40f).coerceIn(360_000f, 900_000f)
+        density to safeBudgetPx
+    } catch (_: Throwable) {
+        2.75f to 760_000f
+    }
+}
+
 // =========================================================================
-// 📌 UNIFIED GLANCE WIDGET ROOT (1:1 CANVAS + SINGLE CENTERED TOUCH RIPPLES)
+// 📌 UNIFIED GLANCE WIDGET ROOT (NATIVE-DPI CRYSTAL RENDER + EXACT TAPS)
 // =========================================================================
 
 @UnstableApi
@@ -4035,6 +4254,7 @@ private fun MelovishGlanceWidgetRoot(
 ) {
     val safeArt = art?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     val (trueW, trueH) = resolveTrueWidgetSize(context, appWidgetId, slotKind, LocalSize.current)
+    val (screenDensity, safeBudgetPx) = resolveSafeRemoteViewsPixelBudget(context)
 
     val padHVal = if (cfg.widthPercent >= 100) 0f else ((trueW.value * (1f - cfg.widthPercent / 100f)) / 2f).coerceAtLeast(0f)
     val padVVal = if (cfg.heightPercent >= 100) 0f else ((trueH.value * (1f - cfg.heightPercent / 100f)) / 2f).coerceAtLeast(0f)
@@ -4048,6 +4268,8 @@ private fun MelovishGlanceWidgetRoot(
         cfg = cfg,
         snap = snap,
         artBitmap = safeArt,
+        displayDensity = screenDensity,
+        maxBudgetPx = safeBudgetPx,
         isStudioPreview = false
     )
 
@@ -4101,7 +4323,7 @@ private fun MelovishGlanceWidgetRoot(
                 .cornerRadius(cornerDp),
             contentAlignment = GlanceAlignment.Center
         ) {
-            // Layer 1: Unified Shared Canvas Card (100% Identical to Studio Preview)
+            // Layer 1: Native-DPI Unified Shared Canvas Card (1:1 Match with Studio Preview)
             GlanceImage(
                 provider = ImageProvider(cardBitmap),
                 contentDescription = snap.title,
@@ -4109,7 +4331,7 @@ private fun MelovishGlanceWidgetRoot(
                 contentScale = GlanceContentScale.FillBounds
             )
 
-            // Layer 2: Single-Box Pure-Fractional Tap Grid (1 Centered Ripple per Button!)
+            // Layer 2: Single-Box Pure-Fractional Tap Grid (1 Centered Ripple per Button)
             when (spec.effectiveLayout) {
                 // -----------------------------------------------------------------
                 // 1. LIQUID PILL OVERLAY (4 Info Slots + 1 Single Box per Button)
@@ -4143,9 +4365,10 @@ private fun MelovishGlanceWidgetRoot(
                 // -----------------------------------------------------------------
                 WidgetLayoutTemplate.HERO_POSTER -> {
                     val isEdge = cfg.artFitMode == WidgetArtFitMode.EDGE_TO_EDGE
+                    val showDeckSrc = cfg.showSourcePill && (!cfg.showArtwork || !isEdge)
 
                     GlanceColumn(modifier = GlanceModifier.fillMaxSize()) {
-                        // Top 50%: Album Art + Top-Left Source Switch Zone
+                        // Top 50%: Album Art + Dedicated Top-Left Source Pill Zone
                         if (cfg.showArtwork) {
                             GlanceColumn(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
                                 GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
@@ -4174,17 +4397,20 @@ private fun MelovishGlanceWidgetRoot(
 
                         // Bottom 50%: Equal Fractional Bands (1 Single Box per Button)
                         GlanceColumn(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
-                            // Band 0: Left 80% Title/Source + Right 20% Single Heart Box
+                            // Band 0: Left 80% (Dedicated Source Pill Strip + Title Open App) + Right 20% Single Heart Box
                             GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
-                                val deckTopAct = if (cfg.showSourcePill && (!cfg.showArtwork || !isEdge)) {
-                                    switchSourceAction
-                                } else {
-                                    openAppAction
-                                }
                                 repeat(4) {
-                                    GlanceBox(
-                                        modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(deckTopAct)
-                                    ) {}
+                                    if (showDeckSrc) {
+                                        GlanceColumn(modifier = GlanceModifier.defaultWeight().fillMaxHeight()) {
+                                            GlanceBox(modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(switchSourceAction)) {}
+                                            GlanceBox(modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)) {}
+                                            GlanceBox(modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)) {}
+                                        }
+                                    } else {
+                                        GlanceBox(
+                                            modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(openAppAction)
+                                        ) {}
+                                    }
                                 }
                                 GlanceBox(
                                     modifier = GlanceModifier
@@ -4219,7 +4445,7 @@ private fun MelovishGlanceWidgetRoot(
                                 }
                             }
 
-                            // Optional Mini Queue Track Bands (Plays from THIS widget's bound source!)
+                            // Optional Mini Queue Track Bands (Plays from THIS widget's bound source)
                             if (spec.showQueueOnHero && spec.queueCountOnHero > 0) {
                                 snap.upNextTracks.take(spec.queueCountOnHero).forEach { tr ->
                                     GlanceBox(
@@ -4244,22 +4470,27 @@ private fun MelovishGlanceWidgetRoot(
                 }
 
                 // -----------------------------------------------------------------
-                // 3. MINIMAL STACK OVERLAY (3 Equal Vertical Bands -> 1 Box per Button)
+                // 3. MINIMAL STACK OVERLAY (Dedicated Source Strip + Title Open App + 1 Box/Btn)
                 // -----------------------------------------------------------------
                 WidgetLayoutTemplate.MINIMAL_STACK -> {
                     GlanceColumn(modifier = GlanceModifier.fillMaxSize()) {
-                        // Row 0 (0..33.3%): Source Pill / Title
-                        GlanceBox(
-                            modifier = GlanceModifier
-                                .fillMaxWidth()
-                                .defaultWeight()
-                                .clickable(if (cfg.showSourcePill) switchSourceAction else openAppAction)
-                        ) {}
+                        // Row 0 (0..33.3%): Top 1/3 Source Pill -> switchSource; Bottom 2/3 Title/Artist -> openApp
+                        if (cfg.showSourcePill) {
+                            GlanceColumn(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
+                                GlanceBox(modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(switchSourceAction)) {}
+                                GlanceBox(modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)) {}
+                                GlanceBox(modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)) {}
+                            }
+                        } else {
+                            GlanceBox(modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)) {}
+                        }
+
                         // Row 1 (33.3..66.7%): Progress Bar
                         GlanceBox(
                             modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)
                         ) {}
-                        // Row 2 (66.7..100%, centered at 83.3%): Single Centered Box per Button!
+
+                        // Row 2 (66.7..100%, centered at 83.3%): Single Centered Box per Button
                         GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
                             if (cfg.showFavorite) {
                                 GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().cornerRadius(btnRippleCorner).clickable(favAction)) {}
@@ -4275,23 +4506,30 @@ private fun MelovishGlanceWidgetRoot(
                 }
 
                 // -----------------------------------------------------------------
-                // 4. EDGE ART CARD OVERLAY (3 Equal Vertical Bands -> 1 Box per Button!)
-                //    Zero split ripples! Every button has ONE single centered touch box.
+                // 4. EDGE ART CARD OVERLAY (Dedicated Source Pill + Title Open App + 1 Box/Btn)
                 // -----------------------------------------------------------------
                 else -> {
                     val artSlots = spec.edgeArtSlots
                     val deckSlots = (spec.edgeTotalSlots - artSlots).coerceAtLeast(1)
                     val titleSlots = if (cfg.showFavorite) (deckSlots - 1).coerceAtLeast(0) else deckSlots
-                    val topDeckAction = if (cfg.showSourcePill) switchSourceAction else openAppAction
 
                     GlanceColumn(modifier = GlanceModifier.fillMaxSize()) {
-                        // Row 0 (0..33.3% H): Art | Source/Title | Single Centered Heart Box
+                        // Row 0 (0..33.3% H): Art | Top strip Source Pill & Lower Title Open App | Single Centered Heart Box
                         GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
                             repeat(artSlots) {
                                 GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(openAppAction)) {}
                             }
                             repeat(titleSlots) {
-                                GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(topDeckAction)) {}
+                                if (cfg.showSourcePill) {
+                                    GlanceColumn(modifier = GlanceModifier.defaultWeight().fillMaxHeight()) {
+                                        // Top ~11% of card = ▶ QUEUE / Source pill; below = Song Title & Artist -> opens Melovish!
+                                        GlanceBox(modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(switchSourceAction)) {}
+                                        GlanceBox(modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)) {}
+                                        GlanceBox(modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)) {}
+                                    }
+                                } else {
+                                    GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(openAppAction)) {}
+                                }
                             }
                             if (cfg.showFavorite) {
                                 GlanceBox(
@@ -4309,7 +4547,7 @@ private fun MelovishGlanceWidgetRoot(
                             modifier = GlanceModifier.fillMaxWidth().defaultWeight().clickable(openAppAction)
                         ) {}
 
-                        // Row 2 (66.7..100% H, centered at 83.3% H): Single Centered Box per Button!
+                        // Row 2 (66.7..100% H, centered at 83.3% H): Single Centered Box per Button
                         GlanceRow(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
                             repeat(artSlots) {
                                 GlanceBox(modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(openAppAction)) {}
@@ -4423,6 +4661,7 @@ class MelovishWidget4x1Receiver : GlanceAppWidgetReceiver() {
     }
     override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
         try { super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions) } catch (_: Throwable) {}
+        MelovishWidgetStore.markWidgetActiveWindow()
         MelovishWidgetStore.requestAllWidgetsRefresh(context)
     }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -4450,6 +4689,7 @@ class MelovishWidget4x2Receiver : GlanceAppWidgetReceiver() {
     }
     override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
         try { super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions) } catch (_: Throwable) {}
+        MelovishWidgetStore.markWidgetActiveWindow()
         MelovishWidgetStore.requestAllWidgetsRefresh(context)
     }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -4477,6 +4717,7 @@ class MelovishWidget4x4Receiver : GlanceAppWidgetReceiver() {
     }
     override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
         try { super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions) } catch (_: Throwable) {}
+        MelovishWidgetStore.markWidgetActiveWindow()
         MelovishWidgetStore.requestAllWidgetsRefresh(context)
     }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -4504,6 +4745,7 @@ class MelovishWidgetCustomReceiver : GlanceAppWidgetReceiver() {
     }
     override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
         try { super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions) } catch (_: Throwable) {}
+        MelovishWidgetStore.markWidgetActiveWindow()
         MelovishWidgetStore.requestAllWidgetsRefresh(context)
     }
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -4515,7 +4757,7 @@ class MelovishWidgetCustomReceiver : GlanceAppWidgetReceiver() {
 }
 
 // =========================================================================
-// 📌 MELOVISH WIDGET STUDIO (AUTO-SELECT PLACED WIDGET + RESET + LIVE PREVIEW)
+// 📌 MELOVISH WIDGET STUDIO (120Hz ZERO-STUTTER SLIDERS + AUTO-SELECT + RESET)
 // =========================================================================
 
 @UnstableApi
@@ -4538,7 +4780,6 @@ fun WidgetStudioCustomizerScreen(
     }
 
     var placedWidgets by remember { mutableStateOf(MelovishWidgetPresetStore.getAllPlacedWidgets(context)) }
-    // Auto-select first placed Home Screen widget so source/style changes apply live immediately!
     var editingWidgetId by remember(initialAppWidgetId) {
         mutableStateOf(initialAppWidgetId ?: placedWidgets.firstOrNull()?.appWidgetId)
     }
@@ -4599,18 +4840,21 @@ fun WidgetStudioCustomizerScreen(
             emptyList()
         }
     }
+
+    // Quantize Studio preview position to whole seconds -> eliminates slider GC stutter while music plays!
+    val quantizedPosSec = (manager.currentPosition / 1000L).coerceAtLeast(0L)
     val liveSnap = remember(
         manager.currentSong?.id,
         manager.isPlaying,
         manager.isDarkMode,
         manager.accentColor,
-        manager.currentPosition,
+        quantizedPosSec,
         previewSourceTracks
     ) {
         val base = MelovishWidgetStore.loadSnapshot(context)
         val updated = if (activeSong != null) {
             val dur = activeSong.duration.coerceAtLeast(1L)
-            val pos = manager.currentPosition.coerceIn(0L, dur)
+            val pos = (quantizedPosSec * 1000L).coerceIn(0L, dur)
             base.copy(
                 songId = activeSong.id,
                 title = activeSong.title,
@@ -4789,7 +5033,7 @@ fun WidgetStudioCustomizerScreen(
                     }
                 }
 
-                // 3. STICKY LIVE PREVIEW (Calls Exact Same Unified Renderer as Home Screen!)
+                // 3. STICKY LIVE PREVIEW (Calls Exact Same Native-DPI Unified Renderer as Home Screen)
                 if (isPreviewPinned) {
                     WidgetLiveStudioPreviewCard(
                         cfg = cfg,
@@ -5483,7 +5727,7 @@ fun WidgetStudioCustomizerScreen(
 }
 
 // =========================================================================
-// 📌 1:1 UNIFIED LIVE STUDIO PREVIEW (RENDERS EXACT SAME BITMAP AS HOME SCREEN)
+// 📌 1:1 NATIVE-DPI LIVE STUDIO PREVIEW (IDENTICAL TO HOME SCREEN RENDER)
 // =========================================================================
 
 @UnstableApi
@@ -5495,6 +5739,8 @@ private fun WidgetLiveStudioPreviewCard(
     artBitmap: Bitmap?,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val screenDensity = remember(context) { context.resources.displayMetrics.density.coerceIn(2.0f, 3.25f) }
     val safeArt = artBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     val palette = remember(cfg, snap) { MelovishWidgetRenderer.resolvePalette(cfg, snap) }
     val isTallPreview = cfg.layout == WidgetLayoutTemplate.HERO_POSTER || slotKind == WidgetSlotKind.POSTER_4X6
@@ -5542,13 +5788,15 @@ private fun WidgetLiveStudioPreviewCard(
         val cardW = (maxWidth.value * previewWidthFrac).coerceAtLeast(136f)
         val cardH = cardHeight.value
 
-        val unifiedCardBmp = remember(cfg, previewSnap, safeArt, cardW, cardH) {
+        val unifiedCardBmp = remember(cfg, previewSnap, safeArt, cardW, cardH, screenDensity) {
             MelovishWidgetRenderer.renderUnifiedCard(
                 cardWDp = cardW,
                 cardHDp = cardH,
                 cfg = cfg,
                 snap = previewSnap,
                 artBitmap = safeArt,
+                displayDensity = screenDensity,
+                maxBudgetPx = 760_000f,
                 isStudioPreview = true
             )
         }

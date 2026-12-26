@@ -80,9 +80,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
@@ -95,6 +98,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sqrt
@@ -141,6 +145,7 @@ class MusicManager(val context: Context) {
             private set
 
         private const val MAX_CONSECUTIVE_PLAYBACK_ERRORS = 5
+        private const val MAX_NEGATIVE_ART_CACHE = 10_000
 
         private val SPEAKER_NAME_KEYWORDS = listOf(
             "speaker", "soundbar", "boom", "jbl", "bose", "marshall",
@@ -186,6 +191,38 @@ class MusicManager(val context: Context) {
     val prefs: SharedPreferences = context.getSharedPreferences("melovish_prefs_v15", Context.MODE_PRIVATE)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    @Volatile
+    private var isReleased = false
+    private var isContentObserverRegistered = false
+    private var isAudioDeviceCallbackRegistered = false
+
+    // Debounced preference write jobs for continuous sliders
+    private var glassOpacitySaveJob: Job? = null
+    private var eqBandSaveJob: Job? = null
+    private var bassBoostSaveJob: Job? = null
+    private var virtualizerSaveJob: Job? = null
+    private var volumeBoostSaveJob: Job? = null
+    private var monoBalanceSaveJob: Job? = null
+    private var playbackSpeedSaveJob: Job? = null
+
+    // O(1) song index + bounded artwork decoder concurrency + negative art miss cache
+    private val songByIdMap = ConcurrentHashMap<Long, Song>()
+    private val noArtSongIds = ConcurrentHashMap.newKeySet<Long>()
+    private val artDecodeSemaphore = Semaphore(4)
+
+    // Cached Glass Border Brush (avoids per-recomposition Brush allocations)
+    private var cachedGlassBrushKey: Long = Long.MIN_VALUE
+    private var cachedGlassBrush: Brush? = null
+
+    fun getSongById(songId: Long): Song? = songByIdMap[songId]
+
+    private fun rebuildSongIndex(songs: List<Song>) {
+        songByIdMap.clear()
+        for (s in songs) {
+            songByIdMap[s.id] = s
+        }
+    }
 
     // Haptics service
     private val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -327,9 +364,10 @@ class MusicManager(val context: Context) {
     }
 
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        if (isAlwaysPlay) return@OnAudioFocusChangeListener
+        if (isAlwaysPlay || isReleased) return@OnAudioFocusChangeListener
 
         mainHandler.post {
+            if (isReleased) return@post
             when (focusChange) {
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                     if (player.isPlaying || isPlaying) {
@@ -529,7 +567,7 @@ class MusicManager(val context: Context) {
 
     private val shakeSensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
-            if (event == null || !isShakeToExtendEnabled || sleepTimerRemainingSeconds <= 0) return
+            if (event == null || isReleased || !isShakeToExtendEnabled || sleepTimerRemainingSeconds <= 0) return
             val gx = event.values[0] / SensorManager.GRAVITY_EARTH
             val gy = event.values[1] / SensorManager.GRAVITY_EARTH
             val gz = event.values[2] / SensorManager.GRAVITY_EARTH
@@ -539,7 +577,7 @@ class MusicManager(val context: Context) {
                 if (now - lastShakeTimestamp > 1600L) {
                     lastShakeTimestamp = now
                     mainHandler.post {
-                        if (sleepTimerRemainingSeconds > 0) {
+                        if (!isReleased && sleepTimerRemainingSeconds > 0) {
                             sleepTimerRemainingSeconds += (shakeExtendMinutes * 60)
                             if (!isDucked) player.volume = 1.0f
                             triggerHapticFeedback(true)
@@ -558,7 +596,7 @@ class MusicManager(val context: Context) {
     }
 
     private fun registerShakeSensor() {
-        if (!isShakeToExtendEnabled || isShakeListenerRegistered) return
+        if (!isShakeToExtendEnabled || isShakeListenerRegistered || isReleased) return
         try {
             val accel = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             if (accel != null) {
@@ -604,6 +642,7 @@ class MusicManager(val context: Context) {
     private val mediaStoreObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             super.onChange(selfChange, uri)
+            if (isReleased) return
             mediaStoreObserverDebounceJob?.cancel()
             mediaStoreObserverDebounceJob = managerScope.launch {
                 delay(1000L)
@@ -785,10 +824,14 @@ class MusicManager(val context: Context) {
     fun updateFrostedGlassOpacity(opacity: Float) {
         val clamped = opacity.coerceIn(0.0f, 1.0f)
         frostedGlassOpacity = clamped
-        managerScope.launch(Dispatchers.IO) {
+        glassOpacitySaveJob?.cancel()
+        glassOpacitySaveJob = managerScope.launch(Dispatchers.IO) {
+            delay(160L)
             prefs.edit().putFloat("pref_frosted_opacity", clamped).apply()
+            withContext(Dispatchers.Main.immediate) {
+                MelovishWidgetStore.syncFromManager(context, this@MusicManager)
+            }
         }
-        MelovishWidgetStore.syncFromManager(context, this)
     }
 
     fun getContrastingTextColor(backgroundColor: Color): Color {
@@ -889,22 +932,34 @@ class MusicManager(val context: Context) {
     }
 
     fun getGlassBorderBrush(): Brush {
-        if (!isFrostedGlassEnabled) {
-            val fallback = if (isDarkMode) Color(0x33FFFFFF) else Color(0xFFE2E8F0)
-            return Brush.linearGradient(listOf(fallback, fallback))
+        val frosted = isFrostedGlassEnabled
+        val dark = isDarkMode
+        val opacity = frostedGlassOpacity
+        val key = (if (frosted) 1L else 0L) or
+            ((if (dark) 1L else 0L) shl 1) or
+            (opacity.toRawBits().toLong() shl 2)
+
+        val cached = cachedGlassBrush
+        if (cached != null && cachedGlassBrushKey == key) return cached
+
+        val built = if (!frosted) {
+            val fallback = if (dark) Color(0x33FFFFFF) else Color(0xFFE2E8F0)
+            Brush.linearGradient(listOf(fallback, fallback))
+        } else {
+            val topAlpha = (0.35f + (1f - opacity) * 0.45f).coerceIn(0.25f, 0.85f)
+            val botAlpha = (0.08f + opacity * 0.20f).coerceIn(0.06f, 0.35f)
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = topAlpha),
+                    Color.White.copy(alpha = botAlpha)
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(400f, 800f)
+            )
         }
-
-        val topAlpha = (0.35f + (1f - frostedGlassOpacity) * 0.45f).coerceIn(0.25f, 0.85f)
-        val botAlpha = (0.08f + frostedGlassOpacity * 0.20f).coerceIn(0.06f, 0.35f)
-
-        return Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = topAlpha),
-                Color.White.copy(alpha = botAlpha)
-            ),
-            start = Offset(0f, 0f),
-            end = Offset(400f, 800f)
-        )
+        cachedGlassBrushKey = key
+        cachedGlassBrush = built
+        return built
     }
 
     fun getCurrentTextColor(): Color {
@@ -996,7 +1051,9 @@ class MusicManager(val context: Context) {
     }
 
     private val trimMemoryListener: (Int) -> Unit = { level ->
-        trimMemory(level)
+        if (!isReleased) {
+            trimMemory(level)
+        }
     }
 
     fun trimMemory(level: Int) {
@@ -1006,6 +1063,7 @@ class MusicManager(val context: Context) {
                     level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
                     memoryCache.evictAll()
                     if (replayGainCache.size > 512) replayGainCache.clear()
+                    if (noArtSongIds.size > MAX_NEGATIVE_ART_CACHE) noArtSongIds.clear()
                 }
                 level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
                     level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
@@ -1064,6 +1122,7 @@ class MusicManager(val context: Context) {
     private var hasInitializedAudioCallback = false
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            if (isReleased) return
             val hasNewExternalSink = addedDevices?.any { isExternalAudioSink(it) } == true
             if (hasInitializedAudioCallback && hasNewExternalSink) {
                 userSelectedAudioOutput = "Auto"
@@ -1075,7 +1134,7 @@ class MusicManager(val context: Context) {
                 if (currentSong != null && !player.isPlaying) {
                     managerScope.launch {
                         delay(350L)
-                        if (!player.isPlaying && currentSong != null) {
+                        if (!isReleased && !player.isPlaying && currentSong != null) {
                             shouldResumeAfterInterruption = false
                             requestAppAudioFocus()
                             player.play()
@@ -1090,6 +1149,7 @@ class MusicManager(val context: Context) {
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            if (isReleased) return
             val removedExternal = removedDevices?.any { isExternalAudioSink(it) } == true
             if (removedExternal) {
                 val remainingOutputs = try {
@@ -1146,17 +1206,20 @@ class MusicManager(val context: Context) {
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
             }
             context.contentResolver.registerContentObserver(audioUri, true, mediaStoreObserver)
+            isContentObserverRegistered = true
         } catch (e: Exception) {
             if (BuildConfig.DEBUG) e.printStackTrace()
         }
 
         AudioEffectsManager.onPlaybackSpeedChangeRequested = { speed, pitch ->
-            try {
-                playbackSpeed = speed
-                player.playbackParameters = PlaybackParameters(speed, pitch)
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                if (BuildConfig.DEBUG) e.printStackTrace()
+            if (!isReleased) {
+                try {
+                    playbackSpeed = speed
+                    player.playbackParameters = PlaybackParameters(speed, pitch)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    if (BuildConfig.DEBUG) e.printStackTrace()
+                }
             }
         }
 
@@ -1187,6 +1250,7 @@ class MusicManager(val context: Context) {
 
     fun toggleReactiveGlow(enabled: Boolean) {
         isReactiveGlowEnabled = enabled
+        AudioEffectsManager.visualizerProcessor.enabled = enabled && isPlaying
         managerScope.launch(Dispatchers.IO) {
             prefs.edit().putBoolean("reactive_glow_enabled", enabled).apply()
         }
@@ -1324,6 +1388,7 @@ class MusicManager(val context: Context) {
         if (!AudioEffectsManager.isLofiEnabled.value) {
             player.playbackParameters = PlaybackParameters(1.0f, 1.0f)
         }
+        playbackSpeedSaveJob?.cancel()
         managerScope.launch(Dispatchers.IO) {
             prefs.edit().putFloat("saved_playback_speed", 1.0f).apply()
         }
@@ -1382,10 +1447,16 @@ class MusicManager(val context: Context) {
     fun updateVolumeBoostSlider(level: Float) {
         val clamped = level.coerceIn(100f, 200f)
         rememberedVolumeBoostLevel = clamped
-        managerScope.launch(Dispatchers.IO) {
-            prefs.edit().putFloat("saved_vol_boost_level", clamped).apply()
+        volumeBoostLevel = clamped
+        applySmoothVolumeBoost(clamped)
+        volumeBoostSaveJob?.cancel()
+        volumeBoostSaveJob = managerScope.launch(Dispatchers.IO) {
+            delay(180L)
+            prefs.edit()
+                .putFloat("saved_vol_boost_level", clamped)
+                .putFloat("vol_boost", clamped)
+                .apply()
         }
-        setVolumeBoost(clamped)
     }
 
     fun saveRememberedMinDurationSec(seconds: Int) {
@@ -1451,6 +1522,7 @@ class MusicManager(val context: Context) {
         }
         allSongs.clear()
         allSongs.addAll(filtered)
+        rebuildSongIndex(filtered)
         libraryVersion++
         totalSongsCount = filtered.size
         refreshHistory()
@@ -1518,6 +1590,7 @@ class MusicManager(val context: Context) {
     private fun registerAudioDeviceCallback() {
         try {
             audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+            isAudioDeviceCallbackRegistered = true
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             if (BuildConfig.DEBUG) e.printStackTrace()
@@ -1527,6 +1600,7 @@ class MusicManager(val context: Context) {
     private fun setupBroadcastReceiver() {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
+                if (isReleased) return
                 when (intent?.action) {
                     "ACTION_PLAY" -> if (!isPlaying) togglePlayPause()
                     "ACTION_PAUSE" -> if (isPlaying) togglePlayPause()
@@ -1557,14 +1631,16 @@ class MusicManager(val context: Context) {
     private fun setupPlayerListener() {
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId != 0) {
+                if (!isReleased && audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId != 0) {
                     bindHardwareAudioEffects(audioSessionId)
                 }
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
-                if (isSwitchingAudioOutput) return
+                if (isReleased || isSwitchingAudioOutput) return
                 isPlaying = playing
+                AudioEffectsManager.visualizerProcessor.enabled = playing && isReactiveGlowEnabled
+                ListeningStatsManager.onPlaybackStateChanged(playing)
                 if (playing) {
                     consecutivePlaybackErrors = 0
                     shouldResumeAfterInterruption = false
@@ -1580,6 +1656,7 @@ class MusicManager(val context: Context) {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                if (isReleased) return
                 if (state == Player.STATE_READY) {
                     consecutivePlaybackErrors = 0
                     if (player.duration > 0L) {
@@ -1599,11 +1676,14 @@ class MusicManager(val context: Context) {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (isSwitchingAudioOutput) return
+                if (isReleased || isSwitchingAudioOutput) return
+                val mediaIdLong = mediaItem?.mediaId?.toLongOrNull()
                 val currentUri = mediaItem?.localConfiguration?.uri
-                val matched = playbackQueue.find { it.uri == currentUri } ?: allSongs.find { it.uri == currentUri }
+                val matched = (if (mediaIdLong != null) songByIdMap[mediaIdLong] else null)
+                    ?: playbackQueue.find { it.uri == currentUri }
+                    ?: allSongs.find { it.uri == currentUri }
                 if (matched != null) {
-                    val song = (allSongs.find { it.id == matched.id } ?: matched)
+                    val song = (songByIdMap[matched.id] ?: matched)
                         .copy(isFavorite = isSongFavorite(matched.id))
                     if (currentSong?.id != song.id) clearAbLoop()
                     currentSong = song
@@ -1627,6 +1707,7 @@ class MusicManager(val context: Context) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (isReleased) return
                 if (BuildConfig.DEBUG) error.printStackTrace()
                 consecutivePlaybackErrors++
                 managerScope.launch(Dispatchers.Main.immediate) {
@@ -1647,7 +1728,7 @@ class MusicManager(val context: Context) {
     }
 
     fun bindHardwareAudioEffects(sessionId: Int) {
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
+        if (isReleased || sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
         if (boundAudioSessionId == sessionId && equalizer != null) {
             updateAudioEffectsState()
             return
@@ -1729,6 +1810,7 @@ class MusicManager(val context: Context) {
         bassBoost = null
         virtualizer = null
         loudnessEnhancer = null
+        boundAudioSessionId = C.AUDIO_SESSION_ID_UNSET
     }
 
     fun attachAudioEffects() {
@@ -1752,14 +1834,24 @@ class MusicManager(val context: Context) {
                 prefs.edit().putBoolean("eq_enabled", true).apply()
             }
         }
-        managerScope.launch(Dispatchers.IO) {
-            prefs.edit().putInt("eq_band_$band", level).putString("selected_eq_preset", "Custom").apply()
-        }
         try {
             equalizer?.enabled = !AudioEffectsManager.isProEqModeActive
             equalizer?.setBandLevel(band.toShort(), level.coerceIn(eqMinLevel, eqMaxLevel).toShort())
         } catch (_: Exception) {}
-        PerDeviceEqManager.notifyManualEqAdjusted(context, this)
+
+        val levelsSnapshot = IntArray(eqBandsCount) { i -> eqBandLevels[i] ?: 0 }
+        eqBandSaveJob?.cancel()
+        eqBandSaveJob = managerScope.launch(Dispatchers.IO) {
+            delay(180L)
+            val editor = prefs.edit().putString("selected_eq_preset", "Custom")
+            for (i in levelsSnapshot.indices) {
+                editor.putInt("eq_band_$i", levelsSnapshot[i])
+            }
+            editor.apply()
+            withContext(Dispatchers.Main.immediate) {
+                PerDeviceEqManager.notifyManualEqAdjusted(context, this@MusicManager)
+            }
+        }
     }
 
     fun applyEqPreset(presetName: String) {
@@ -1781,6 +1873,7 @@ class MusicManager(val context: Context) {
             } catch (_: Exception) {}
         }
         val bandCountSnapshot = eqBandsCount
+        eqBandSaveJob?.cancel()
         managerScope.launch(Dispatchers.IO) {
             val editor = prefs.edit().putString("selected_eq_preset", presetName)
             for (i in 0 until bandCountSnapshot) {
@@ -1815,14 +1908,19 @@ class MusicManager(val context: Context) {
                 prefs.edit().putBoolean("eq_enabled", true).apply()
             }
         }
-        managerScope.launch(Dispatchers.IO) {
-            prefs.edit().putInt("bass_boost", percent).apply()
-        }
         try {
             bassBoost?.enabled = !isStopBass
             bassBoost?.setStrength((percent * 10).toShort().coerceIn(0, 1000))
         } catch (_: Exception) {}
-        PerDeviceEqManager.notifyManualEqAdjusted(context, this)
+
+        bassBoostSaveJob?.cancel()
+        bassBoostSaveJob = managerScope.launch(Dispatchers.IO) {
+            delay(180L)
+            prefs.edit().putInt("bass_boost", percent).apply()
+            withContext(Dispatchers.Main.immediate) {
+                PerDeviceEqManager.notifyManualEqAdjusted(context, this@MusicManager)
+            }
+        }
     }
 
     fun setVirtualizer(percent: Int) {
@@ -1834,14 +1932,19 @@ class MusicManager(val context: Context) {
                 prefs.edit().putBoolean("eq_enabled", true).apply()
             }
         }
-        managerScope.launch(Dispatchers.IO) {
-            prefs.edit().putInt("virtualizer", percent).apply()
-        }
         try {
             virtualizer?.enabled = true
             virtualizer?.setStrength((percent * 10).toShort().coerceIn(0, 1000))
         } catch (_: Exception) {}
-        PerDeviceEqManager.notifyManualEqAdjusted(context, this)
+
+        virtualizerSaveJob?.cancel()
+        virtualizerSaveJob = managerScope.launch(Dispatchers.IO) {
+            delay(180L)
+            prefs.edit().putInt("virtualizer", percent).apply()
+            withContext(Dispatchers.Main.immediate) {
+                PerDeviceEqManager.notifyManualEqAdjusted(context, this@MusicManager)
+            }
+        }
     }
 
     fun toggleStopBass(stop: Boolean) {
@@ -1915,7 +2018,9 @@ class MusicManager(val context: Context) {
     fun setVolumeBoost(level: Float) {
         volumeBoostLevel = level
         applySmoothVolumeBoost(level)
-        managerScope.launch(Dispatchers.IO) {
+        volumeBoostSaveJob?.cancel()
+        volumeBoostSaveJob = managerScope.launch(Dispatchers.IO) {
+            delay(180L)
             prefs.edit().putFloat("vol_boost", level).apply()
         }
     }
@@ -1948,7 +2053,7 @@ class MusicManager(val context: Context) {
             val parsedDb = readReplayGainDbFromFile(song)
             replayGainCache[song.id] = parsedDb
             withContext(Dispatchers.Main.immediate) {
-                if (currentSong?.id == song.id && isVolumeNormalized) {
+                if (!isReleased && currentSong?.id == song.id && isVolumeNormalized) {
                     applyReplayGainDb(parsedDb)
                 }
             }
@@ -2042,10 +2147,12 @@ class MusicManager(val context: Context) {
     fun setMonoChannelBalance(balance: Float) {
         val clamped = balance.coerceIn(-1f, 1f)
         monoChannelBalance = clamped
-        managerScope.launch(Dispatchers.IO) {
+        applyChannelMixing()
+        monoBalanceSaveJob?.cancel()
+        monoBalanceSaveJob = managerScope.launch(Dispatchers.IO) {
+            delay(180L)
             prefs.edit().putFloat("mono_channel_balance", clamped).apply()
         }
-        applyChannelMixing()
     }
 
     private fun applyChannelMixing() {
@@ -2117,9 +2224,11 @@ class MusicManager(val context: Context) {
                 }
             } finally {
                 isSwitchingAudioOutput = false
-                isPlaying = player.isPlaying
-                if (isPlaying) startPositionTracker() else stopPositionTracker()
-                updateNotification()
+                if (!isReleased) {
+                    isPlaying = player.isPlaying
+                    if (isPlaying) startPositionTracker() else stopPositionTracker()
+                    updateNotification()
+                }
             }
         }
     }
@@ -2362,18 +2471,17 @@ class MusicManager(val context: Context) {
     }
 
     fun getSortedArtists(): List<ArtistItem> {
-        val liveById = allSongs.associateBy { it.id }
         return when (artistsSortOrder) {
             ArtistSortOrder.NAME_A_TO_Z -> parsedArtistsList.sortedBy { it.name.lowercase(Locale.getDefault()) }
             ArtistSortOrder.NAME_Z_TO_A -> parsedArtistsList.sortedByDescending { it.name.lowercase(Locale.getDefault()) }
             ArtistSortOrder.MOST_TRACKS -> parsedArtistsList.sortedByDescending { it.songs.size }
             ArtistSortOrder.FEWEST_TRACKS -> parsedArtistsList.sortedBy { it.songs.size }
             ArtistSortOrder.MOST_PLAYED -> parsedArtistsList.sortedWith(
-                compareByDescending<ArtistItem> { a -> a.songs.sumOf { liveById[it.id]?.playCount ?: it.playCount } }
+                compareByDescending<ArtistItem> { a -> a.songs.sumOf { songByIdMap[it.id]?.playCount ?: it.playCount } }
                     .thenBy { it.name.lowercase(Locale.getDefault()) }
             )
             ArtistSortOrder.LEAST_PLAYED -> parsedArtistsList.sortedWith(
-                compareBy<ArtistItem> { a -> a.songs.sumOf { liveById[it.id]?.playCount ?: it.playCount } }
+                compareBy<ArtistItem> { a -> a.songs.sumOf { songByIdMap[it.id]?.playCount ?: it.playCount } }
                     .thenBy { it.name.lowercase(Locale.getDefault()) }
             )
         }
@@ -2548,6 +2656,7 @@ class MusicManager(val context: Context) {
                     allSongs.addAll(syncedList)
                     rawStorageSongs.clear()
                     rawStorageSongs.addAll(syncedList)
+                    rebuildSongIndex(syncedList)
                     libraryVersion++
                     refreshHistory()
                     parsedArtistsList.clear()
@@ -2565,7 +2674,7 @@ class MusicManager(val context: Context) {
             withContext(Dispatchers.Main.immediate) { isInitialLoading = false }
         } finally {
             withContext(Dispatchers.Main.immediate) {
-                scanStorage()
+                if (!isReleased) scanStorage()
             }
         }
     }
@@ -2626,13 +2735,16 @@ class MusicManager(val context: Context) {
             ArtistDataManager.init(context)
             val parsed = ArtistParsingEngine.parseAndGroupArtists(songsSnapshot)
             withContext(Dispatchers.Main.immediate) {
-                parsedArtistsList.clear()
-                parsedArtistsList.addAll(parsed)
+                if (!isReleased) {
+                    parsedArtistsList.clear()
+                    parsedArtistsList.addAll(parsed)
+                }
             }
         }
     }
 
     fun scanStorage() {
+        if (isReleased) return
         val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             android.Manifest.permission.READ_MEDIA_AUDIO
         } else {
@@ -2791,6 +2903,7 @@ class MusicManager(val context: Context) {
                 }
 
                 withContext(Dispatchers.Main.immediate) {
+                    if (isReleased) return@withContext
                     for (s in songList) {
                         if (s.isFavorite) favoriteSongIdsMap[s.id] = true
                     }
@@ -2803,7 +2916,10 @@ class MusicManager(val context: Context) {
                     if (listHasChanged || allSongs.isEmpty() || visibleSongs.size > allSongs.size) {
                         allSongs.clear()
                         allSongs.addAll(visibleSongs)
+                        rebuildSongIndex(visibleSongs)
                         libraryVersion++
+                    } else if (songByIdMap.size != allSongs.size) {
+                        rebuildSongIndex(allSongs)
                     }
                     totalSongsCount = visibleSongs.size
                     refreshHistory()
@@ -2821,8 +2937,10 @@ class MusicManager(val context: Context) {
                     ArtistParsingEngine.parseAndGroupArtists(visibleSongs)
                 }
                 withContext(Dispatchers.Main.immediate) {
-                    parsedArtistsList.clear()
-                    parsedArtistsList.addAll(parsed)
+                    if (!isReleased) {
+                        parsedArtistsList.clear()
+                        parsedArtistsList.addAll(parsed)
+                    }
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -2830,7 +2948,7 @@ class MusicManager(val context: Context) {
             } finally {
                 withContext(Dispatchers.Main.immediate) {
                     isScanningStorage = false
-                    if (hasPendingScanRequest) {
+                    if (!isReleased && hasPendingScanRequest) {
                         hasPendingScanRequest = false
                         scanStorage()
                     }
@@ -2881,10 +2999,14 @@ class MusicManager(val context: Context) {
             .build()
     }
 
+    private var saveQueueStateJob: Job? = null
+    private var playSongPrepareJob: Job? = null
+
     private fun saveLastQueueState(section: String, activeQueue: List<Song>) {
         val activeSnapshot = activeQueue.take(500).toList()
         val origSnapshot = (if (originalSequentialQueue.isNotEmpty()) originalSequentialQueue else activeQueue).take(500).toList()
-        managerScope.launch(Dispatchers.IO) {
+        saveQueueStateJob?.cancel()
+        saveQueueStateJob = managerScope.launch(Dispatchers.IO) {
             val activeIdsSnapshot = activeSnapshot.joinToString(",") { it.id.toString() }
             val origIdsSnapshot = origSnapshot.joinToString(",") { it.id.toString() }
             prefs.edit()
@@ -2896,7 +3018,7 @@ class MusicManager(val context: Context) {
     }
 
     fun playShuffled(queue: List<Song>, section: String) {
-        if (queue.isEmpty()) return
+        if (queue.isEmpty() || isReleased) return
         originalSequentialQueue = queue.toList()
         val eligible = filterShuffleCandidates(queue)
         val shuffledQueue = eligible.shuffled()
@@ -2918,11 +3040,12 @@ class MusicManager(val context: Context) {
         preserveShuffleState: Boolean = false,
         isAlreadyShuffled: Boolean = false
     ) {
+        if (isReleased) return
         if (!preserveShuffleState && isShuffleFromTopButton) {
             setShuffleEnabled(false, fromTopButton = false)
         }
 
-        val liveSong = (allSongs.find { it.id == song.id } ?: song)
+        val liveSong = (songByIdMap[song.id] ?: song)
             .copy(isFavorite = isSongFavorite(song.id))
 
         if (!isAlreadyShuffled) {
@@ -2971,6 +3094,7 @@ class MusicManager(val context: Context) {
         }
 
         if (isSameQueue && targetIndex in 0 until player.mediaItemCount) {
+            playSongPrepareJob?.cancel()
             MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
             player.seekTo(targetIndex, initialPositionMs)
             if (!player.isPlaying) {
@@ -2987,10 +3111,12 @@ class MusicManager(val context: Context) {
         queueVersion++
         MelovishMultiQueueManager.syncActiveQueueFromManager(context, this)
 
-        managerScope.launch(Dispatchers.Default) {
+        playSongPrepareJob?.cancel()
+        playSongPrepareJob = managerScope.launch(Dispatchers.Default) {
             val mediaItems = effectiveQueue.map { buildMediaItem(it) }
 
             withContext(Dispatchers.Main.immediate) {
+                if (isReleased) return@withContext
                 player.setMediaItems(mediaItems, targetIndex, initialPositionMs)
                 player.prepare()
 
@@ -3286,6 +3412,7 @@ class MusicManager(val context: Context) {
     }
 
     fun togglePlayPause() {
+        if (isReleased) return
         outputSwitchJob?.cancel()
         isSwitchingAudioOutput = false
         if (player.isPlaying) {
@@ -3308,6 +3435,7 @@ class MusicManager(val context: Context) {
     }
 
     fun playNext() {
+        if (isReleased) return
         shouldResumeAfterInterruption = false
         callEndMonitorJob?.cancel()
         clearAbLoop()
@@ -3337,6 +3465,7 @@ class MusicManager(val context: Context) {
     }
 
     fun playPrevious() {
+        if (isReleased) return
         shouldResumeAfterInterruption = false
         callEndMonitorJob?.cancel()
         if (player.currentPosition > 3000L || !player.hasPreviousMediaItem()) {
@@ -3363,6 +3492,7 @@ class MusicManager(val context: Context) {
     }
 
     fun seekTo(positionMs: Long) {
+        if (isReleased) return
         currentPosition = positionMs.coerceIn(0L, duration)
         player.seekTo(currentPosition)
         currentSong?.let { saveSongPosition(it.id, currentPosition) }
@@ -3442,7 +3572,9 @@ class MusicManager(val context: Context) {
 
         for (i in allSongs.indices) {
             if (allSongs[i].id == songId && allSongs[i].isFavorite != isFav) {
-                allSongs[i] = allSongs[i].copy(isFavorite = isFav)
+                val updated = allSongs[i].copy(isFavorite = isFav)
+                allSongs[i] = updated
+                songByIdMap[songId] = updated
             }
         }
         for (i in rawStorageSongs.indices) {
@@ -3514,14 +3646,16 @@ class MusicManager(val context: Context) {
         var finalSpeed = targetSpeed
 
         for (anchor in anchors) {
-            if (Math.abs(targetSpeed - anchor) <= snapThreshold) {
+            if (abs(targetSpeed - anchor) <= snapThreshold) {
                 finalSpeed = anchor
                 break
             }
         }
         playbackSpeed = finalSpeed
         player.playbackParameters = PlaybackParameters(finalSpeed)
-        managerScope.launch(Dispatchers.IO) {
+        playbackSpeedSaveJob?.cancel()
+        playbackSpeedSaveJob = managerScope.launch(Dispatchers.IO) {
+            delay(180L)
             prefs.edit().putFloat("saved_playback_speed", finalSpeed).apply()
         }
         return finalSpeed
@@ -3639,9 +3773,9 @@ class MusicManager(val context: Context) {
         return prefs.getLong("last_pos_$songId", 0L)
     }
 
-    fun resumeLastPlayed() {
+    fun resumeLastPlayed(indexOffset: Int = 0) {
+        if (isReleased) return
         val lastSavedId = prefs.getLong("last_active_song_id", -1L)
-        val songMap = allSongs.associateBy { it.id }
 
         val savedShuffle = prefs.getBoolean("saved_shuffle_on", false)
         val savedFromTop = prefs.getBoolean("saved_shuffle_from_top_button", false)
@@ -3649,14 +3783,14 @@ class MusicManager(val context: Context) {
 
         val savedIdsStr = prefs.getString("last_queue_song_ids", null)
         val restoredActiveQueue = if (!savedIdsStr.isNullOrBlank()) {
-            savedIdsStr.split(",").mapNotNull { it.toLongOrNull()?.let { id -> songMap[id] } }
+            savedIdsStr.split(",").mapNotNull { it.toLongOrNull()?.let { id -> songByIdMap[id] } }
         } else {
             emptyList()
         }
 
         val savedOrigIdsStr = prefs.getString("last_original_queue_song_ids", null)
         val restoredOriginalQueue = if (!savedOrigIdsStr.isNullOrBlank()) {
-            savedOrigIdsStr.split(",").mapNotNull { it.toLongOrNull()?.let { id -> songMap[id] } }
+            savedOrigIdsStr.split(",").mapNotNull { it.toLongOrNull()?.let { id -> songByIdMap[id] } }
         } else {
             emptyList()
         }
@@ -3676,14 +3810,22 @@ class MusicManager(val context: Context) {
             else baseSequentialQueue
         }
 
-        val candidate = activeQueue.find { it.id == lastSavedId }
-            ?: allSongs.find { it.id == lastSavedId }
+        val baseCandidate = activeQueue.find { it.id == lastSavedId }
+            ?: songByIdMap[lastSavedId]
             ?: historySongs.firstOrNull()
             ?: allSongs.firstOrNull()
             ?: return
 
+        val candidate = if (indexOffset != 0 && activeQueue.size > 1) {
+            val baseIdx = activeQueue.indexOfFirst { it.id == baseCandidate.id }.coerceAtLeast(0)
+            val targetIdx = ((baseIdx + indexOffset) % activeQueue.size + activeQueue.size) % activeQueue.size
+            activeQueue[targetIdx]
+        } else {
+            baseCandidate
+        }
+
         val restoredSection = prefs.getString("last_queue_section", "All Songs") ?: "All Songs"
-        val startPosition = if (isResumeFirstOnly) {
+        val startPosition = if (indexOffset == 0 && isResumeFirstOnly) {
             getSavedPosition(candidate.id)
         } else {
             0L
@@ -4166,7 +4308,11 @@ class MusicManager(val context: Context) {
     private fun applyUpdatedSongsToLists(updatedMap: Map<Long, Song>) {
         if (updatedMap.isEmpty()) return
         for (i in allSongs.indices) {
-            updatedMap[allSongs[i].id]?.let { allSongs[i] = it.copy(isFavorite = isSongFavorite(it.id)) }
+            updatedMap[allSongs[i].id]?.let {
+                val synced = it.copy(isFavorite = isSongFavorite(it.id))
+                allSongs[i] = synced
+                songByIdMap[synced.id] = synced
+            }
         }
         for (i in rawStorageSongs.indices) {
             updatedMap[rawStorageSongs[i].id]?.let { rawStorageSongs[i] = it.copy(isFavorite = isSongFavorite(it.id)) }
@@ -4254,6 +4400,7 @@ class MusicManager(val context: Context) {
                         inPreferredConfig = Bitmap.Config.RGB_565
                     }
                     val bmp = BitmapFactory.decodeFile(targetFile.absolutePath, decodeOpts)
+                    noArtSongIds.remove(task.song.id)
                     if (bmp != null) memoryCache.put(task.song.id, bmp)
                     prefs.edit().putString("custom_cover_${task.song.id}", targetFile.absolutePath).apply()
                 } catch (e: Exception) {
@@ -4379,7 +4526,10 @@ class MusicManager(val context: Context) {
                     isFavorite = isSongFavorite(task.song.id)
                 )
                 val index = allSongs.indexOfFirst { it.id == task.song.id }
-                if (index != -1) allSongs[index] = updated
+                if (index != -1) {
+                    allSongs[index] = updated
+                    songByIdMap[updated.id] = updated
+                }
                 val rawIdx = rawStorageSongs.indexOfFirst { it.id == task.song.id }
                 if (rawIdx != -1) rawStorageSongs[rawIdx] = updated
                 val qIdx = playbackQueue.indexOfFirst { it.id == task.song.id }
@@ -4417,7 +4567,7 @@ class MusicManager(val context: Context) {
     }
 
     private fun recordSongPlayed(song: Song) {
-        val baseSong = allSongs.find { it.id == song.id } ?: song
+        val baseSong = songByIdMap[song.id] ?: song
         val updatedCount = baseSong.playCount + 1
         val updatedTime = System.currentTimeMillis()
         val liveFav = isSongFavorite(song.id)
@@ -4428,7 +4578,10 @@ class MusicManager(val context: Context) {
         )
 
         val songIdx = allSongs.indexOfFirst { it.id == song.id }
-        if (songIdx != -1) allSongs[songIdx] = updated
+        if (songIdx != -1) {
+            allSongs[songIdx] = updated
+            songByIdMap[song.id] = updated
+        }
         val rawIdx = rawStorageSongs.indexOfFirst { it.id == song.id }
         if (rawIdx != -1) rawStorageSongs[rawIdx] = updated
         for (i in playbackQueue.indices) {
@@ -4470,6 +4623,7 @@ class MusicManager(val context: Context) {
                 val reset = allSongs.map { it.copy(lastPlayed = 0L) }
                 allSongs.clear()
                 allSongs.addAll(reset)
+                rebuildSongIndex(reset)
                 val resetRaw = rawStorageSongs.map { it.copy(lastPlayed = 0L) }
                 rawStorageSongs.clear()
                 rawStorageSongs.addAll(resetRaw)
@@ -4608,6 +4762,7 @@ class MusicManager(val context: Context) {
         val idSet = songIds.toHashSet()
         songIds.forEach { id ->
             if (id !in hiddenAudioIds) hiddenAudioIds.add(id)
+            songByIdMap.remove(id)
         }
         allSongs.removeAll { it.id in idSet }
         libraryVersion++
@@ -4686,7 +4841,12 @@ class MusicManager(val context: Context) {
 
     private fun removeDeletedSongsFromMemory(deletedSongs: List<Song>) {
         val deletedIds = deletedSongs.map { it.id }.toHashSet()
-        deletedIds.forEach { favoriteSongIdsMap.remove(it) }
+        deletedIds.forEach { id ->
+            favoriteSongIdsMap.remove(id)
+            songByIdMap.remove(id)
+            noArtSongIds.remove(id)
+            memoryCache.remove(id)
+        }
         allSongs.removeAll { it.id in deletedIds }
         rawStorageSongs.removeAll { it.id in deletedIds }
         playbackQueue.removeAll { it.id in deletedIds }
@@ -5029,6 +5189,8 @@ class MusicManager(val context: Context) {
         return if (bmp != null && !bmp.isRecycled) bmp else null
     }
 
+    fun hasConfirmedNoAlbumArt(songId: Long): Boolean = songId in noArtSongIds
+
     fun getAlbumArtUri(song: Song): Uri? {
         if (song.customCoverPath != null && File(song.customCoverPath).exists()) {
             return Uri.fromFile(File(song.customCoverPath))
@@ -5036,78 +5198,53 @@ class MusicManager(val context: Context) {
         return song.uri
     }
 
-    // Ultra-Fast Hardware-Safe Track-Exclusive Artwork Decoder (Zero Frame Drops on 120Hz)
+    // Ultra-Fast Hardware-Safe Track-Exclusive Artwork Decoder (Negative-Cached + Bounded Concurrency)
     suspend fun loadAlbumArtAsync(song: Song): Bitmap? = withContext(Dispatchers.IO) {
         val cached = memoryCache.get(song.id)
         if (cached != null && !cached.isRecycled) return@withContext cached
+        if (song.customCoverPath == null && song.id in noArtSongIds) return@withContext null
 
-        var resultBitmap: Bitmap? = null
-        val targetSizePx = 256
+        artDecodeSemaphore.withPermit {
+            val rechecked = memoryCache.get(song.id)
+            if (rechecked != null && !rechecked.isRecycled) return@withPermit rechecked
+            if (song.customCoverPath == null && song.id in noArtSongIds) return@withPermit null
 
-        if (song.customCoverPath != null) {
-            val file = File(song.customCoverPath)
-            if (file.exists()) {
-                try {
-                    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+            var resultBitmap: Bitmap? = null
+            val targetSizePx = 256
 
-                    var inSample = 1
-                    while ((boundsOpts.outWidth / (inSample * 2)) >= targetSizePx &&
-                        (boundsOpts.outHeight / (inSample * 2)) >= targetSizePx
-                    ) {
-                        inSample *= 2
+            if (song.customCoverPath != null) {
+                val file = File(song.customCoverPath)
+                if (file.exists()) {
+                    try {
+                        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+
+                        var inSample = 1
+                        while ((boundsOpts.outWidth / (inSample * 2)) >= targetSizePx &&
+                            (boundsOpts.outHeight / (inSample * 2)) >= targetSizePx
+                        ) {
+                            inSample *= 2
+                        }
+
+                        val decodeOpts = BitmapFactory.Options().apply {
+                            inSampleSize = inSample.coerceAtLeast(1)
+                            inPreferredConfig = Bitmap.Config.RGB_565
+                            inDither = true
+                        }
+                        resultBitmap = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
                     }
-
-                    val decodeOpts = BitmapFactory.Options().apply {
-                        inSampleSize = inSample.coerceAtLeast(1)
-                        inPreferredConfig = Bitmap.Config.RGB_565
-                        inDither = true
-                    }
-                    resultBitmap = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
                 }
             }
-        }
 
-        if (resultBitmap == null) {
-            var retriever: MediaMetadataRetriever? = null
-            try {
-                retriever = MediaMetadataRetriever()
-                retriever.setDataSource(context, song.uri)
-                val rawBytes = retriever.embeddedPicture
-                if (rawBytes != null && rawBytes.isNotEmpty()) {
-                    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
-
-                    var inSample = 1
-                    while ((boundsOpts.outWidth / (inSample * 2)) >= targetSizePx &&
-                        (boundsOpts.outHeight / (inSample * 2)) >= targetSizePx
-                    ) {
-                        inSample *= 2
-                    }
-
-                    val decodeOpts = BitmapFactory.Options().apply {
-                        inSampleSize = inSample.coerceAtLeast(1)
-                        inPreferredConfig = Bitmap.Config.RGB_565
-                        inDither = true
-                    }
-                    resultBitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
-                }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-            } finally {
-                try { retriever?.release() } catch (_: Exception) {}
-            }
-        }
-
-        if (resultBitmap == null && song.path.isNotBlank()) {
-            val localFile = File(song.path)
-            if (localFile.exists() && localFile.canRead()) {
+            var uriReadSucceeded = false
+            if (resultBitmap == null) {
                 var retriever: MediaMetadataRetriever? = null
                 try {
                     retriever = MediaMetadataRetriever()
-                    retriever.setDataSource(localFile.absolutePath)
+                    retriever.setDataSource(context, song.uri)
+                    uriReadSucceeded = true
                     val rawBytes = retriever.embeddedPicture
                     if (rawBytes != null && rawBytes.isNotEmpty()) {
                         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -5133,35 +5270,70 @@ class MusicManager(val context: Context) {
                     try { retriever?.release() } catch (_: Exception) {}
                 }
             }
-        }
 
-        val finalBmp = resultBitmap
-        if (finalBmp != null && !finalBmp.isRecycled) {
-            memoryCache.put(song.id, finalBmp)
-            return@withContext finalBmp
+            // Only fall back to file path when the ContentResolver URI source failed
+            if (resultBitmap == null && !uriReadSucceeded && song.path.isNotBlank()) {
+                val localFile = File(song.path)
+                if (localFile.exists() && localFile.canRead()) {
+                    var retriever: MediaMetadataRetriever? = null
+                    try {
+                        retriever = MediaMetadataRetriever()
+                        retriever.setDataSource(localFile.absolutePath)
+                        val rawBytes = retriever.embeddedPicture
+                        if (rawBytes != null && rawBytes.isNotEmpty()) {
+                            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+
+                            var inSample = 1
+                            while ((boundsOpts.outWidth / (inSample * 2)) >= targetSizePx &&
+                                (boundsOpts.outHeight / (inSample * 2)) >= targetSizePx
+                            ) {
+                                inSample *= 2
+                            }
+
+                            val decodeOpts = BitmapFactory.Options().apply {
+                                inSampleSize = inSample.coerceAtLeast(1)
+                                inPreferredConfig = Bitmap.Config.RGB_565
+                                inDither = true
+                            }
+                            resultBitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                    } finally {
+                        try { retriever?.release() } catch (_: Exception) {}
+                    }
+                }
+            }
+
+            val finalBmp = resultBitmap
+            if (finalBmp != null && !finalBmp.isRecycled) {
+                noArtSongIds.remove(song.id)
+                memoryCache.put(song.id, finalBmp)
+                finalBmp
+            } else {
+                if (noArtSongIds.size < MAX_NEGATIVE_ART_CACHE) {
+                    noArtSongIds.add(song.id)
+                }
+                null
+            }
         }
-        null
     }
 
     fun updateNotification() {
+        if (isReleased) return
         MelovishWidgetStore.syncFromManager(context, this)
 
         val song = currentSong ?: return
         val session = mediaSession ?: return
-        val art = getCachedAlbumArt(song.id)
 
-        // Only promote via startForegroundService when actually playing; if paused while service runs, use regular startService
-        try {
-            if (isPlaying) {
-                MediaPlaybackService.start(context)
-            } else if (MediaPlaybackService.isServiceRunning) {
-                val serviceIntent = Intent(context, MediaPlaybackService::class.java)
-                context.startService(serviceIntent)
-            }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
+        // Single-dispatch path: let MediaPlaybackService handle active foreground/notification updates
+        if (MediaPlaybackService.syncNotificationFromManager(context, this)) {
+            return
         }
 
+        // Direct fallback only when paused and service is not currently running
+        val art = getCachedAlbumArt(song.id)
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -5304,5 +5476,48 @@ class MusicManager(val context: Context) {
                 if (e is CancellationException) throw e
             }
         }
+    }
+
+    fun release() {
+        if (isReleased) return
+        isReleased = true
+        stopPositionTracker()
+        sleepTimerJob?.cancel()
+        fadeJob?.cancel()
+        callEndMonitorJob?.cancel()
+        outputSwitchJob?.cancel()
+        mediaStoreObserverDebounceJob?.cancel()
+        playSongPrepareJob?.cancel()
+        hideAudioSyncJob?.cancel()
+        unregisterShakeSensor()
+        AudioEffectsManager.onPlaybackSpeedChangeRequested = null
+        ListeningStatsManager.onPlaybackStateChanged(false)
+        mainHandler.removeCallbacksAndMessages(null)
+
+        if (isContentObserverRegistered) {
+            try { context.contentResolver.unregisterContentObserver(mediaStoreObserver) } catch (_: Exception) {}
+            isContentObserverRegistered = false
+        }
+        if (isAudioDeviceCallbackRegistered) {
+            try { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) } catch (_: Exception) {}
+            isAudioDeviceCallbackRegistered = false
+        }
+        mediaActionReceiver?.let { receiver ->
+            try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+            mediaActionReceiver = null
+        }
+
+        releaseAudioEffects()
+        abandonAppAudioFocus()
+        try { mediaSession?.release() } catch (_: Exception) {}
+        mediaSession = null
+        try { player.release() } catch (_: Exception) {}
+
+        detachActivity()
+        memoryCache.evictAll()
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        managerScope.cancel()
     }
 }

@@ -42,11 +42,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -56,6 +54,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -94,6 +93,8 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -105,7 +106,39 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
+
+// Hoisted shapes & brushes (zero per-frame allocations during 120Hz/165Hz+ scroll & 3D flip)
+private val LyricsSheetShape28 = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+private val LyricsCapsuleShape16 = RoundedCornerShape(16.dp)
+private val LyricsLineShape12 = RoundedCornerShape(12.dp)
+private val LyricsPillShape10 = RoundedCornerShape(10.dp)
+private val LyricsHandleShape3 = RoundedCornerShape(3.dp)
+
+private val LyricsBackdropScrimBrush = Brush.verticalGradient(
+    listOf(
+        Color.Black.copy(alpha = 0.58f),
+        Color.Black.copy(alpha = 0.44f),
+        Color.Black.copy(alpha = 0.68f)
+    )
+)
+private val LyricsPlainFadeMaskBrush = Brush.verticalGradient(
+    0.0f to Color.Transparent,
+    0.12f to Color.Black,
+    0.88f to Color.Black,
+    1.0f to Color.Transparent
+)
+private val LyricsSyncedFadeMaskBrush = Brush.verticalGradient(
+    0.0f to Color.Transparent,
+    0.16f to Color.Black,
+    0.84f to Color.Black,
+    1.0f to Color.Transparent
+)
+private val LyricsRemoveChipBorderBrush = Brush.linearGradient(
+    listOf(Color(0x66EF4444), Color(0x33EF4444))
+)
 
 // =========================================================================
 // 📌 MODELS & ZERO-ALLOCATION LRC PARSER
@@ -182,6 +215,26 @@ object MelovishLrcParser {
         return parsed.toImmutableList()
     }
 
+    /**
+     * O(log N) binary search returning the last line whose timestamp <= positionMs.
+     */
+    fun findActiveLineIndex(lines: List<SyncedLyricLine>, positionMs: Long): Int {
+        if (lines.isEmpty() || positionMs < lines[0].timeMs) return -1
+        var low = 0
+        var high = lines.lastIndex
+        var result = -1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (lines[mid].timeMs <= positionMs) {
+                result = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return result
+    }
+
     fun isSyncedLrc(raw: String): Boolean = TIMESTAMP_REGEX.containsMatchIn(raw)
 }
 
@@ -194,10 +247,11 @@ object MelovishLyricsRepository {
     private const val PREFS_NAME = "melovish_lyrics_engine_v1"
     private const val LYRICS_DIR_NAME = "melovish_lyrics_cache"
     private const val USER_AGENT = "Melovish/${BuildConfig.VERSION_NAME} (https://melovish.player)"
-    private const val CONNECT_TIMEOUT_MS = 5500
-    private const val READ_TIMEOUT_MS = 6500
+    private const val CONNECT_TIMEOUT_MS = 3500
+    private const val READ_TIMEOUT_MS = 4500
 
     private val ramCache = LruCache<Long, LyricsRecord>(64)
+    private val notFoundSessionIds = ConcurrentHashMap.newKeySet<Long>()
     private val junkBracketRegex = Regex("""[\(\[\{][^)\]}]*(?:official|video|audio|lyric|hd|4k|full\s*song|320\s*kbps|128\s*kbps|pagal|djmaza|mr-jatt|pendujatt|songspk|mp3|feat\.|ft\.)[^)\]}]*[\)\]\}]""", RegexOption.IGNORE_CASE)
     private val trailingFeatRegex = Regex("""\s+(?:feat\.?|ft\.?|featuring)\s+.*$""", RegexOption.IGNORE_CASE)
     private val multiSpaceRegex = Regex("""\s{2,}""")
@@ -208,6 +262,7 @@ object MelovishLyricsRepository {
                 level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
             ) {
                 ramCache.evictAll()
+                notFoundSessionIds.clear()
             }
         }
     }
@@ -272,6 +327,7 @@ object MelovishLyricsRepository {
                         matchedTitle = song.title,
                         matchedArtist = song.artist
                     )
+                    notFoundSessionIds.remove(song.id)
                     ramCache.put(song.id, record)
                     return@withContext record
                 }
@@ -293,6 +349,7 @@ object MelovishLyricsRepository {
                 matchedTitle = song.title,
                 matchedArtist = song.artist
             )
+            notFoundSessionIds.remove(song.id)
             ramCache.put(song.id, record)
             return@withContext record
         }
@@ -318,6 +375,7 @@ object MelovishLyricsRepository {
             matchedTitle = song.title,
             matchedArtist = song.artist
         )
+        notFoundSessionIds.remove(song.id)
         ramCache.put(song.id, record)
 
         // Save in app private .lrc store & MusicManager prefs
@@ -357,6 +415,7 @@ object MelovishLyricsRepository {
         song: Song
     ) = withContext(Dispatchers.IO) {
         ramCache.remove(song.id)
+        notFoundSessionIds.remove(song.id)
         manager.saveCustomLyrics(song.id, "")
         try {
             val appFile = getAppLyricsFile(context, song.id)
@@ -387,8 +446,24 @@ object MelovishLyricsRepository {
         song: Song,
         customTitle: String? = null,
         customArtist: String? = null,
+        bypassNegativeCache: Boolean = false,
         onStatusUpdate: (String) -> Unit = {}
     ): LyricsRecord? = withContext(Dispatchers.IO) {
+        val isCustomQuery = !customTitle.isNullOrBlank() || !customArtist.isNullOrBlank()
+        if (!bypassNegativeCache && !isCustomQuery && song.id in notFoundSessionIds) {
+            return@withContext null
+        }
+        if (bypassNegativeCache || isCustomQuery) {
+            notFoundSessionIds.remove(song.id)
+        }
+
+        suspend fun notifyStatus(msg: String) {
+            coroutineContext.ensureActive()
+            withContext(Dispatchers.Main.immediate) {
+                onStatusUpdate(msg)
+            }
+        }
+
         val rawTitle = customTitle?.takeIf { it.isNotBlank() } ?: song.title
         val rawArtist = customArtist?.takeIf { it.isNotBlank() } ?: song.artist
 
@@ -404,43 +479,49 @@ object MelovishLyricsRepository {
         var bestPlainFallback: LyricsRecord? = null
 
         // Provider 1: LRCLIB Exact + Search (Best synced & global + Bollywood accuracy)
-        onStatusUpdate("Searching LRCLIB...")
+        notifyStatus("Searching LRCLIB...")
         val lrcLibExact = fetchFromLrcLibExact(cleanTitle, cleanArtist, cleanAlbum, durationSec)
         if (lrcLibExact != null && lrcLibExact.isSynced) {
+            notFoundSessionIds.remove(song.id)
             ramCache.put(song.id, lrcLibExact)
             return@withContext lrcLibExact
         }
         if (lrcLibExact != null) bestPlainFallback = lrcLibExact
 
+        coroutineContext.ensureActive()
         val lrcLibSearch = fetchFromLrcLibSearch(cleanTitle, cleanArtist, durationSec)
         if (lrcLibSearch != null && lrcLibSearch.isSynced) {
+            notFoundSessionIds.remove(song.id)
             ramCache.put(song.id, lrcLibSearch)
             return@withContext lrcLibSearch
         }
         if (bestPlainFallback == null && lrcLibSearch != null) bestPlainFallback = lrcLibSearch
 
         // Provider 2: KuGou (Huge synced .lrc database for Bollywood, Punjabi & Asian/global tracks)
-        onStatusUpdate("Trying KuGou synced lyrics...")
+        notifyStatus("Trying KuGou synced lyrics...")
         val kugou = fetchFromKuGou(cleanTitle, cleanArtist, song.duration)
         if (kugou != null && kugou.isSynced) {
+            notFoundSessionIds.remove(song.id)
             ramCache.put(song.id, kugou)
             return@withContext kugou
         }
         if (bestPlainFallback == null && kugou != null) bestPlainFallback = kugou
 
         // Provider 3: NetEase Cloud Music (Wide synced .lrc fallback)
-        onStatusUpdate("Trying NetEase lyrics...")
+        notifyStatus("Trying NetEase lyrics...")
         val netease = fetchFromNetEase(cleanTitle, cleanArtist, song.duration)
         if (netease != null && netease.isSynced) {
+            notFoundSessionIds.remove(song.id)
             ramCache.put(song.id, netease)
             return@withContext netease
         }
         if (bestPlainFallback == null && netease != null) bestPlainFallback = netease
 
         // Provider 4: LyricsPlus / BetterLyrics (Metadata synced fallback)
-        onStatusUpdate("Trying LyricsPlus...")
+        notifyStatus("Trying LyricsPlus...")
         val lyricsPlus = fetchFromLyricsPlus(cleanTitle, cleanArtist, cleanAlbum, durationSec)
         if (lyricsPlus != null && lyricsPlus.isSynced) {
+            notFoundSessionIds.remove(song.id)
             ramCache.put(song.id, lyricsPlus)
             return@withContext lyricsPlus
         }
@@ -448,20 +529,25 @@ object MelovishLyricsRepository {
 
         // Return plain lyrics from earlier providers if available before trying plain-only Lyrics.ovh
         if (bestPlainFallback != null) {
+            notFoundSessionIds.remove(song.id)
             ramCache.put(song.id, bestPlainFallback)
             return@withContext bestPlainFallback
         }
 
         // Provider 5: Lyrics.ovh (Plain-text final fallback)
         if (cleanArtist.isNotBlank()) {
-            onStatusUpdate("Trying Lyrics.ovh...")
+            notifyStatus("Trying Lyrics.ovh...")
             val ovh = fetchFromLyricsOvh(cleanTitle, cleanArtist)
             if (ovh != null) {
+                notFoundSessionIds.remove(song.id)
                 ramCache.put(song.id, ovh)
                 return@withContext ovh
             }
         }
 
+        if (!isCustomQuery) {
+            notFoundSessionIds.add(song.id)
+        }
         null
     }
 
@@ -833,6 +919,34 @@ fun AlbumArtImmersiveLyricsStage(
     }
 }
 
+// Isolated leaf composable so status/sync/fetch recompositions never re-invalidate the GPU blur node
+@Composable
+private fun BlurredLyricsBackdrop(artBitmap: Bitmap?) {
+    val safeBmp = artBitmap?.takeIf { !it.isRecycled }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0F1D))
+    ) {
+        if (safeBmp != null) {
+            Image(
+                bitmap = safeBmp.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(26.dp)
+                    .graphicsLayer { alpha = 0.85f }
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(LyricsBackdropScrimBrush)
+        )
+    }
+}
+
 @UnstableApi
 @Composable
 private fun ImmersiveCenteredLyricsCard(
@@ -844,7 +958,6 @@ private fun ImmersiveCenteredLyricsCard(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val accent = manager.accentColor
-    val safeBmp = artBitmap?.takeIf { !it.isRecycled }
 
     var record by remember(song.id) { mutableStateOf(MelovishLyricsRepository.getCachedFromRam(song.id)) }
     var isFetching by remember(song.id) { mutableStateOf(false) }
@@ -872,44 +985,15 @@ private fun ImmersiveCenteredLyricsCard(
         statusText = "Searching LRCLIB..."
         val fetched = MelovishLyricsRepository.fetchOnlineLyrics(
             song = song,
+            bypassNegativeCache = fetchEpoch > 0,
             onStatusUpdate = { st -> statusText = st }
         )
         record = fetched
         isFetching = false
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0A0F1D))
-    ) {
-        // Blurred Album Art Atmospheric Backdrop
-        if (safeBmp != null) {
-            Image(
-                bitmap = safeBmp.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(26.dp)
-                    .graphicsLayer { alpha = 0.85f }
-            )
-        }
-
-        // Frosted Dark Liquid-Glass Diffusion Overlay for crisp centered typography
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.Black.copy(alpha = 0.58f),
-                            Color.Black.copy(alpha = 0.44f),
-                            Color.Black.copy(alpha = 0.68f)
-                        )
-                    )
-                )
-        )
+    Box(modifier = Modifier.fillMaxSize()) {
+        BlurredLyricsBackdrop(artBitmap = artBitmap)
 
         Column(
             modifier = Modifier
@@ -925,9 +1009,9 @@ private fun ImmersiveCenteredLyricsCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(LyricsPillShape10)
                         .background(Color.White.copy(alpha = 0.14f))
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), LyricsPillShape10)
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     val badge = when {
@@ -1001,12 +1085,7 @@ private fun ImmersiveCenteredLyricsCard(
                                 .drawWithContent {
                                     drawContent()
                                     drawRect(
-                                        brush = Brush.verticalGradient(
-                                            0.0f to Color.Transparent,
-                                            0.12f to Color.Black,
-                                            0.88f to Color.Black,
-                                            1.0f to Color.Transparent
-                                        ),
+                                        brush = LyricsPlainFadeMaskBrush,
                                         blendMode = BlendMode.DstIn
                                     )
                                 }
@@ -1055,9 +1134,9 @@ private fun ImmersiveCenteredLyricsCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(LyricsCapsuleShape16)
                     .background(Color.Black.copy(alpha = 0.36f))
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), LyricsCapsuleShape16)
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
@@ -1129,12 +1208,12 @@ private fun LyricsMiniActionPill(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(LyricsPillShape10)
             .background(if (highlighted) accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.14f))
             .border(
                 width = 0.8.dp,
                 color = if (highlighted) Color.White.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.20f),
-                shape = RoundedCornerShape(10.dp)
+                shape = LyricsPillShape10
             )
             .pressScale()
             .clickable(onClick = onClick)
@@ -1151,7 +1230,7 @@ private fun LyricsMiniActionPill(
     }
 }
 
-// Isolated Leaf Composable: Only this list reads 120ms manager.currentPosition
+// Isolated Leaf Composable: O(log N) active-line tracking + density-aware centering
 @UnstableApi
 @Composable
 private fun CenteredSyncedLyricsList(
@@ -1168,18 +1247,25 @@ private fun CenteredSyncedLyricsList(
     val activeIndex by remember(lines, song.id, syncOffsetMs) {
         derivedStateOf {
             if (lines.isEmpty() || manager.currentSong?.id != song.id) -1
-            else {
-                val adjustedPos = manager.currentPosition + syncOffsetMs
-                lines.indexOfLast { it.timeMs <= adjustedPos }
-            }
+            else MelovishLrcParser.findActiveLineIndex(lines, manager.currentPosition + syncOffsetMs)
         }
     }
 
     LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0 && lines.isNotEmpty()) {
+        if (activeIndex >= 0 && lines.isNotEmpty() && !listState.isScrollInProgress) {
             try {
-                // Keep active line gently centered in the album art viewport
-                listState.animateScrollToItem(index = activeIndex, scrollOffset = -150)
+                val layoutInfo = listState.layoutInfo
+                val viewportHeight = layoutInfo.viewportSize.height
+                val activeItemSize = layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.index == activeIndex }
+                    ?.size
+                    ?: (viewportHeight / 7).coerceAtLeast(48)
+                val centerOffset = if (viewportHeight > 0) {
+                    (layoutInfo.beforeContentPadding - ((viewportHeight - activeItemSize) / 2)).coerceAtMost(0)
+                } else {
+                    0
+                }
+                listState.animateScrollToItem(index = activeIndex, scrollOffset = centerOffset)
             } catch (_: Exception) {}
         }
     }
@@ -1192,12 +1278,7 @@ private fun CenteredSyncedLyricsList(
             .drawWithContent {
                 drawContent()
                 drawRect(
-                    brush = Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.16f to Color.Black,
-                        0.84f to Color.Black,
-                        1.0f to Color.Transparent
-                    ),
+                    brush = LyricsSyncedFadeMaskBrush,
                     blendMode = BlendMode.DstIn
                 )
             }
@@ -1243,7 +1324,7 @@ private fun CenteredSyncedLyricsList(
                         scaleX = animatedScale
                         scaleY = animatedScale
                     }
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(LyricsLineShape12)
                     .then(
                         if (isActive) {
                             Modifier.background(accent.copy(alpha = 0.22f))
@@ -1309,6 +1390,14 @@ fun MelovishEnhancedLyricsDialog(
     var customSearchTitle by remember(song.id) { mutableStateOf(MelovishLyricsRepository.cleanQueryMetadata(song.title)) }
     var customSearchArtist by remember(song.id) { mutableStateOf(MelovishLyricsRepository.cleanQueryMetadata(song.artist)) }
     var syncOffsetMs by remember(song.id) { mutableLongStateOf(MelovishLyricsRepository.getSyncOffsetMs(context, song.id)) }
+    var fetchJob by remember(song.id) { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(song.id) {
+        onDispose {
+            fetchJob?.cancel()
+            fetchJob = null
+        }
+    }
 
     BackHandler(enabled = isEditMode || showCustomSearch) {
         if (isEditMode) isEditMode = false
@@ -1316,7 +1405,8 @@ fun MelovishEnhancedLyricsDialog(
     }
 
     fun triggerOnlineFetch(titleOverride: String? = null, artistOverride: String? = null) {
-        scope.launch {
+        fetchJob?.cancel()
+        fetchJob = scope.launch {
             isFetching = true
             isEditMode = false
             statusText = "Searching LRCLIB..."
@@ -1324,6 +1414,7 @@ fun MelovishEnhancedLyricsDialog(
                 song = song,
                 customTitle = titleOverride,
                 customArtist = artistOverride,
+                bypassNegativeCache = true,
                 onStatusUpdate = { st -> statusText = st }
             )
             record = fetched
@@ -1337,22 +1428,26 @@ fun MelovishEnhancedLyricsDialog(
 
     // Auto-fetch ONLY when entering Lyrics sheet
     LaunchedEffect(song.id) {
-        isFetching = true
-        statusText = "Checking local lyrics..."
-        val local = MelovishLyricsRepository.loadLocalLyrics(context, manager, song)
-        if (local != null) {
-            record = local
-            editDraft = local.rawText
-            isFetching = false
-        } else {
-            statusText = "Searching LRCLIB..."
-            val fetched = MelovishLyricsRepository.fetchOnlineLyrics(
-                song = song,
-                onStatusUpdate = { st -> statusText = st }
-            )
-            record = fetched
-            editDraft = fetched?.rawText ?: ""
-            isFetching = false
+        fetchJob?.cancel()
+        fetchJob = scope.launch {
+            isFetching = true
+            statusText = "Checking local lyrics..."
+            val local = MelovishLyricsRepository.loadLocalLyrics(context, manager, song)
+            if (local != null) {
+                record = local
+                editDraft = local.rawText
+                isFetching = false
+            } else {
+                statusText = "Searching LRCLIB..."
+                val fetched = MelovishLyricsRepository.fetchOnlineLyrics(
+                    song = song,
+                    bypassNegativeCache = false,
+                    onStatusUpdate = { st -> statusText = st }
+                )
+                record = fetched
+                editDraft = fetched?.rawText ?: ""
+                isFetching = false
+            }
         }
     }
 
@@ -1363,9 +1458,9 @@ fun MelovishEnhancedLyricsDialog(
                 .fillMaxHeight(0.84f)
                 .imePadding()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(LyricsSheetShape28)
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, LyricsSheetShape28)
                 .padding(22.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -1375,7 +1470,7 @@ fun MelovishEnhancedLyricsDialog(
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(LyricsHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
 
@@ -1409,6 +1504,8 @@ fun MelovishEnhancedLyricsDialog(
                         onClick = {
                             manager.triggerHapticFeedback(false)
                             if (isEditMode) {
+                                fetchJob?.cancel()
+                                isFetching = false
                                 val cleaned = editDraft.trim()
                                 scope.launch {
                                     if (cleaned.isNotBlank()) {
@@ -1440,7 +1537,7 @@ fun MelovishEnhancedLyricsDialog(
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = LyricsPillShape10,
                         modifier = Modifier.pressScale()
                     ) {
                         Text(if (isEditMode) "Save" else "Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1547,10 +1644,12 @@ fun MelovishEnhancedLyricsDialog(
                                 accent = Color(0xFFEF4444),
                                 textColor = Color(0xFFEF4444),
                                 cardBg = Color(0x1AEF4444),
-                                borderBrush = Brush.linearGradient(listOf(Color(0x66EF4444), Color(0x33EF4444))),
+                                borderBrush = LyricsRemoveChipBorderBrush,
                                 highlighted = false
                             ) {
                                 manager.triggerHapticFeedback(true)
+                                fetchJob?.cancel()
+                                isFetching = false
                                 scope.launch {
                                     MelovishLyricsRepository.removeLyricsForSong(context, manager, song)
                                     record = null
@@ -1573,9 +1672,9 @@ fun MelovishEnhancedLyricsDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 10.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(LyricsCapsuleShape16)
                             .background(cardBg)
-                            .border(1.1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                            .border(1.1.dp, glassBorderBrush, LyricsCapsuleShape16)
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -1585,7 +1684,7 @@ fun MelovishEnhancedLyricsDialog(
                                 onValueChange = { customSearchTitle = it },
                                 placeholder = { Text("Song title", fontSize = 12.sp) },
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = LyricsLineShape12,
                                 modifier = Modifier.weight(1f),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedTextColor = textColor,
@@ -1602,7 +1701,7 @@ fun MelovishEnhancedLyricsDialog(
                                 onValueChange = { customSearchArtist = it },
                                 placeholder = { Text("Artist", fontSize = 12.sp) },
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = LyricsLineShape12,
                                 modifier = Modifier.weight(1f),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedTextColor = textColor,
@@ -1622,7 +1721,7 @@ fun MelovishEnhancedLyricsDialog(
                                 triggerOnlineFetch(customSearchTitle.trim(), customSearchArtist.trim())
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = LyricsPillShape10,
                             modifier = Modifier.fillMaxWidth().height(40.dp).pressScale()
                         ) {
                             Text("Search All Lyric Providers", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
@@ -1653,7 +1752,7 @@ fun MelovishEnhancedLyricsDialog(
                                 onValueChange = { editDraft = it },
                                 placeholder = { Text("Paste plain or synced [00:12.50] LRC lyrics here...", color = Color(0xFF64748B)) },
                                 modifier = Modifier.fillMaxSize(),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = LyricsCapsuleShape16,
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedTextColor = textColor,
                                     unfocusedTextColor = textColor,
@@ -1730,7 +1829,7 @@ fun MelovishEnhancedLyricsDialog(
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = LyricsLineShape12
                 ) {
                     Text(if (isEditMode) "Cancel Edit" else "Close", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -1753,17 +1852,25 @@ private fun SheetCenteredSyncedLyrics(
     val activeLineIndex by remember(lines, song.id, syncOffsetMs) {
         derivedStateOf {
             if (lines.isEmpty() || manager.currentSong?.id != song.id) -1
-            else {
-                val adjustedPos = manager.currentPosition + syncOffsetMs
-                lines.indexOfLast { it.timeMs <= adjustedPos }
-            }
+            else MelovishLrcParser.findActiveLineIndex(lines, manager.currentPosition + syncOffsetMs)
         }
     }
 
     LaunchedEffect(activeLineIndex) {
-        if (activeLineIndex >= 0 && lines.isNotEmpty()) {
+        if (activeLineIndex >= 0 && lines.isNotEmpty() && !lrcListState.isScrollInProgress) {
             try {
-                lrcListState.animateScrollToItem((activeLineIndex - 2).coerceAtLeast(0))
+                val layoutInfo = lrcListState.layoutInfo
+                val viewportHeight = layoutInfo.viewportSize.height
+                val activeItemSize = layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.index == activeLineIndex }
+                    ?.size
+                    ?: (viewportHeight / 8).coerceAtLeast(48)
+                val centerOffset = if (viewportHeight > 0) {
+                    (layoutInfo.beforeContentPadding - ((viewportHeight - activeItemSize) / 2)).coerceAtMost(0)
+                } else {
+                    0
+                }
+                lrcListState.animateScrollToItem(index = activeLineIndex, scrollOffset = centerOffset)
             } catch (_: Exception) {}
         }
     }
@@ -1804,7 +1911,7 @@ private fun SheetCenteredSyncedLyrics(
                         scaleX = lineScale
                         scaleY = lineScale
                     }
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(LyricsLineShape12)
                     .background(if (isActiveLine) accent.copy(alpha = 0.12f) else Color.Transparent)
                     .clickable {
                         manager.triggerHapticFeedback(false)
@@ -1828,14 +1935,15 @@ private fun SheetActionChip(
     highlighted: Boolean,
     onClick: () -> Unit
 ) {
+    val highlightedBorder = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(LyricsLineShape12)
             .background(if (highlighted) accent else cardBg)
             .border(
                 width = 1.1.dp,
-                brush = if (highlighted) Brush.linearGradient(listOf(accent, accent)) else borderBrush,
-                shape = RoundedCornerShape(12.dp)
+                brush = if (highlighted) highlightedBorder else borderBrush,
+                shape = LyricsLineShape12
             )
             .pressScale()
             .clickable(onClick = onClick)

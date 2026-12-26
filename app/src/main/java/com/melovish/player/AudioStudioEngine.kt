@@ -10,6 +10,7 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.ContactsContract
@@ -57,6 +58,13 @@ class AudioStudioEngine(context: Context) {
 
     companion object {
         private val waveformCache = LinkedHashMap<String, StudioWaveformData>(24, 0.75f, true)
+        private val tempFilePrefixes = arrayOf(
+            "melovish_fast_",
+            "melovish_studio_",
+            "melovish_split_",
+            "melovish_merge_",
+            "studio_art_"
+        )
 
         init {
             MelovishApp.registerTrimMemoryListener { level ->
@@ -179,6 +187,8 @@ class AudioStudioEngine(context: Context) {
 
     private var waveformJob: Job? = null
     private var exportJob: Job? = null
+    @Volatile private var waveformSessionToken: Int = 0
+    @Volatile private var exportSessionToken: Int = 0
 
     val activeSourceUri: Uri?
         get() = externalSourceUri ?: activeSong?.uri
@@ -197,22 +207,54 @@ class AudioStudioEngine(context: Context) {
             else -> ""
         }
 
-    private fun postWaveformProgress(value: Float) {
+    private fun postWaveformProgress(value: Float, token: Int) {
+        if (token != waveformSessionToken) return
         val clamped = value.coerceIn(0f, 1f)
         if (Looper.myLooper() == Looper.getMainLooper()) {
             waveformLoadProgress = clamped
         } else {
-            mainHandler.post { waveformLoadProgress = clamped }
+            mainHandler.post {
+                if (token == waveformSessionToken) {
+                    waveformLoadProgress = clamped
+                }
+            }
         }
     }
 
-    private fun postExportProgress(value: Float) {
+    private fun postExportProgress(value: Float, token: Int) {
+        if (token != exportSessionToken) return
         val clamped = value.coerceIn(0f, 1f)
         if (Looper.myLooper() == Looper.getMainLooper()) {
             exportProgress = clamped
         } else {
-            mainHandler.post { exportProgress = clamped }
+            mainHandler.post {
+                if (token == exportSessionToken) {
+                    exportProgress = clamped
+                }
+            }
         }
+    }
+
+    private fun seekMediaPlayerAccurate(mp: MediaPlayer, targetMs: Long) {
+        val safeMs = targetMs.coerceAtLeast(0L)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            mp.seekTo(safeMs, MediaPlayer.SEEK_CLOSEST)
+        } else {
+            mp.seekTo(safeMs.toInt())
+        }
+    }
+
+    private fun pruneStaleStudioTempFiles() {
+        try {
+            val cutoffMs = System.currentTimeMillis() - (6L * 60L * 60L * 1000L)
+            appContext.cacheDir.listFiles { file ->
+                file.isFile && tempFilePrefixes.any { prefix -> file.name.startsWith(prefix) }
+            }?.forEach { file ->
+                if (file.lastModified() < cutoffMs) {
+                    try { file.delete() } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     fun isDirectMp3Available(): Boolean {
@@ -255,20 +297,31 @@ class AudioStudioEngine(context: Context) {
     // 1. LOADING TRACKS & VIDEO-TO-AUDIO
     // =========================================================================
 
+    private fun resetTransientSourceState() {
+        insertClipSong = null
+        insertSilenceMs = 0L
+        insertTimestampMs = 0L
+        insertSpliceMode = true
+        lastExportError = null
+        lastExportResult = null
+        lastBatchExportCount = 0
+        splitMarkersMs.clear()
+        fxConfig = StudioFxConfig()
+        clearHistory()
+    }
+
     fun loadSong(song: Song) {
         stopPreview()
+        resetTransientSourceState()
         activeSong = song
         externalSourceUri = null
         externalSourceTitle = ""
+        val hasKnownDur = song.duration > 0L
         val dur = song.duration.coerceAtLeast(1000L)
         sourceDurationMs = dur
         trimStartMs = 0L
         trimEndMs = dur
-        insertTimestampMs = 0L
-        splitMarkersMs.clear()
-        fxConfig = StudioFxConfig()
         outputTitle = song.title
-        clearHistory()
         if (mixerBaseSong == null) mixerBaseSong = song
 
         val looksMp3 = song.path.endsWith(".mp3", ignoreCase = true) ||
@@ -280,20 +333,19 @@ class AudioStudioEngine(context: Context) {
             song.audioFormat.equals("AAC", ignoreCase = true)
 
         outputFormat = if (looksMp3) StudioOutputFormat.MP3_DIRECT else StudioOutputFormat.M4A_AAC
-        loadWaveformAndMimeForUri(song.uri)
+        loadWaveformAndMimeForUri(song.uri, resolveDurationIfMissing = !hasKnownDur)
     }
 
     fun loadExternalMedia(uri: Uri) {
         stopPreview()
+        resetTransientSourceState()
         activeSong = null
         externalSourceUri = uri
         externalSourceTitle = "Extracted Audio"
         outputTitle = "Extracted Audio"
-        splitMarkersMs.clear()
-        fxConfig = StudioFxConfig()
-        clearHistory()
 
         waveformJob?.cancel()
+        val token = ++waveformSessionToken
         waveformJob = scope.launch {
             isLoadingWaveform = true
             waveformLoadProgress = 0f
@@ -305,6 +357,7 @@ class AudioStudioEngine(context: Context) {
                 val trackMime = AudioStudioDsp.getAudioTrackMime(appContext, uri)
                 Triple(name, duration, trackMime)
             }
+            if (token != waveformSessionToken) return@launch
             externalSourceTitle = resolvedName
             outputTitle = resolvedName
             sourceDurationMs = dur.coerceAtLeast(1000L)
@@ -314,29 +367,44 @@ class AudioStudioEngine(context: Context) {
             isSourceMp3 = AudioStudioDsp.isMp3Mime(mime)
             isSourceAac = AudioStudioDsp.isAacMime(mime)
             outputFormat = if (isSourceMp3) StudioOutputFormat.MP3_DIRECT else StudioOutputFormat.M4A_AAC
-            loadWaveformSuspend(uri)
+            loadWaveformSuspend(uri, token)
         }
     }
 
-    private fun loadWaveformAndMimeForUri(uri: Uri) {
+    private fun loadWaveformAndMimeForUri(uri: Uri, resolveDurationIfMissing: Boolean = false) {
         waveformJob?.cancel()
+        val token = ++waveformSessionToken
         waveformJob = scope.launch {
-            val mime = withContext(Dispatchers.IO) { AudioStudioDsp.getAudioTrackMime(appContext, uri) }
+            val (mime, probedDur) = withContext(Dispatchers.IO) {
+                val m = AudioStudioDsp.getAudioTrackMime(appContext, uri)
+                val d = if (resolveDurationIfMissing) AudioStudioDsp.getMediaDurationMs(appContext, uri) else 0L
+                m to d
+            }
+            if (token != waveformSessionToken) return@launch
             if (mime != null) {
                 isSourceMp3 = AudioStudioDsp.isMp3Mime(mime)
                 isSourceAac = AudioStudioDsp.isAacMime(mime)
             }
-            loadWaveformSuspend(uri)
+            if (resolveDurationIfMissing && probedDur > 1000L) {
+                val oldDur = sourceDurationMs
+                sourceDurationMs = probedDur
+                if (trimEndMs == oldDur) {
+                    trimEndMs = probedDur
+                }
+            }
+            loadWaveformSuspend(uri, token)
         }
     }
 
-    private suspend fun loadWaveformSuspend(uri: Uri) {
+    private suspend fun loadWaveformSuspend(uri: Uri, token: Int) {
         val cacheKey = uri.toString()
         val cached = getCachedWaveform(cacheKey)
         if (cached != null) {
-            waveformData = cached
-            waveformLoadProgress = 1f
-            isLoadingWaveform = false
+            if (token == waveformSessionToken) {
+                waveformData = cached
+                waveformLoadProgress = 1f
+                isLoadingWaveform = false
+            }
             return
         }
 
@@ -348,14 +416,18 @@ class AudioStudioEngine(context: Context) {
                 context = appContext,
                 uri = uri,
                 samplePoints = 180,
-                onProgress = { p -> postWaveformProgress(p) }
+                onProgress = { p -> postWaveformProgress(p, token) }
             )
-            waveformData = extracted
-            putCachedWaveform(cacheKey, extracted)
+            if (token == waveformSessionToken) {
+                waveformData = extracted
+                putCachedWaveform(cacheKey, extracted)
+            }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
         } finally {
-            isLoadingWaveform = false
+            if (token == waveformSessionToken) {
+                isLoadingWaveform = false
+            }
         }
     }
 
@@ -491,7 +563,7 @@ class AudioStudioEngine(context: Context) {
     }
 
     // =========================================================================
-    // 3. ISOLATED PREVIEW PLAYER (Non-Blocking prepareAsync)
+    // 3. ISOLATED PREVIEW PLAYER (Non-Blocking prepareAsync + Frame-Accurate Seek)
     // =========================================================================
 
     @OptIn(UnstableApi::class)
@@ -547,7 +619,7 @@ class AudioStudioEngine(context: Context) {
                     if (isPreviewLooping) {
                         val startTarget = if (fxConfig.cutMode == StudioCutMode.KEEP_SELECTION) trimStartMs else 0L
                         try {
-                            completedMp.seekTo(startTarget.toInt())
+                            seekMediaPlayerAccurate(completedMp, startTarget)
                             completedMp.start()
                         } catch (_: Exception) {
                             isPreviewPlaying = false
@@ -578,9 +650,14 @@ class AudioStudioEngine(context: Context) {
             val startTarget = if (fxConfig.cutMode == StudioCutMode.KEEP_SELECTION) {
                 if (previewPositionMs in trimStartMs until (trimEndMs - 150L)) previewPositionMs else trimStartMs
             } else {
-                if (previewPositionMs in 0L until (sourceDurationMs - 150L)) previewPositionMs else 0L
+                val cur = if (previewPositionMs in 0L until (sourceDurationMs - 150L)) previewPositionMs else 0L
+                if (cur in trimStartMs until trimEndMs) {
+                    if (trimStartMs > 0L) 0L else trimEndMs.coerceAtMost(sourceDurationMs)
+                } else {
+                    cur
+                }
             }
-            mp.seekTo(startTarget.toInt())
+            seekMediaPlayerAccurate(mp, startTarget)
             applyLivePreviewParams(applyPlaybackParams = true)
             if (!mp.isPlaying) {
                 mp.start()
@@ -625,15 +702,21 @@ class AudioStudioEngine(context: Context) {
                     if (fxConfig.cutMode == StudioCutMode.KEEP_SELECTION) {
                         if (pos >= trimEndMs) {
                             if (isPreviewLooping) {
-                                mp.seekTo(trimStartMs.toInt())
+                                seekMediaPlayerAccurate(mp, trimStartMs)
                             } else {
                                 pausePreview()
                                 previewPositionMs = trimStartMs
                             }
                         }
-                    } else {
-                        if (pos in trimStartMs until trimEndMs && trimEndMs < sourceDurationMs - 100L) {
-                            mp.seekTo(trimEndMs.toInt())
+                    } else if (pos in trimStartMs until trimEndMs) {
+                        if (trimEndMs < sourceDurationMs - 100L) {
+                            seekMediaPlayerAccurate(mp, trimEndMs)
+                        } else if (isPreviewLooping) {
+                            val loopBack = if (trimStartMs > 0L) 0L else trimEndMs
+                            seekMediaPlayerAccurate(mp, loopBack)
+                        } else {
+                            pausePreview()
+                            previewPositionMs = 0L
                         }
                     }
                 } catch (_: Exception) {
@@ -649,7 +732,7 @@ class AudioStudioEngine(context: Context) {
         previewPositionMs = clamped
         if (!isPreviewPrepared) return
         try {
-            previewPlayer?.seekTo(clamped.toInt())
+            previewPlayer?.let { seekMediaPlayerAccurate(it, clamped) }
         } catch (_: Exception) {}
     }
 
@@ -778,10 +861,11 @@ class AudioStudioEngine(context: Context) {
     }
 
     // =========================================================================
-    // 6. FAST EXPORT PIPELINES (INSTANT STREAM-COPY + BULK DSP)
+    // 6. FAST EXPORT PIPELINES (HEAP-SCOPED PCM + INSTANT STREAM-COPY)
     // =========================================================================
 
     fun cancelExport() {
+        exportSessionToken++
         exportJob?.cancel()
         exportJob = null
         isExporting = false
@@ -803,6 +887,9 @@ class AudioStudioEngine(context: Context) {
         val insertSilenceSnap = insertSilenceMs
         val insertTsSnap = insertTimestampMs
         val insertSpliceSnap = insertSpliceMode
+        val bitrateSnap = outputBitrateKbps
+        val srcMp3Snap = isSourceMp3
+        val srcAacSnap = isSourceAac
 
         val chosenFormat = if (outputFormat == StudioOutputFormat.MP3_DIRECT && !isDirectMp3Available()) {
             StudioOutputFormat.M4A_AAC
@@ -810,7 +897,7 @@ class AudioStudioEngine(context: Context) {
             outputFormat
         }
 
-        startExportJob {
+        startExportJob { token ->
             val (album, artworkBytes) = withContext(Dispatchers.IO) {
                 val alb = song?.album?.takeIf { it.isNotBlank() } ?: extractAlbumTag(uri)
                 val art = AudioStudioDsp.extractCoverArtworkBytes(appContext, song)
@@ -818,12 +905,13 @@ class AudioStudioEngine(context: Context) {
             }
 
             // FAST PATH 1: Instant Lossless MP3 Frame Slicing (< 0.5s)
-            if (chosenFormat == StudioOutputFormat.MP3_DIRECT && isSourceMp3 && noFxOrInsert) {
+            if (chosenFormat == StudioOutputFormat.MP3_DIRECT && srcMp3Snap && noFxOrInsert) {
                 val ranges = if (fxSnapshot.cutMode == StudioCutMode.KEEP_SELECTION) {
                     listOf(startSnap to endSnap)
                 } else {
                     listOf(0L to startSnap, endSnap to durSnap).filter { it.second - it.first > 100L }
                 }
+                val fastDurMs = ranges.sumOf { (it.second - it.first).coerceAtLeast(0L) }.coerceAtLeast(250L)
                 val tempMp3 = File(appContext.cacheDir, "melovish_fast_${System.currentTimeMillis()}.mp3")
                 try {
                     exportStatusText = "Fast lossless MP3 slicing..."
@@ -832,10 +920,9 @@ class AudioStudioEngine(context: Context) {
                         uri = uri,
                         rangesMs = ranges,
                         outFile = tempMp3,
-                        onProgress = { postExportProgress(it * 0.85f) }
+                        onProgress = { postExportProgress(it * 0.85f, token) }
                     )
                     if (ok && tempMp3.length() > 0L) {
-                        val estDur = estimatedOutputDurationMs()
                         return@startExportJob finalizeFileWithTagsAndSave(
                             tempFile = tempMp3,
                             format = StudioOutputFormat.MP3_DIRECT,
@@ -843,8 +930,9 @@ class AudioStudioEngine(context: Context) {
                             artist = artist,
                             album = album,
                             artworkBytes = artworkBytes,
-                            durationMs = estDur,
-                            isRingtone = isRingtone
+                            durationMs = fastDurMs,
+                            isRingtone = isRingtone,
+                            token = token
                         )
                     }
                 } finally {
@@ -854,7 +942,7 @@ class AudioStudioEngine(context: Context) {
 
             // FAST PATH 2: Instant Lossless M4A Stream-Copy Trim (< 0.5s)
             if (chosenFormat == StudioOutputFormat.M4A_AAC &&
-                isSourceAac &&
+                srcAacSnap &&
                 noFxOrInsert &&
                 fxSnapshot.cutMode == StudioCutMode.KEEP_SELECTION
             ) {
@@ -867,7 +955,7 @@ class AudioStudioEngine(context: Context) {
                         startMs = startSnap,
                         endMs = endSnap,
                         outFile = tempM4a,
-                        onProgress = { postExportProgress(it * 0.85f) }
+                        onProgress = { postExportProgress(it * 0.85f, token) }
                     )
                     if (ok && tempM4a.length() > 0L) {
                         return@startExportJob finalizeFileWithTagsAndSave(
@@ -878,7 +966,8 @@ class AudioStudioEngine(context: Context) {
                             album = album,
                             artworkBytes = artworkBytes,
                             durationMs = (endSnap - startSnap).coerceAtLeast(250L),
-                            isRingtone = isRingtone
+                            isRingtone = isRingtone,
+                            token = token
                         )
                     }
                 } finally {
@@ -886,71 +975,98 @@ class AudioStudioEngine(context: Context) {
                 }
             }
 
-            // FULL DSP PATH (Optimized Bulk PCM)
-            exportStatusText = "Decoding audio..."
-            val rawPcm = if (fxSnapshot.cutMode == StudioCutMode.KEEP_SELECTION) {
-                AudioStudioDsp.decodeToStereoFloatPcm(
-                    context = appContext,
-                    uri = uri,
-                    startMs = startSnap,
-                    endMs = endSnap,
-                    onProgress = { postExportProgress(it * 0.42f) }
-                )
-            } else {
-                val full = AudioStudioDsp.decodeToStereoFloatPcm(
-                    context = appContext,
-                    uri = uri,
-                    onProgress = { postExportProgress(it * 0.36f) }
-                )
-                exportStatusText = "Removing middle section..."
-                withContext(Dispatchers.Default) {
-                    AudioStudioDsp.removeMiddleWithMicroCrossfade(
-                        fullPcm = full,
-                        sampleRate = AudioStudioDsp.STUDIO_SAMPLE_RATE,
-                        cutStartMs = startSnap,
-                        cutEndMs = endSnap
-                    )
-                }
-            }
-
-            if (rawPcm.isEmpty()) error("Could not decode audio stream.")
-
-            var workingPcm = rawPcm
-            if (insertSilenceSnap > 0L) {
-                exportStatusText = "Inserting silence..."
-                workingPcm = withContext(Dispatchers.Default) {
-                    val silence = AudioStudioDsp.generateSilencePcm(insertSilenceSnap)
-                    val relTs = (insertTsSnap - if (fxSnapshot.cutMode == StudioCutMode.KEEP_SELECTION) startSnap else 0L)
-                        .coerceAtLeast(0L)
-                    AudioStudioDsp.insertPcmAtTimestamp(workingPcm, silence, relTs, insertSpliceSnap)
-                }
-            } else if (insertClipSnap != null) {
-                exportStatusText = "Inserting clip..."
-                val clipPcm = AudioStudioDsp.decodeToStereoFloatPcm(appContext, insertClipSnap.uri)
-                if (clipPcm.isNotEmpty()) {
-                    workingPcm = withContext(Dispatchers.Default) {
-                        val relTs = (insertTsSnap - if (fxSnapshot.cutMode == StudioCutMode.KEEP_SELECTION) startSnap else 0L)
-                            .coerceAtLeast(0L)
-                        AudioStudioDsp.insertPcmAtTimestamp(workingPcm, clipPcm, relTs, insertSpliceSnap)
-                    }
-                }
-            }
-
-            exportStatusText = "Applying Studio DSP..."
-            postExportProgress(0.50f)
-            val processed = withContext(Dispatchers.Default) {
-                AudioStudioDsp.applyFullFxChain(workingPcm, fxSnapshot)
-            }
+            // FULL DSP PATH (Isolated helper ensures source/intermediate PCM buffers are GC-eligible before encoding)
+            val processed = decodeAndProcessTrimPcm(
+                uri = uri,
+                fxSnapshot = fxSnapshot,
+                startSnap = startSnap,
+                endSnap = endSnap,
+                insertClipSnap = insertClipSnap,
+                insertSilenceSnap = insertSilenceSnap,
+                insertTsSnap = insertTsSnap,
+                insertSpliceSnap = insertSpliceSnap,
+                token = token
+            )
 
             encodeTagAndSave(
                 pcm = processed,
                 format = chosenFormat,
+                bitrateKbps = bitrateSnap,
                 title = targetTitle,
                 artist = artist,
                 album = album,
                 artworkBytes = artworkBytes,
-                isRingtone = isRingtone
+                isRingtone = isRingtone,
+                token = token
             )
+        }
+    }
+
+    private suspend fun decodeAndProcessTrimPcm(
+        uri: Uri,
+        fxSnapshot: StudioFxConfig,
+        startSnap: Long,
+        endSnap: Long,
+        insertClipSnap: Song?,
+        insertSilenceSnap: Long,
+        insertTsSnap: Long,
+        insertSpliceSnap: Boolean,
+        token: Int
+    ): FloatArray {
+        exportStatusText = "Decoding audio..."
+        var workingPcm = if (fxSnapshot.cutMode == StudioCutMode.KEEP_SELECTION) {
+            AudioStudioDsp.decodeToStereoFloatPcm(
+                context = appContext,
+                uri = uri,
+                startMs = startSnap,
+                endMs = endSnap,
+                onProgress = { postExportProgress(it * 0.42f, token) }
+            )
+        } else {
+            val full = AudioStudioDsp.decodeToStereoFloatPcm(
+                context = appContext,
+                uri = uri,
+                onProgress = { postExportProgress(it * 0.36f, token) }
+            )
+            exportStatusText = "Removing middle section..."
+            withContext(Dispatchers.Default) {
+                AudioStudioDsp.removeMiddleWithMicroCrossfade(
+                    fullPcm = full,
+                    sampleRate = AudioStudioDsp.STUDIO_SAMPLE_RATE,
+                    cutStartMs = startSnap,
+                    cutEndMs = endSnap
+                )
+            }
+        }
+
+        if (workingPcm.isEmpty()) error("Could not decode audio stream.")
+
+        if (insertSilenceSnap > 0L) {
+            exportStatusText = "Inserting silence..."
+            val prev = workingPcm
+            workingPcm = withContext(Dispatchers.Default) {
+                val silence = AudioStudioDsp.generateSilencePcm(insertSilenceSnap)
+                val relTs = (insertTsSnap - if (fxSnapshot.cutMode == StudioCutMode.KEEP_SELECTION) startSnap else 0L)
+                    .coerceAtLeast(0L)
+                AudioStudioDsp.insertPcmAtTimestamp(prev, silence, relTs, insertSpliceSnap)
+            }
+        } else if (insertClipSnap != null) {
+            exportStatusText = "Inserting clip..."
+            val clipPcm = AudioStudioDsp.decodeToStereoFloatPcm(appContext, insertClipSnap.uri)
+            if (clipPcm.isNotEmpty()) {
+                val prev = workingPcm
+                workingPcm = withContext(Dispatchers.Default) {
+                    val relTs = (insertTsSnap - if (fxSnapshot.cutMode == StudioCutMode.KEEP_SELECTION) startSnap else 0L)
+                        .coerceAtLeast(0L)
+                    AudioStudioDsp.insertPcmAtTimestamp(prev, clipPcm, relTs, insertSpliceSnap)
+                }
+            }
+        }
+
+        exportStatusText = "Applying Studio DSP..."
+        postExportProgress(0.50f, token)
+        return withContext(Dispatchers.Default) {
+            AudioStudioDsp.applyFullFxChain(workingPcm, fxSnapshot)
         }
     }
 
@@ -962,6 +1078,8 @@ class AudioStudioEngine(context: Context) {
         val artist = activeDisplayArtist
         val sortedPoints = (listOf(0L) + splitMarkersMs.sorted() + listOf(sourceDurationMs)).distinct()
         val fxSnapshot = fxConfig
+        val bitrateSnap = outputBitrateKbps
+        val srcMp3Snap = isSourceMp3
         val chosenFormat = if (outputFormat == StudioOutputFormat.MP3_DIRECT && !isDirectMp3Available()) {
             StudioOutputFormat.M4A_AAC
         } else {
@@ -969,7 +1087,7 @@ class AudioStudioEngine(context: Context) {
         }
         val noFx = !fxSnapshot.hasAnyProcessing()
 
-        startExportJob {
+        startExportJob { token ->
             val (album, artworkBytes) = withContext(Dispatchers.IO) {
                 val alb = song?.album?.takeIf { it.isNotBlank() } ?: extractAlbumTag(uri)
                 val art = AudioStudioDsp.extractCoverArtworkBytes(appContext, song)
@@ -987,7 +1105,7 @@ class AudioStudioEngine(context: Context) {
 
                 exportStatusText = "Exporting part ${i + 1} of $totalParts..."
 
-                if (chosenFormat == StudioOutputFormat.MP3_DIRECT && isSourceMp3 && noFx) {
+                if (chosenFormat == StudioOutputFormat.MP3_DIRECT && srcMp3Snap && noFx) {
                     val tempMp3 = File(appContext.cacheDir, "melovish_split_${System.currentTimeMillis()}_$i.mp3")
                     try {
                         val ok = AudioStudioDsp.streamCopyMp3Ranges(
@@ -995,7 +1113,7 @@ class AudioStudioEngine(context: Context) {
                             uri = uri,
                             rangesMs = listOf(segStart to segEnd),
                             outFile = tempMp3,
-                            onProgress = { p -> postExportProgress(((i + p) / totalParts.toFloat()).coerceIn(0f, 1f)) }
+                            onProgress = { p -> postExportProgress(((i + p) / totalParts.toFloat()).coerceIn(0f, 1f), token) }
                         )
                         if (ok && tempMp3.length() > 0L) {
                             lastSaved = finalizeFileWithTagsAndSave(
@@ -1006,7 +1124,8 @@ class AudioStudioEngine(context: Context) {
                                 album = album,
                                 artworkBytes = artworkBytes,
                                 durationMs = segEnd - segStart,
-                                isRingtone = false
+                                isRingtone = false,
+                                token = token
                             )
                             savedCount++
                             continue
@@ -1016,37 +1135,58 @@ class AudioStudioEngine(context: Context) {
                     }
                 }
 
-                val partPcm = AudioStudioDsp.decodeToStereoFloatPcm(
-                    context = appContext,
+                val processed = decodeAndProcessSegmentPcm(
                     uri = uri,
-                    startMs = segStart,
-                    endMs = segEnd,
-                    onProgress = { p ->
-                        postExportProgress(((i + p * 0.5f) / totalParts.toFloat()).coerceIn(0f, 1f))
-                    }
-                )
-                if (partPcm.isEmpty()) continue
-
-                val processed = withContext(Dispatchers.Default) {
-                    AudioStudioDsp.applyFullFxChain(partPcm, fxSnapshot)
-                }
+                    segStart = segStart,
+                    segEnd = segEnd,
+                    fxSnapshot = fxSnapshot,
+                    partIndex = i,
+                    totalParts = totalParts,
+                    token = token
+                ) ?: continue
 
                 lastSaved = encodeTagAndSave(
                     pcm = processed,
                     format = if (chosenFormat == StudioOutputFormat.MP3_DIRECT) StudioOutputFormat.M4A_AAC else chosenFormat,
+                    bitrateKbps = bitrateSnap,
                     title = partTitle,
                     artist = artist,
                     album = album,
                     artworkBytes = artworkBytes,
                     isRingtone = false,
                     progressBase = (i + 0.5f) / totalParts.toFloat(),
-                    progressSpan = 0.5f / totalParts.toFloat()
+                    progressSpan = 0.5f / totalParts.toFloat(),
+                    token = token
                 )
                 savedCount++
             }
 
             lastBatchExportCount = savedCount
             lastSaved ?: error("No split segments could be exported.")
+        }
+    }
+
+    private suspend fun decodeAndProcessSegmentPcm(
+        uri: Uri,
+        segStart: Long,
+        segEnd: Long,
+        fxSnapshot: StudioFxConfig,
+        partIndex: Int,
+        totalParts: Int,
+        token: Int
+    ): FloatArray? {
+        val partPcm = AudioStudioDsp.decodeToStereoFloatPcm(
+            context = appContext,
+            uri = uri,
+            startMs = segStart,
+            endMs = segEnd,
+            onProgress = { p ->
+                postExportProgress(((partIndex + p * 0.5f) / totalParts.toFloat()).coerceIn(0f, 1f), token)
+            }
+        )
+        if (partPcm.isEmpty()) return null
+        return withContext(Dispatchers.Default) {
+            AudioStudioDsp.applyFullFxChain(partPcm, fxSnapshot)
         }
     }
 
@@ -1058,14 +1198,16 @@ class AudioStudioEngine(context: Context) {
         val artist = itemsSnapshot.first().song.artist.ifBlank { "Melovish Studio" }
         val transitionSnap = mergeTransition
         val transitionSecSnap = mergeTransitionSec
+        val bitrateSnap = outputBitrateKbps
         val canFastMp3 = outputFormat == StudioOutputFormat.MP3_DIRECT && isDirectMp3Available()
         val chosenFormat = if (outputFormat == StudioOutputFormat.MP3_DIRECT && !canFastMp3) {
             StudioOutputFormat.M4A_AAC
         } else {
             outputFormat
         }
+        val fastMergeDurMs = itemsSnapshot.sumOf { (it.endMs - it.startMs).coerceAtLeast(250L) }.coerceAtLeast(250L)
 
-        startExportJob {
+        startExportJob { token ->
             val (album, artworkBytes) = withContext(Dispatchers.IO) {
                 val alb = artSong.album.takeIf { it.isNotBlank() } ?: extractAlbumTag(artSong.uri)
                 val art = AudioStudioDsp.extractCoverArtworkBytes(appContext, artSong)
@@ -1080,7 +1222,7 @@ class AudioStudioEngine(context: Context) {
                         context = appContext,
                         items = itemsSnapshot,
                         outFile = tempMp3,
-                        onProgress = { postExportProgress(it * 0.85f) }
+                        onProgress = { postExportProgress(it * 0.85f, token) }
                     )
                     if (ok && tempMp3.length() > 0L) {
                         return@startExportJob finalizeFileWithTagsAndSave(
@@ -1090,8 +1232,9 @@ class AudioStudioEngine(context: Context) {
                             artist = artist,
                             album = album,
                             artworkBytes = artworkBytes,
-                            durationMs = estimatedOutputDurationMs(),
-                            isRingtone = isRingtone
+                            durationMs = fastMergeDurMs,
+                            isRingtone = isRingtone,
+                            token = token
                         )
                     }
                 } finally {
@@ -1099,53 +1242,67 @@ class AudioStudioEngine(context: Context) {
                 }
             }
 
-            val decodedTracks = mutableListOf<FloatArray>()
-            itemsSnapshot.forEachIndexed { idx, item ->
-                exportStatusText = "Decoding ${idx + 1}/${itemsSnapshot.size}: ${item.song.title}"
-                val pcm = AudioStudioDsp.decodeToStereoFloatPcm(
-                    context = appContext,
-                    uri = item.song.uri,
-                    startMs = item.startMs,
-                    endMs = item.endMs,
-                    onProgress = { p ->
-                        postExportProgress(((idx + p) / itemsSnapshot.size.toFloat()) * 0.55f)
-                    }
-                )
-                if (pcm.isNotEmpty()) {
-                    if (abs(item.volume - 1.0f) > 0.01f) {
-                        withContext(Dispatchers.Default) {
-                            for (i in pcm.indices) pcm[i] *= item.volume
-                        }
-                    }
-                    decodedTracks.add(pcm)
-                }
-            }
-
-            if (decodedTracks.isEmpty()) error("Failed to decode tracks for merge.")
-
-            exportStatusText = "Stitching tracks (${transitionSnap.label})..."
-            postExportProgress(0.62f)
-            val merged = withContext(Dispatchers.Default) {
-                AudioStudioDsp.mergePcmTracks(
-                    tracks = decodedTracks,
-                    sampleRate = AudioStudioDsp.STUDIO_SAMPLE_RATE,
-                    transition = transitionSnap,
-                    transitionSec = transitionSecSnap
-                )
-            }
+            // Isolated decode + merge step so decodedTracks list is released before AAC/WAV encoding
+            val merged = decodeAndMergePcm(itemsSnapshot, transitionSnap, transitionSecSnap, token)
 
             encodeTagAndSave(
                 pcm = merged,
                 format = if (chosenFormat == StudioOutputFormat.MP3_DIRECT) StudioOutputFormat.M4A_AAC else chosenFormat,
+                bitrateKbps = bitrateSnap,
                 title = targetTitle,
                 artist = artist,
                 album = album,
                 artworkBytes = artworkBytes,
                 isRingtone = isRingtone,
                 progressBase = 0.65f,
-                progressSpan = 0.35f
+                progressSpan = 0.35f,
+                token = token
             )
         }
+    }
+
+    private suspend fun decodeAndMergePcm(
+        itemsSnapshot: List<StudioMergeItem>,
+        transitionSnap: StudioMergeTransition,
+        transitionSecSnap: Float,
+        token: Int
+    ): FloatArray {
+        val decodedTracks = ArrayList<FloatArray>(itemsSnapshot.size)
+        itemsSnapshot.forEachIndexed { idx, item ->
+            exportStatusText = "Decoding ${idx + 1}/${itemsSnapshot.size}: ${item.song.title}"
+            val pcm = AudioStudioDsp.decodeToStereoFloatPcm(
+                context = appContext,
+                uri = item.song.uri,
+                startMs = item.startMs,
+                endMs = item.endMs,
+                onProgress = { p ->
+                    postExportProgress(((idx + p) / itemsSnapshot.size.toFloat()) * 0.55f, token)
+                }
+            )
+            if (pcm.isNotEmpty()) {
+                if (abs(item.volume - 1.0f) > 0.01f) {
+                    withContext(Dispatchers.Default) {
+                        for (i in pcm.indices) pcm[i] *= item.volume
+                    }
+                }
+                decodedTracks.add(pcm)
+            }
+        }
+
+        if (decodedTracks.isEmpty()) error("Failed to decode tracks for merge.")
+
+        exportStatusText = "Stitching tracks (${transitionSnap.label})..."
+        postExportProgress(0.62f, token)
+        val merged = withContext(Dispatchers.Default) {
+            AudioStudioDsp.mergePcmTracks(
+                tracks = decodedTracks,
+                sampleRate = AudioStudioDsp.STUDIO_SAMPLE_RATE,
+                transition = transitionSnap,
+                transitionSec = transitionSecSnap
+            )
+        }
+        decodedTracks.clear()
+        return merged
     }
 
     fun exportMixedTracks(isRingtone: Boolean = false) {
@@ -1156,38 +1313,23 @@ class AudioStudioEngine(context: Context) {
         val baseVolSnap = mixerBaseVolume
         val overlayVolSnap = mixerOverlayVolume
         val offsetSnap = mixerOffsetMs
+        val bitrateSnap = outputBitrateKbps
         val chosenFormat = if (outputFormat == StudioOutputFormat.MP3_DIRECT) {
             StudioOutputFormat.M4A_AAC
         } else {
             outputFormat
         }
 
-        startExportJob {
-            exportStatusText = "Decoding Track 1: ${baseSong.title}"
-            val pcm1 = AudioStudioDsp.decodeToStereoFloatPcm(
-                context = appContext,
-                uri = baseSong.uri,
-                onProgress = { postExportProgress(it * 0.30f) }
+        startExportJob { token ->
+            // Isolated decode + mix step so pcm1 & pcm2 become GC-eligible before AAC/WAV encoding
+            val mixed = decodeAndMixPcm(
+                baseSong = baseSong,
+                overlaySong = overlaySong,
+                baseVolSnap = baseVolSnap,
+                overlayVolSnap = overlayVolSnap,
+                offsetSnap = offsetSnap,
+                token = token
             )
-            exportStatusText = "Decoding Track 2: ${overlaySong.title}"
-            val pcm2 = AudioStudioDsp.decodeToStereoFloatPcm(
-                context = appContext,
-                uri = overlaySong.uri,
-                onProgress = { postExportProgress(0.30f + it * 0.30f) }
-            )
-            if (pcm1.isEmpty() || pcm2.isEmpty()) error("Could not decode tracks for mixing.")
-
-            exportStatusText = "Mixing dual tracks..."
-            postExportProgress(0.65f)
-            val mixed = withContext(Dispatchers.Default) {
-                AudioStudioDsp.mixTwoPcmTracks(
-                    base = pcm1,
-                    baseVolume = baseVolSnap,
-                    overlay = pcm2,
-                    overlayVolume = overlayVolSnap,
-                    offsetMs = offsetSnap
-                )
-            }
 
             val (album, artworkBytes) = withContext(Dispatchers.IO) {
                 val alb = baseSong.album.takeIf { it.isNotBlank() } ?: extractAlbumTag(baseSong.uri)
@@ -1198,18 +1340,55 @@ class AudioStudioEngine(context: Context) {
             encodeTagAndSave(
                 pcm = mixed,
                 format = chosenFormat,
+                bitrateKbps = bitrateSnap,
                 title = targetTitle,
                 artist = artist,
                 album = album,
                 artworkBytes = artworkBytes,
                 isRingtone = isRingtone,
                 progressBase = 0.68f,
-                progressSpan = 0.32f
+                progressSpan = 0.32f,
+                token = token
             )
         }
     }
 
-    private fun startExportJob(block: suspend () -> StudioExportResult) {
+    private suspend fun decodeAndMixPcm(
+        baseSong: Song,
+        overlaySong: Song,
+        baseVolSnap: Float,
+        overlayVolSnap: Float,
+        offsetSnap: Long,
+        token: Int
+    ): FloatArray {
+        exportStatusText = "Decoding Track 1: ${baseSong.title}"
+        val pcm1 = AudioStudioDsp.decodeToStereoFloatPcm(
+            context = appContext,
+            uri = baseSong.uri,
+            onProgress = { postExportProgress(it * 0.30f, token) }
+        )
+        exportStatusText = "Decoding Track 2: ${overlaySong.title}"
+        val pcm2 = AudioStudioDsp.decodeToStereoFloatPcm(
+            context = appContext,
+            uri = overlaySong.uri,
+            onProgress = { postExportProgress(0.30f + it * 0.30f, token) }
+        )
+        if (pcm1.isEmpty() || pcm2.isEmpty()) error("Could not decode tracks for mixing.")
+
+        exportStatusText = "Mixing dual tracks..."
+        postExportProgress(0.65f, token)
+        return withContext(Dispatchers.Default) {
+            AudioStudioDsp.mixTwoPcmTracks(
+                base = pcm1,
+                baseVolume = baseVolSnap,
+                overlay = pcm2,
+                overlayVolume = overlayVolSnap,
+                offsetMs = offsetSnap
+            )
+        }
+    }
+
+    private fun startExportJob(block: suspend (token: Int) -> StudioExportResult) {
         if (isExporting) return
         pausePreview()
         lastExportError = null
@@ -1217,19 +1396,26 @@ class AudioStudioEngine(context: Context) {
         lastBatchExportCount = 0
         isExporting = true
         exportProgress = 0f
+        val token = ++exportSessionToken
 
         exportJob = scope.launch {
             try {
-                val res = block()
-                exportProgress = 1f
-                exportStatusText = "Saved!"
-                lastExportResult = res
+                withContext(Dispatchers.IO) { pruneStaleStudioTempFiles() }
+                val res = block(token)
+                if (token == exportSessionToken) {
+                    exportProgress = 1f
+                    exportStatusText = "Saved!"
+                    lastExportResult = res
+                }
             } catch (e: Exception) {
-                if (e !is CancellationException) {
+                if (e !is CancellationException && token == exportSessionToken) {
                     lastExportError = e.message ?: "Export failed."
                 }
             } finally {
-                isExporting = false
+                if (token == exportSessionToken) {
+                    isExporting = false
+                    exportJob = null
+                }
             }
         }
     }
@@ -1242,10 +1428,11 @@ class AudioStudioEngine(context: Context) {
         album: String,
         artworkBytes: ByteArray?,
         durationMs: Long,
-        isRingtone: Boolean
+        isRingtone: Boolean,
+        token: Int
     ): StudioExportResult {
         exportStatusText = "Embedding original album art & tags..."
-        postExportProgress(0.90f)
+        postExportProgress(0.90f, token)
         withContext(Dispatchers.IO) {
             AudioStudioDsp.embedTagsAndArtwork(
                 context = appContext,
@@ -1258,7 +1445,7 @@ class AudioStudioEngine(context: Context) {
         }
 
         exportStatusText = "Saving to Music/Melovish Studio..."
-        postExportProgress(0.96f)
+        postExportProgress(0.96f, token)
         val savedUri = AudioStudioDsp.saveToMediaStore(
             context = appContext,
             tempFile = tempFile,
@@ -1281,13 +1468,15 @@ class AudioStudioEngine(context: Context) {
     private suspend fun encodeTagAndSave(
         pcm: FloatArray,
         format: StudioOutputFormat,
+        bitrateKbps: Int = outputBitrateKbps,
         title: String,
         artist: String,
         album: String,
         artworkBytes: ByteArray?,
         isRingtone: Boolean,
         progressBase: Float = 0.55f,
-        progressSpan: Float = 0.45f
+        progressSpan: Float = 0.45f,
+        token: Int
     ): StudioExportResult {
         val safeFmt = if (format == StudioOutputFormat.MP3_DIRECT) StudioOutputFormat.M4A_AAC else format
         val durationMs = ((pcm.size / 2).toDouble() / AudioStudioDsp.STUDIO_SAMPLE_RATE.toDouble() * 1000.0)
@@ -1301,10 +1490,10 @@ class AudioStudioEngine(context: Context) {
                 StudioOutputFormat.M4A_AAC -> AudioStudioDsp.encodePcmToM4a(
                     pcm = pcm,
                     sampleRate = AudioStudioDsp.STUDIO_SAMPLE_RATE,
-                    bitrateKbps = outputBitrateKbps,
+                    bitrateKbps = bitrateKbps,
                     outFile = tempFile,
                     onProgress = { p ->
-                        postExportProgress((progressBase + p * progressSpan * 0.85f).coerceIn(0f, 0.94f))
+                        postExportProgress((progressBase + p * progressSpan * 0.85f).coerceIn(0f, 0.94f), token)
                     }
                 )
                 StudioOutputFormat.WAV_LOSSLESS -> AudioStudioDsp.encodePcmToWav(
@@ -1312,7 +1501,7 @@ class AudioStudioEngine(context: Context) {
                     sampleRate = AudioStudioDsp.STUDIO_SAMPLE_RATE,
                     outFile = tempFile,
                     onProgress = { p ->
-                        postExportProgress((progressBase + p * progressSpan * 0.85f).coerceIn(0f, 0.94f))
+                        postExportProgress((progressBase + p * progressSpan * 0.85f).coerceIn(0f, 0.94f), token)
                     }
                 )
                 StudioOutputFormat.MP3_DIRECT -> {}
@@ -1326,7 +1515,8 @@ class AudioStudioEngine(context: Context) {
                 album = album,
                 artworkBytes = artworkBytes,
                 durationMs = durationMs,
-                isRingtone = isRingtone
+                isRingtone = isRingtone,
+                token = token
             )
         } finally {
             try { tempFile.delete() } catch (_: Exception) {}
@@ -1379,6 +1569,8 @@ class AudioStudioEngine(context: Context) {
     }
 
     fun release() {
+        waveformSessionToken++
+        exportSessionToken++
         stopPreview()
         waveformJob?.cancel()
         exportJob?.cancel()

@@ -38,11 +38,33 @@ class MediaPlaybackService : MediaSessionService() {
         const val ACTION_VOLUME_DOWN = "com.melovish.player.ACTION_VOLUME_DOWN"
         const val EXTRA_SONG_ID = "com.melovish.player.EXTRA_SONG_ID"
 
+        private val WIDGET_MEDIA_ACTIONS = setOf(
+            ACTION_PLAY,
+            ACTION_PAUSE,
+            ACTION_TOGGLE_PLAY_PAUSE,
+            ACTION_NEXT,
+            ACTION_PREV,
+            ACTION_TOGGLE_FAVORITE,
+            ACTION_TOGGLE_SHUFFLE,
+            ACTION_TOGGLE_REPEAT,
+            ACTION_PLAY_TRACK
+        )
+
         @Volatile
         var isServiceRunning: Boolean = false
             private set
 
+        @Volatile
+        private var activeService: MediaPlaybackService? = null
+
         fun start(context: Context) {
+            val running = activeService
+            val manager = MusicManager.activeInstance
+            if (running != null && isServiceRunning && manager != null && manager.currentSong != null) {
+                running.startForegroundNotification(manager, forceStartForeground = !running.isForegroundActive)
+                return
+            }
+
             try {
                 val appContext = context.applicationContext
                 val intent = Intent(appContext, MediaPlaybackService::class.java)
@@ -55,15 +77,40 @@ class MediaPlaybackService : MediaSessionService() {
                 if (BuildConfig.DEBUG) e.printStackTrace()
             }
         }
+
+        /**
+         * Single-dispatch notification updater called by MusicManager.
+         * Returns true if the active service handled promotion/update directly without extra Intent IPC.
+         */
+        fun syncNotificationFromManager(context: Context, manager: MusicManager): Boolean {
+            val running = activeService
+            if (running != null && isServiceRunning) {
+                running.startForegroundNotification(
+                    manager = manager,
+                    forceStartForeground = manager.isPlaying && !running.isForegroundActive
+                )
+                return true
+            }
+            if (manager.isPlaying) {
+                start(context)
+                return true
+            }
+            return false
+        }
     }
 
     private var musicManager: MusicManager? = null
     private var isForegroundActive: Boolean = false
     private var coldStartActionJob: Job? = null
+    private var cachedNotificationManager: NotificationManager? = null
+    private var cachedAudioManager: AudioManager? = null
 
     override fun onCreate() {
         super.onCreate()
         isServiceRunning = true
+        activeService = this
+        cachedNotificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        cachedAudioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         createNotificationChannel()
     }
 
@@ -81,8 +128,19 @@ class MediaPlaybackService : MediaSessionService() {
             musicManager = it
         }
 
-        val action = intent?.action
-        val extraSongId = intent?.getLongExtra(EXTRA_SONG_ID, -1L) ?: -1L
+        // Guard Android 14/15 system null-intent restarts after process death:
+        // never call startForeground() when nothing is playing.
+        if (intent == null) {
+            if (manager.currentSong != null && (manager.isPlaying || manager.isAlwaysPlay)) {
+                startForegroundNotification(manager, forceStartForeground = !isForegroundActive)
+                return START_STICKY
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val action = intent.action
+        val extraSongId = intent.getLongExtra(EXTRA_SONG_ID, -1L)
 
         // Volume adjustments work immediately even before playback starts
         if (action == ACTION_VOLUME_UP || action == ACTION_VOLUME_DOWN) {
@@ -90,30 +148,22 @@ class MediaPlaybackService : MediaSessionService() {
             MelovishWidgetStore.syncFromManager(applicationContext, manager)
             if (manager.currentSong != null) {
                 startForegroundNotification(manager, forceStartForeground = !isForegroundActive)
+                return if (manager.isPlaying || manager.isAlwaysPlay) START_STICKY else START_NOT_STICKY
             } else {
                 if (!isForegroundActive) {
-                    promoteToForegroundSafely(buildFallbackNotification())
-                    try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+                    if (promoteToForegroundSafely(buildFallbackNotification())) {
+                        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+                    }
                     stopSelf()
                 }
+                return START_NOT_STICKY
             }
-            return START_STICKY
         }
 
-        val isWidgetMediaCommand = action in setOf(
-            ACTION_PLAY,
-            ACTION_PAUSE,
-            ACTION_TOGGLE_PLAY_PAUSE,
-            ACTION_NEXT,
-            ACTION_PREV,
-            ACTION_TOGGLE_FAVORITE,
-            ACTION_TOGGLE_SHUFFLE,
-            ACTION_TOGGLE_REPEAT,
-            ACTION_PLAY_TRACK
-        )
+        val isWidgetMediaCommand = action != null && action in WIDGET_MEDIA_ACTIONS
 
         // Cold-start path (after phone reboot or app swipe-kill):
-        // Promote immediately for Android 8-15 compliance, wait for cache, then execute 1-tap play
+        // Promote immediately for Android 8-15 compliance, wait for cache, then execute 1-tap play.
         if (isWidgetMediaCommand && (manager.currentSong == null || manager.allSongs.isEmpty())) {
             if (!isForegroundActive) {
                 if (promoteToForegroundSafely(buildFallbackNotification())) {
@@ -138,18 +188,21 @@ class MediaPlaybackService : MediaSessionService() {
 
                 executeCommand(manager, action, extraSongId)
                 delay(120L)
-                startForegroundNotification(manager, forceStartForeground = true)
+                startForegroundNotification(manager, forceStartForeground = manager.isPlaying || manager.isAlwaysPlay)
                 MelovishWidgetStore.syncFromManager(applicationContext, manager)
             }
-            return START_STICKY
+            return START_NOT_STICKY
         }
 
         if (action != null) {
             executeCommand(manager, action, extraSongId)
         }
 
-        startForegroundNotification(manager, forceStartForeground = !isForegroundActive)
-        return START_STICKY
+        startForegroundNotification(
+            manager = manager,
+            forceStartForeground = !isForegroundActive && (manager.isPlaying || manager.isAlwaysPlay || action == null)
+        )
+        return if (manager.isPlaying || manager.isAlwaysPlay) START_STICKY else START_NOT_STICKY
     }
 
     private fun executeCommand(manager: MusicManager, action: String?, extraSongId: Long) {
@@ -179,15 +232,17 @@ class MediaPlaybackService : MediaSessionService() {
             }
             ACTION_NEXT -> {
                 if (manager.currentSong == null) {
-                    manager.resumeLastPlayed()
+                    manager.resumeLastPlayed(indexOffset = 1)
+                } else {
+                    manager.playNext()
                 }
-                manager.playNext()
             }
             ACTION_PREV -> {
                 if (manager.currentSong == null) {
-                    manager.resumeLastPlayed()
+                    manager.resumeLastPlayed(indexOffset = -1)
+                } else {
+                    manager.playPrevious()
                 }
-                manager.playPrevious()
             }
             ACTION_TOGGLE_FAVORITE -> {
                 val target = manager.currentSong
@@ -219,7 +274,7 @@ class MediaPlaybackService : MediaSessionService() {
 
     private fun adjustMusicVolume(raise: Boolean) {
         try {
-            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val am = cachedAudioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? AudioManager) ?: return
             am.adjustStreamVolume(
                 AudioManager.STREAM_MUSIC,
                 if (raise) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
@@ -263,7 +318,7 @@ class MediaPlaybackService : MediaSessionService() {
         val session = manager.mediaSession
 
         if (song == null || session == null) {
-            if (forceStartForeground) {
+            if (forceStartForeground && !isForegroundActive) {
                 promoteToForegroundSafely(buildFallbackNotification())
             }
             isForegroundActive = false
@@ -276,28 +331,36 @@ class MediaPlaybackService : MediaSessionService() {
 
         val notification = buildPlaybackNotification(manager, song, session)
 
-        if (manager.isPlaying || manager.isAlwaysPlay || forceStartForeground) {
-            val promoted = promoteToForegroundSafely(notification)
-            if (promoted) {
-                isForegroundActive = true
-                if (!manager.isPlaying && !manager.isAlwaysPlay) {
-                    try {
-                        stopForeground(STOP_FOREGROUND_DETACH)
-                        isForegroundActive = false
-                    } catch (_: Exception) {}
+        if (manager.isPlaying || manager.isAlwaysPlay) {
+            if (!isForegroundActive || forceStartForeground) {
+                val promoted = promoteToForegroundSafely(notification)
+                if (promoted) {
+                    isForegroundActive = true
+                } else {
                     postNotificationSafely(notification)
                 }
             } else {
                 postNotificationSafely(notification)
             }
         } else {
-            if (isForegroundActive) {
-                try {
-                    stopForeground(STOP_FOREGROUND_DETACH)
-                } catch (_: Exception) {}
+            if (forceStartForeground && !isForegroundActive) {
+                // Fulfill startForegroundService() contract first, then immediately detach so user can swipe away paused notification.
+                if (promoteToForegroundSafely(notification)) {
+                    try {
+                        stopForeground(STOP_FOREGROUND_DETACH)
+                    } catch (_: Exception) {}
+                }
                 isForegroundActive = false
+                postNotificationSafely(notification)
+            } else {
+                if (isForegroundActive) {
+                    try {
+                        stopForeground(STOP_FOREGROUND_DETACH)
+                    } catch (_: Exception) {}
+                    isForegroundActive = false
+                }
+                postNotificationSafely(notification)
             }
-            postNotificationSafely(notification)
         }
     }
 
@@ -413,7 +476,7 @@ class MediaPlaybackService : MediaSessionService() {
 
     private fun postNotificationSafely(notification: Notification) {
         try {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val nm = cachedNotificationManager ?: (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
             nm?.notify(NOTIF_ID, notification)
         } catch (e: SecurityException) {
             if (BuildConfig.DEBUG) e.printStackTrace()
@@ -435,13 +498,17 @@ class MediaPlaybackService : MediaSessionService() {
                 enableVibration(false)
                 lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
             }
-            val manager = getSystemService(NotificationManager::class.java)
+            val manager = cachedNotificationManager ?: getSystemService(NotificationManager::class.java)
             manager?.createNotificationChannel(channel)
         }
     }
 
     override fun onDestroy() {
         coldStartActionJob?.cancel()
+        coldStartActionJob = null
+        if (activeService === this) {
+            activeService = null
+        }
         isServiceRunning = false
         isForegroundActive = false
         try {

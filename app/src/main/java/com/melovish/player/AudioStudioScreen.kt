@@ -8,15 +8,11 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,7 +22,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -72,9 +68,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -110,6 +106,21 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
+// Hoisted shapes (zero per-recomposition allocations at 120Hz/165Hz+)
+private val StudioSheetShapeTop28 = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+private val StudioCardShape22 = RoundedCornerShape(22.dp)
+private val StudioCardShape20 = RoundedCornerShape(20.dp)
+private val StudioCardShape18 = RoundedCornerShape(18.dp)
+private val StudioCardShape16 = RoundedCornerShape(16.dp)
+private val StudioCardShape14 = RoundedCornerShape(14.dp)
+private val StudioThumbShape13 = RoundedCornerShape(13.dp)
+private val StudioChipShape12 = RoundedCornerShape(12.dp)
+private val StudioChipShape11 = RoundedCornerShape(11.dp)
+private val StudioPillShape10 = RoundedCornerShape(10.dp)
+private val StudioBadgeShape9 = RoundedCornerShape(9.dp)
+private val StudioBadgeShape8 = RoundedCornerShape(8.dp)
+private val StudioHandleShape3 = RoundedCornerShape(3.dp)
+
 private enum class StudioPickerTarget {
     SOURCE,
     MERGE_ADD,
@@ -118,13 +129,23 @@ private enum class StudioPickerTarget {
     MIXER_OVERLAY
 }
 
+// Allocation-light MM:SS.cc formatter (avoids String.format GC churn at 25Hz preview ticks)
 fun formatStudioTimeMs(ms: Long): String {
     val safe = ms.coerceAtLeast(0L)
     val totalSec = safe / 1000L
     val mins = totalSec / 60L
     val secs = totalSec % 60L
     val centis = (safe % 1000L) / 10L
-    return String.format(Locale.US, "%02d:%02d.%02d", mins, secs, centis)
+    return buildString(8) {
+        if (mins < 10L) append('0')
+        append(mins)
+        append(':')
+        if (secs < 10L) append('0')
+        append(secs)
+        append('.')
+        if (centis < 10L) append('0')
+        append(centis)
+    }
 }
 
 // Leaf Timestamp (Isolates 40ms previewPositionMs updates from AudioStudioScreen root)
@@ -179,6 +200,7 @@ fun AudioStudioScreen(
     val accent = manager.accentColor
     val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val studioTabs = remember { StudioTab.values().toList() }
+    val studioTabLabels = remember { studioTabs.map { it.label } }
 
     var pickerTarget by remember { mutableStateOf<StudioPickerTarget?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
@@ -187,11 +209,7 @@ fun AudioStudioScreen(
     var showInsertTools by remember { mutableStateOf(false) }
 
     val isAnyStudioModalOpen = pickerTarget != null || showExportSheet
-    val animatedStudioBlur by animateDpAsState(
-        targetValue = if (isAnyStudioModalOpen) 28.dp else 0.dp,
-        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-        label = "studioRootBlur"
-    )
+    val studioBlurTracker = remember { ModalBlurTracker() }
 
     val videoAudioLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -290,303 +308,278 @@ fun AudioStudioScreen(
                 .fillMaxSize()
                 .background(dynamicBg)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(animatedStudioBlur)
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp)
+            // Conditional zero-overhead blur host synced 1:1 with Studio sheets
+            ModalBlurHostBox(
+                tracker = studioBlurTracker,
+                hasFallbackModal = isAnyStudioModalOpen,
+                maxBlur = 28.dp,
+                modifier = Modifier.fillMaxSize()
             ) {
-                // 1. Top Header Bar
-                Row(
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        GlassBackButton(
-                            isDark = isDark,
-                            onClick = {
-                                manager.triggerHapticFeedback(false)
-                                onBack()
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Audio Studio",
-                                color = textColor,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = "Offline DSP • Original Art & Name",
-                                color = Color(0xFF64748B),
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            manager.triggerHapticFeedback(true)
-                            exportAsRingtoneMode = false
-                            engine.lastExportResult = null
-                            engine.lastExportError = null
-                            showExportSheet = true
-                        },
-                        enabled = canExport,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = accent,
-                            disabledContainerColor = accent.copy(alpha = 0.35f)
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = "Export",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-
-                // 2. Frosted Segmented Tab Bar (Trim / FX / Merge / Mixer)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    studioTabs.forEach { tab ->
-                        val isSel = engine.activeTab == tab
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isSel) accent else Color.Transparent)
-                                .clickable {
-                                    manager.triggerHapticFeedback(false)
-                                    engine.activeTab = tab
-                                }
-                                .padding(vertical = 9.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = tab.label,
-                                color = if (isSel) Color.White else textColor,
-                                fontSize = 13.sp,
-                                fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // 3. Main Scrollable Workspace
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    when (engine.activeTab) {
-                        StudioTab.TRIM -> StudioTrimTab(
-                            manager = manager,
-                            engine = engine,
-                            showSplitTools = showSplitTools,
-                            onToggleSplitTools = { showSplitTools = !showSplitTools },
-                            showInsertTools = showInsertTools,
-                            onToggleInsertTools = { showInsertTools = !showInsertTools },
-                            onPickSong = { pickerTarget = StudioPickerTarget.SOURCE },
-                            onPickInsertClip = { pickerTarget = StudioPickerTarget.INSERT_CLIP },
-                            onPickVideo = { videoAudioLauncher.launch(arrayOf("video/*", "audio/*")) },
-                            onExportSplit = {
-                                exportAsRingtoneMode = false
-                                engine.lastExportResult = null
-                                engine.lastExportError = null
-                                showExportSheet = true
-                                engine.exportSplitTracks()
-                            }
-                        )
-                        StudioTab.FX -> StudioFxTab(
-                            manager = manager,
-                            engine = engine
-                        )
-                        StudioTab.MERGE -> StudioMergeTab(
-                            manager = manager,
-                            engine = engine,
-                            onAddTrack = { pickerTarget = StudioPickerTarget.MERGE_ADD }
-                        )
-                        StudioTab.MIXER -> StudioMixerTab(
-                            manager = manager,
-                            engine = engine,
-                            onPickBase = { pickerTarget = StudioPickerTarget.MIXER_BASE },
-                            onPickOverlay = { pickerTarget = StudioPickerTarget.MIXER_OVERLAY }
-                        )
-                    }
-                }
-
-                // 4. Floating Mini Preview Dock
-                if ((engine.activeTab == StudioTab.TRIM || engine.activeTab == StudioTab.FX) && engine.activeSourceUri != null) {
+                    // 1. Top Header Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(top = 8.dp, bottom = 28.dp)
-                            .height(68.dp)
-                            .shadow(12.dp, RoundedCornerShape(22.dp), spotColor = accent.copy(alpha = 0.30f))
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(manager.getCurrentDialogColor())
-                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
-                            .padding(horizontal = 12.dp),
+                            .padding(top = 8.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(accent)
-                                    .clickable {
-                                        manager.triggerHapticFeedback(true)
-                                        engine.togglePreview()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (engine.isPreviewPlaying) "❚❚" else "▶",
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
+                            GlassBackButton(
+                                isDark = isDark,
+                                onClick = {
+                                    manager.triggerHapticFeedback(false)
+                                    onBack()
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
                             Column {
-                                StudioPreviewTimestampText(engine = engine, textColor = textColor)
                                 Text(
-                                    text = "Sel: ${formatStudioTimeMs((engine.trimEndMs - engine.trimStartMs).coerceAtLeast(0L))}",
+                                    text = "Audio Studio",
+                                    color = textColor,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = "Offline DSP • Original Art & Name",
                                     color = Color(0xFF64748B),
                                     fontSize = 11.sp
                                 )
                             }
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Button(
+                            onClick = {
+                                manager.triggerHapticFeedback(true)
+                                exportAsRingtoneMode = false
+                                engine.lastExportResult = null
+                                engine.lastExportError = null
+                                showExportSheet = true
+                            },
+                            enabled = canExport,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accent,
+                                disabledContainerColor = accent.copy(alpha = 0.35f)
+                            ),
+                            shape = StudioCardShape14,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            modifier = Modifier.pressScale(enabled = canExport)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (engine.isPreviewLooping) accent.copy(alpha = 0.18f) else cardBg)
-                                    .border(
-                                        1.dp,
-                                        if (engine.isPreviewLooping) accentBorderBrush else glassBorderBrush,
-                                        RoundedCornerShape(12.dp)
+                            Text(
+                                text = "Export",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+
+                    // 2. Liquid Glass Segmented Tab Bar (Trim / FX / Merge / Mixer)
+                    LiquidGlassSegmentedBar(
+                        items = studioTabLabels,
+                        selectedIndex = studioTabs.indexOf(engine.activeTab).coerceAtLeast(0),
+                        onItemSelected = { idx ->
+                            engine.activeTab = studioTabs[idx]
+                        },
+                        manager = manager,
+                        height = 42.dp,
+                        cornerRadius = 18.dp,
+                        fontSize = 13.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // 3. Main Scrollable Workspace
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (engine.activeTab) {
+                            StudioTab.TRIM -> StudioTrimTab(
+                                manager = manager,
+                                engine = engine,
+                                showSplitTools = showSplitTools,
+                                onToggleSplitTools = { showSplitTools = !showSplitTools },
+                                showInsertTools = showInsertTools,
+                                onToggleInsertTools = { showInsertTools = !showInsertTools },
+                                onPickSong = { pickerTarget = StudioPickerTarget.SOURCE },
+                                onPickInsertClip = { pickerTarget = StudioPickerTarget.INSERT_CLIP },
+                                onPickVideo = { videoAudioLauncher.launch(arrayOf("video/*", "audio/*")) },
+                                onExportSplit = {
+                                    exportAsRingtoneMode = false
+                                    engine.lastExportResult = null
+                                    engine.lastExportError = null
+                                    showExportSheet = true
+                                    engine.exportSplitTracks()
+                                }
+                            )
+                            StudioTab.FX -> StudioFxTab(
+                                manager = manager,
+                                engine = engine
+                            )
+                            StudioTab.MERGE -> StudioMergeTab(
+                                manager = manager,
+                                engine = engine,
+                                onAddTrack = { pickerTarget = StudioPickerTarget.MERGE_ADD }
+                            )
+                            StudioTab.MIXER -> StudioMixerTab(
+                                manager = manager,
+                                engine = engine,
+                                onPickBase = { pickerTarget = StudioPickerTarget.MIXER_BASE },
+                                onPickOverlay = { pickerTarget = StudioPickerTarget.MIXER_OVERLAY }
+                            )
+                        }
+                    }
+
+                    // 4. Floating Mini Preview Dock
+                    if ((engine.activeTab == StudioTab.TRIM || engine.activeTab == StudioTab.FX) && engine.activeSourceUri != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(top = 8.dp, bottom = 28.dp)
+                                .height(68.dp)
+                                .shadow(12.dp, StudioCardShape22, spotColor = accent.copy(alpha = 0.30f))
+                                .clip(StudioCardShape22)
+                                .background(manager.getCurrentDialogColor())
+                                .border(1.2.dp, glassBorderBrush, StudioCardShape22)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .bounceClick(scaleDown = 0.90f) {
+                                            manager.triggerHapticFeedback(true)
+                                            engine.togglePreview()
+                                        }
+                                        .clip(StudioCardShape14)
+                                        .background(accent),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (engine.isPreviewPlaying) "❚❚" else "▶",
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Black
                                     )
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        engine.isPreviewLooping = !engine.isPreviewLooping
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
-                            ) {
-                                Text(
-                                    text = "Loop",
-                                    color = if (engine.isPreviewLooping) accent else textColor,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    StudioPreviewTimestampText(engine = engine, textColor = textColor)
+                                    Text(
+                                        text = "Sel: ${formatStudioTimeMs((engine.trimEndMs - engine.trimStartMs).coerceAtLeast(0L))}",
+                                        color = Color(0xFF64748B),
+                                        fontSize = 11.sp
+                                    )
+                                }
                             }
 
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(cardBg)
-                                    .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        manager.triggerHapticFeedback(true)
-                                        exportAsRingtoneMode = true
-                                        engine.lastExportResult = null
-                                        engine.lastExportError = null
-                                        showExportSheet = true
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = "🔔 Ringtone",
-                                    color = textColor,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(StudioChipShape12)
+                                        .background(if (engine.isPreviewLooping) accent.copy(alpha = 0.18f) else cardBg)
+                                        .border(
+                                            1.dp,
+                                            if (engine.isPreviewLooping) accentBorderBrush else glassBorderBrush,
+                                            StudioChipShape12
+                                        )
+                                        .clickable {
+                                            manager.triggerHapticFeedback(false)
+                                            engine.isPreviewLooping = !engine.isPreviewLooping
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        text = "Loop",
+                                        color = if (engine.isPreviewLooping) accent else textColor,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .clip(StudioChipShape12)
+                                        .background(cardBg)
+                                        .border(1.dp, glassBorderBrush, StudioChipShape12)
+                                        .clickable {
+                                            manager.triggerHapticFeedback(true)
+                                            exportAsRingtoneMode = true
+                                            engine.lastExportResult = null
+                                            engine.lastExportError = null
+                                            showExportSheet = true
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        text = "🔔 Ringtone",
+                                        color = textColor,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            AnimatedVisibility(
-                visible = isAnyStudioModalOpen,
-                enter = fadeIn(tween(240)),
-                exit = fadeOut(tween(180)),
-                modifier = Modifier.zIndex(100f)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(if (isDark) Color(0x77000000) else Color(0x4D000000))
-                )
-            }
-
-            if (pickerTarget != null) {
-                val target = pickerTarget!!
-                Box(modifier = Modifier.fillMaxSize().zIndex(200f)) {
-                    StudioSongPickerSheet(
-                        manager = manager,
-                        title = when (target) {
-                            StudioPickerTarget.SOURCE -> "Select Track to Edit"
-                            StudioPickerTarget.MERGE_ADD -> "Add Track to Merge"
-                            StudioPickerTarget.INSERT_CLIP -> "Select Clip to Insert"
-                            StudioPickerTarget.MIXER_BASE -> "Select Base Track (Track 1)"
-                            StudioPickerTarget.MIXER_OVERLAY -> "Select Overlay Track (Track 2)"
-                        },
-                        onSelect = { song ->
-                            manager.triggerHapticFeedback(false)
-                            when (target) {
-                                StudioPickerTarget.SOURCE -> engine.loadSong(song)
-                                StudioPickerTarget.MERGE_ADD -> engine.addMergeSong(song)
-                                StudioPickerTarget.INSERT_CLIP -> {
-                                    engine.insertSilenceMs = 0L
-                                    engine.insertClipSong = song
+            CompositionLocalProvider(LocalModalBlurTracker provides studioBlurTracker) {
+                if (pickerTarget != null) {
+                    val target = pickerTarget!!
+                    Box(modifier = Modifier.fillMaxSize().zIndex(200f)) {
+                        StudioSongPickerSheet(
+                            manager = manager,
+                            title = when (target) {
+                                StudioPickerTarget.SOURCE -> "Select Track to Edit"
+                                StudioPickerTarget.MERGE_ADD -> "Add Track to Merge"
+                                StudioPickerTarget.INSERT_CLIP -> "Select Clip to Insert"
+                                StudioPickerTarget.MIXER_BASE -> "Select Base Track (Track 1)"
+                                StudioPickerTarget.MIXER_OVERLAY -> "Select Overlay Track (Track 2)"
+                            },
+                            onSelect = { song ->
+                                manager.triggerHapticFeedback(false)
+                                when (target) {
+                                    StudioPickerTarget.SOURCE -> engine.loadSong(song)
+                                    StudioPickerTarget.MERGE_ADD -> engine.addMergeSong(song)
+                                    StudioPickerTarget.INSERT_CLIP -> {
+                                        engine.insertSilenceMs = 0L
+                                        engine.insertClipSong = song
+                                    }
+                                    StudioPickerTarget.MIXER_BASE -> {
+                                        engine.mixerBaseSong = song
+                                        engine.outputTitle = song.title
+                                    }
+                                    StudioPickerTarget.MIXER_OVERLAY -> engine.mixerOverlaySong = song
                                 }
-                                StudioPickerTarget.MIXER_BASE -> {
-                                    engine.mixerBaseSong = song
-                                    engine.outputTitle = song.title
-                                }
-                                StudioPickerTarget.MIXER_OVERLAY -> engine.mixerOverlaySong = song
-                            }
-                            pickerTarget = null
-                        },
-                        onDismiss = { pickerTarget = null }
-                    )
+                                pickerTarget = null
+                            },
+                            onDismiss = { pickerTarget = null }
+                        )
+                    }
                 }
-            }
 
-            if (showExportSheet) {
-                Box(modifier = Modifier.fillMaxSize().zIndex(200f)) {
-                    StudioExportSheet(
-                        manager = manager,
-                        engine = engine,
-                        isRingtoneMode = exportAsRingtoneMode,
-                        onPickContactForRingtone = { contactRingtoneLauncher.launch(null) },
-                        onDismiss = {
-                            if (!engine.isExporting) showExportSheet = false
-                        }
-                    )
+                if (showExportSheet) {
+                    Box(modifier = Modifier.fillMaxSize().zIndex(200f)) {
+                        StudioExportSheet(
+                            manager = manager,
+                            engine = engine,
+                            isRingtoneMode = exportAsRingtoneMode,
+                            onPickContactForRingtone = { contactRingtoneLauncher.launch(null) },
+                            onDismiss = {
+                                if (!engine.isExporting) showExportSheet = false
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -619,6 +612,7 @@ private fun StudioTrimTab(
     val accent = manager.accentColor
     val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val cutModes = remember { StudioCutMode.values().toList() }
+    val cutModeLabels = remember { cutModes.map { it.label } }
     val fadeCurves = remember { StudioFadeCurve.values().toList() }
     val equalSplitParts = remember { listOf(2, 3, 4) }
 
@@ -627,7 +621,10 @@ private fun StudioTrimTab(
         mutableStateOf(activeSong?.let { manager.getCachedAlbumArt(it.id) })
     }
     LaunchedEffect(activeSong?.id) {
-        if (activeSong != null && (coverBitmap == null || coverBitmap?.isRecycled == true)) {
+        if (activeSong != null &&
+            !manager.hasConfirmedNoAlbumArt(activeSong.id) &&
+            (coverBitmap == null || coverBitmap?.isRecycled == true)
+        ) {
             coverBitmap = manager.loadAlbumArtAsync(activeSong)
         }
     }
@@ -642,16 +639,16 @@ private fun StudioTrimTab(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(StudioCardShape20)
                     .background(cardBg)
-                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(20.dp))
+                    .border(1.2.dp, glassBorderBrush, StudioCardShape20)
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
                         .size(52.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .clip(StudioThumbShape13)
                         .background(if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -695,9 +692,9 @@ private fun StudioTrimTab(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(StudioPillShape10)
                             .background(accent.copy(alpha = 0.16f))
-                            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                            .border(1.dp, accent.copy(alpha = 0.55f), StudioPillShape10)
                             .clickable {
                                 manager.triggerHapticFeedback(false)
                                 onPickSong()
@@ -708,9 +705,9 @@ private fun StudioTrimTab(
                     }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(StudioPillShape10)
                             .background(cardBg)
-                            .border(1.dp, glassBorderBrush, RoundedCornerShape(10.dp))
+                            .border(1.dp, glassBorderBrush, StudioPillShape10)
                             .clickable {
                                 manager.triggerHapticFeedback(false)
                                 onPickVideo()
@@ -734,44 +731,27 @@ private fun StudioTrimTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(StudioCardShape22)
                     .background(cardBg)
-                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                    .border(1.2.dp, glassBorderBrush, StudioCardShape22)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isDark) Color(0x33000000) else Color(0x14000000))
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    cutModes.forEach { mode ->
-                        val isSel = engine.fxConfig.cutMode == mode
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (isSel) accent else Color.Transparent)
-                                .clickable {
-                                    manager.triggerHapticFeedback(false)
-                                    engine.pushUndoState()
-                                    engine.updateFx { it.copy(cutMode = mode) }
-                                }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = mode.label,
-                                color = if (isSel) Color.White else textColor,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                LiquidGlassSegmentedBar(
+                    items = cutModeLabels,
+                    selectedIndex = cutModes.indexOf(engine.fxConfig.cutMode).coerceAtLeast(0),
+                    onItemSelected = { idx ->
+                        val mode = cutModes[idx]
+                        if (engine.fxConfig.cutMode != mode) {
+                            engine.pushUndoState()
+                            engine.updateFx { it.copy(cutMode = mode) }
                         }
-                    }
-                }
+                    },
+                    manager = manager,
+                    height = 38.dp,
+                    cornerRadius = 14.dp,
+                    fontSize = 12.5.sp
+                )
 
                 Column {
                     Row(
@@ -834,12 +814,12 @@ private fun StudioTrimTab(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(StudioPillShape10)
                                 .background(if (isSel) accent.copy(alpha = 0.16f) else Color.Transparent)
                                 .border(
                                     1.dp,
                                     if (isSel) accentBorderBrush else glassBorderBrush,
-                                    RoundedCornerShape(10.dp)
+                                    StudioPillShape10
                                 )
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
@@ -928,7 +908,7 @@ private fun StudioTrimTab(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(StudioCardShape14)
                             .background(if (isDark) Color(0x33000000) else Color(0x12000000))
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -967,9 +947,9 @@ private fun StudioTrimTab(
                                 items(engine.splitMarkersMs, key = { it }) { marker ->
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(StudioPillShape10)
                                             .background(accent.copy(alpha = 0.16f))
-                                            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                            .border(1.dp, accent.copy(alpha = 0.5f), StudioPillShape10)
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
                                                 engine.removeSplitMarker(marker)
@@ -985,9 +965,9 @@ private fun StudioTrimTab(
                                     manager.triggerHapticFeedback(true)
                                     onExportSplit()
                                 },
-                                modifier = Modifier.fillMaxWidth().height(42.dp),
+                                modifier = Modifier.fillMaxWidth().height(42.dp).pressScale(),
                                 colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = StudioChipShape12
                             ) {
                                 Text(
                                     "Export ${engine.splitMarkersMs.size + 1} Split Parts",
@@ -1008,7 +988,7 @@ private fun StudioTrimTab(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(StudioCardShape14)
                             .background(if (isDark) Color(0x33000000) else Color(0x12000000))
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1085,7 +1065,7 @@ private fun StudioTrimTab(
 }
 
 // =========================================================================
-// CLEAN SINGLE-BAR REAL DYNAMIC WAVEFORM (PINCH-TO-ZOOM 1x - 16x)
+// CLEAN SINGLE-BAR REAL DYNAMIC WAVEFORM (PINCH-TO-ZOOM 1x - 16x + drawWithCache)
 // =========================================================================
 
 @UnstableApi
@@ -1128,9 +1108,9 @@ private fun StudioWaveformEditorCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(StudioCardShape22)
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+            .border(1.2.dp, glassBorderBrush, StudioCardShape22)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1157,9 +1137,9 @@ private fun StudioWaveformEditorCard(
                 if (engine.canUndo) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(StudioBadgeShape8)
                             .background(cardBg)
-                            .border(1.dp, glassBorderBrush, RoundedCornerShape(8.dp))
+                            .border(1.dp, glassBorderBrush, StudioBadgeShape8)
                             .clickable {
                                 manager.triggerHapticFeedback(false)
                                 engine.undo()
@@ -1172,9 +1152,9 @@ private fun StudioWaveformEditorCard(
                 if (engine.canRedo) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(StudioBadgeShape8)
                             .background(cardBg)
-                            .border(1.dp, glassBorderBrush, RoundedCornerShape(8.dp))
+                            .border(1.dp, glassBorderBrush, StudioBadgeShape8)
                             .clickable {
                                 manager.triggerHapticFeedback(false)
                                 engine.redo()
@@ -1188,12 +1168,12 @@ private fun StudioWaveformEditorCard(
                     val isSel = abs(zoomLevel - z) < 0.25f
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(StudioBadgeShape8)
                             .background(if (isSel) accent else Color.Transparent)
                             .border(
                                 1.dp,
                                 if (isSel) accentBorderBrush else glassBorderBrush,
-                                RoundedCornerShape(8.dp)
+                                StudioBadgeShape8
                             )
                             .clickable {
                                 manager.triggerHapticFeedback(false)
@@ -1219,9 +1199,9 @@ private fun StudioWaveformEditorCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(148.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(StudioCardShape16)
                 .background(if (isDark) Color(0x55050811) else Color(0x160F172A))
-                .border(1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                .border(1.dp, glassBorderBrush, StudioCardShape16)
                 .clipToBounds()
                 .pointerInput(engine.activeSourceUri) {
                     awaitEachGesture {
@@ -1337,109 +1317,138 @@ private fun StudioWaveformEditorCard(
                 val isRemoveMiddle = engine.fxConfig.cutMode == StudioCutMode.REMOVE_MIDDLE
                 val splitMarkers = engine.splitMarkersMs
 
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = size.width
-                    val h = size.height
-                    val midY = h / 2f
-                    val barCount = 96
-                    val barSlot = w / barCount
-                    val barWidth = (barSlot * 0.54f).coerceAtLeast(1.8.dp.toPx())
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val w = size.width
+                            val h = size.height
+                            val midY = h / 2f
+                            val barCount = 96
+                            val barSlot = w / barCount
+                            val barWidth = (barSlot * 0.54f).coerceAtLeast(1.8.dp.toPx())
+                            val barCorner = CornerRadius(barWidth / 2f, barWidth / 2f)
+                            val minBarH = 3.dp.toPx()
+                            val stroke2 = 2.dp.toPx()
+                            val stroke3 = 3.dp.toPx()
+                            val r7 = 7.dp.toPx()
+                            val r3 = 3.dp.toPx()
+                            val handleYTop = 12.dp.toPx()
+                            val handleYBot = h - handleYTop
 
-                    // Read previewPositionMs strictly inside Draw phase (zero parent recompositions at 25Hz)
-                    val playFrac = (engine.previewPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-
-                    val startPx = ((startFrac - safeScroll) / visibleSpan) * w
-                    val endPx = ((endFrac - safeScroll) / visibleSpan) * w
-
-                    val selLeft = startPx.coerceIn(0f, w)
-                    val selRight = endPx.coerceIn(0f, w)
-                    if (selRight > selLeft) {
-                        val bandColor = if (isRemoveMiddle) Color(0x2EEF4444) else accent.copy(alpha = 0.14f)
-                        drawRect(
-                            color = bandColor,
-                            topLeft = Offset(selLeft, 0f),
-                            size = Size(selRight - selLeft, h)
-                        )
-                    }
-
-                    for (i in 0 until barCount) {
-                        val barFrac = safeScroll + ((i + 0.5f) / barCount.toFloat()) * visibleSpan
-                        val amp: Float
-                        val tone: Float
-                        if (amps.isNotEmpty()) {
-                            val exact = barFrac * (amps.size - 1)
-                            val idx0 = floor(exact).toInt().coerceIn(0, amps.lastIndex)
-                            val idx1 = (idx0 + 1).coerceAtMost(amps.lastIndex)
-                            val f = (exact - idx0).coerceIn(0f, 1f)
-                            amp = amps[idx0] * (1f - f) + amps[idx1] * f
-                            tone = if (tones.size == amps.size) {
-                                tones[idx0] * (1f - f) + tones[idx1] * f
-                            } else 0.5f
-                        } else {
-                            amp = 0.16f
-                            tone = 0.5f
-                        }
-
-                        val inSelection = barFrac in startFrac..endFrac
-                        val barColor = when {
-                            inSelection && isRemoveMiddle -> Color(0xFFEF4444).copy(alpha = 0.88f)
-                            inSelection -> {
-                                if (tone < 0.5f) lerp(bassToneColor, accent, tone * 2f)
-                                else lerp(accent, trebleToneColor, (tone - 0.5f) * 2f)
+                            val removeBandColor = Color(0x2EEF4444)
+                            val keepBandColor = accent.copy(alpha = 0.14f)
+                            val removeBarColor = Color(0xFFEF4444).copy(alpha = 0.88f)
+                            val inactiveBarColor = if (isDark) {
+                                Color(0xFF475569).copy(alpha = 0.72f)
+                            } else {
+                                Color(0xFF94A3B8).copy(alpha = 0.78f)
                             }
-                            else -> if (isDark) Color(0xFF475569).copy(alpha = 0.72f) else Color(0xFF94A3B8).copy(alpha = 0.78f)
+                            val splitMarkerColor = Color(0xFFF59E0B)
+                            val playheadColor = if (isDark) Color.White else Color(0xFF0F172A)
+                            val handleColor = if (isRemoveMiddle) Color(0xFFEF4444) else accent
+                            val bandColor = if (isRemoveMiddle) removeBandColor else keepBandColor
+
+                            onDrawBehind {
+                                // Read previewPositionMs strictly inside Draw phase (zero parent recompositions at 25Hz)
+                                val playFrac = (engine.previewPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+
+                                val startPx = ((startFrac - safeScroll) / visibleSpan) * w
+                                val endPx = ((endFrac - safeScroll) / visibleSpan) * w
+
+                                val selLeft = startPx.coerceIn(0f, w)
+                                val selRight = endPx.coerceIn(0f, w)
+                                if (selRight > selLeft) {
+                                    drawRect(
+                                        color = bandColor,
+                                        topLeft = Offset(selLeft, 0f),
+                                        size = Size(selRight - selLeft, h)
+                                    )
+                                }
+
+                                val hasAmps = amps.isNotEmpty()
+                                val hasTones = hasAmps && tones.size == amps.size
+                                val lastAmpIdx = amps.lastIndex
+
+                                for (i in 0 until barCount) {
+                                    val barFrac = safeScroll + ((i + 0.5f) / barCount.toFloat()) * visibleSpan
+                                    val amp: Float
+                                    val tone: Float
+                                    if (hasAmps) {
+                                        val exact = barFrac * lastAmpIdx
+                                        val idx0 = floor(exact).toInt().coerceIn(0, lastAmpIdx)
+                                        val idx1 = (idx0 + 1).coerceAtMost(lastAmpIdx)
+                                        val f = (exact - idx0).coerceIn(0f, 1f)
+                                        amp = amps[idx0] * (1f - f) + amps[idx1] * f
+                                        tone = if (hasTones) {
+                                            tones[idx0] * (1f - f) + tones[idx1] * f
+                                        } else 0.5f
+                                    } else {
+                                        amp = 0.16f
+                                        tone = 0.5f
+                                    }
+
+                                    val inSelection = barFrac in startFrac..endFrac
+                                    val barColor = when {
+                                        inSelection && isRemoveMiddle -> removeBarColor
+                                        inSelection -> {
+                                            if (tone < 0.5f) lerp(bassToneColor, accent, tone * 2f)
+                                            else lerp(accent, trebleToneColor, (tone - 0.5f) * 2f)
+                                        }
+                                        else -> inactiveBarColor
+                                    }
+
+                                    val barH = (amp * h * 0.78f).coerceAtLeast(minBarH)
+                                    val x = i * barSlot + (barSlot - barWidth) * 0.5f
+                                    drawRoundRect(
+                                        color = barColor,
+                                        topLeft = Offset(x, midY - barH * 0.5f),
+                                        size = Size(barWidth, barH),
+                                        cornerRadius = barCorner
+                                    )
+                                }
+
+                                for (idx in splitMarkers.indices) {
+                                    val mMs = splitMarkers[idx]
+                                    val mFrac = (mMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                                    val mx = ((mFrac - safeScroll) / visibleSpan) * w
+                                    if (mx in 0f..w) {
+                                        drawLine(
+                                            color = splitMarkerColor,
+                                            start = Offset(mx, 0f),
+                                            end = Offset(mx, h),
+                                            strokeWidth = stroke2,
+                                            pathEffect = dashEffect
+                                        )
+                                    }
+                                }
+
+                                val playX = ((playFrac - safeScroll) / visibleSpan) * w
+                                if (playX in 0f..w) {
+                                    drawLine(
+                                        color = playheadColor,
+                                        start = Offset(playX, 0f),
+                                        end = Offset(playX, h),
+                                        strokeWidth = stroke2,
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+
+                                if (startPx in -8f..(w + 8f)) {
+                                    drawLine(handleColor, Offset(startPx, 0f), Offset(startPx, h), strokeWidth = stroke3)
+                                    drawCircle(handleColor, radius = r7, center = Offset(startPx, handleYTop))
+                                    drawCircle(Color.White, radius = r3, center = Offset(startPx, handleYTop))
+                                    drawCircle(handleColor, radius = r7, center = Offset(startPx, handleYBot))
+                                }
+                                if (endPx in -8f..(w + 8f)) {
+                                    drawLine(handleColor, Offset(endPx, 0f), Offset(endPx, h), strokeWidth = stroke3)
+                                    drawCircle(handleColor, radius = r7, center = Offset(endPx, handleYTop))
+                                    drawCircle(Color.White, radius = r3, center = Offset(endPx, handleYTop))
+                                    drawCircle(handleColor, radius = r7, center = Offset(endPx, handleYBot))
+                                }
+                            }
                         }
-
-                        val barH = (amp * h * 0.78f).coerceAtLeast(3.dp.toPx())
-                        val x = i * barSlot + (barSlot - barWidth) * 0.5f
-                        drawRoundRect(
-                            color = barColor,
-                            topLeft = Offset(x, midY - barH * 0.5f),
-                            size = Size(barWidth, barH),
-                            cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
-                        )
-                    }
-
-                    for (idx in splitMarkers.indices) {
-                        val mMs = splitMarkers[idx]
-                        val mFrac = (mMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                        val mx = ((mFrac - safeScroll) / visibleSpan) * w
-                        if (mx in 0f..w) {
-                            drawLine(
-                                color = Color(0xFFF59E0B),
-                                start = Offset(mx, 0f),
-                                end = Offset(mx, h),
-                                strokeWidth = 2.dp.toPx(),
-                                pathEffect = dashEffect
-                            )
-                        }
-                    }
-
-                    val playX = ((playFrac - safeScroll) / visibleSpan) * w
-                    if (playX in 0f..w) {
-                        drawLine(
-                            color = if (isDark) Color.White else Color(0xFF0F172A),
-                            start = Offset(playX, 0f),
-                            end = Offset(playX, h),
-                            strokeWidth = 2.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
-
-                    val handleColor = if (isRemoveMiddle) Color(0xFFEF4444) else accent
-                    if (startPx in -8f..(w + 8f)) {
-                        drawLine(handleColor, Offset(startPx, 0f), Offset(startPx, h), strokeWidth = 3.dp.toPx())
-                        drawCircle(handleColor, radius = 7.dp.toPx(), center = Offset(startPx, 12.dp.toPx()))
-                        drawCircle(Color.White, radius = 3.dp.toPx(), center = Offset(startPx, 12.dp.toPx()))
-                        drawCircle(handleColor, radius = 7.dp.toPx(), center = Offset(startPx, h - 12.dp.toPx()))
-                    }
-                    if (endPx in -8f..(w + 8f)) {
-                        drawLine(handleColor, Offset(endPx, 0f), Offset(endPx, h), strokeWidth = 3.dp.toPx())
-                        drawCircle(handleColor, radius = 7.dp.toPx(), center = Offset(endPx, 12.dp.toPx()))
-                        drawCircle(Color.White, radius = 3.dp.toPx(), center = Offset(endPx, 12.dp.toPx()))
-                        drawCircle(handleColor, radius = 7.dp.toPx(), center = Offset(endPx, h - 12.dp.toPx()))
-                    }
-                }
+                )
             }
         }
 
@@ -1512,9 +1521,9 @@ private fun StudioNudgePill(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(StudioPillShape10)
             .background(cardBg)
-            .border(1.dp, borderBrush, RoundedCornerShape(10.dp))
+            .border(1.dp, borderBrush, StudioPillShape10)
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 5.dp)
     ) {
@@ -1535,12 +1544,12 @@ private fun StudioQuickActionChip(
     val activeBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(StudioChipShape12)
             .background(if (isActive) accent.copy(alpha = 0.18f) else Color.Transparent)
             .border(
                 1.1.dp,
                 if (isActive) activeBorderBrush else borderBrush,
-                RoundedCornerShape(12.dp)
+                StudioChipShape12
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -1588,9 +1597,9 @@ private fun StudioFxTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(StudioCardShape22)
                     .background(cardBg)
-                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                    .border(1.2.dp, glassBorderBrush, StudioCardShape22)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -1656,9 +1665,9 @@ private fun StudioFxTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(StudioCardShape22)
                     .background(cardBg)
-                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                    .border(1.2.dp, glassBorderBrush, StudioCardShape22)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -1751,9 +1760,9 @@ private fun StudioFxTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(StudioCardShape22)
                     .background(cardBg)
-                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                    .border(1.2.dp, glassBorderBrush, StudioCardShape22)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -1763,12 +1772,12 @@ private fun StudioFxTab(
                         val isSel = fx.reverbPreset == preset
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(StudioChipShape12)
                                 .background(if (isSel) accent else Color.Transparent)
                                 .border(
                                     1.1.dp,
                                     if (isSel) accentBorderBrush else glassBorderBrush,
-                                    RoundedCornerShape(12.dp)
+                                    StudioChipShape12
                                 )
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
@@ -1810,9 +1819,9 @@ private fun StudioFxTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(StudioCardShape22)
                     .background(cardBg)
-                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                    .border(1.2.dp, glassBorderBrush, StudioCardShape22)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -1822,12 +1831,12 @@ private fun StudioFxTab(
                         val isSel = fx.eqPreset == preset
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(StudioChipShape12)
                                 .background(if (isSel) accent else Color.Transparent)
                                 .border(
                                     1.1.dp,
                                     if (isSel) accentBorderBrush else glassBorderBrush,
-                                    RoundedCornerShape(12.dp)
+                                    StudioChipShape12
                                 )
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
@@ -1848,12 +1857,12 @@ private fun StudioFxTab(
                         val isSel = fx.voicePreset == preset
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(StudioChipShape12)
                                 .background(if (isSel) accent else Color.Transparent)
                                 .border(
                                     1.1.dp,
                                     if (isSel) accentBorderBrush else glassBorderBrush,
-                                    RoundedCornerShape(12.dp)
+                                    StudioChipShape12
                                 )
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
@@ -1873,9 +1882,9 @@ private fun StudioFxTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(StudioCardShape22)
                     .background(cardBg)
-                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                    .border(1.2.dp, glassBorderBrush, StudioCardShape22)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -1886,12 +1895,12 @@ private fun StudioFxTab(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(StudioChipShape12)
                                 .background(if (isSel) accent else Color.Transparent)
                                 .border(
                                     1.1.dp,
                                     if (isSel) accentBorderBrush else glassBorderBrush,
-                                    RoundedCornerShape(12.dp)
+                                    StudioChipShape12
                                 )
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
@@ -1961,9 +1970,9 @@ private fun StudioMergeTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(StudioCardShape22)
                     .background(cardBg)
-                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                    .border(1.2.dp, glassBorderBrush, StudioCardShape22)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -1986,8 +1995,9 @@ private fun StudioMergeTab(
                             onAddTrack()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        shape = StudioChipShape12,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.pressScale()
                     ) {
                         Text("+ Add Track", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
@@ -1999,12 +2009,12 @@ private fun StudioMergeTab(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(11.dp))
+                                .clip(StudioChipShape11)
                                 .background(if (isSel) accent else Color.Transparent)
                                 .border(
                                     1.1.dp,
                                     if (isSel) accentBorderBrush else glassBorderBrush,
-                                    RoundedCornerShape(11.dp)
+                                    StudioChipShape11
                                 )
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
@@ -2062,9 +2072,9 @@ private fun StudioMergeTab(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(StudioCardShape22)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                        .border(1.2.dp, glassBorderBrush, StudioCardShape22)
                         .clickable { onAddTrack() }
                         .padding(32.dp),
                     contentAlignment = Alignment.Center
@@ -2086,7 +2096,9 @@ private fun StudioMergeTab(
                 val isArtSource = engine.mergeArtworkIndex == index
                 var artBmp by remember(item.song.id) { mutableStateOf(manager.getCachedAlbumArt(item.song.id)) }
                 LaunchedEffect(item.song.id) {
-                    if (artBmp == null || artBmp?.isRecycled == true) {
+                    if (!manager.hasConfirmedNoAlbumArt(item.song.id) &&
+                        (artBmp == null || artBmp?.isRecycled == true)
+                    ) {
                         artBmp = manager.loadAlbumArtAsync(item.song)
                     }
                 }
@@ -2095,12 +2107,12 @@ private fun StudioMergeTab(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(StudioCardShape20)
                         .background(cardBg)
                         .border(
                             width = if (isArtSource) 1.5.dp else 1.2.dp,
                             brush = if (isArtSource) accentBorderBrush else glassBorderBrush,
-                            shape = RoundedCornerShape(20.dp)
+                            shape = StudioCardShape20
                         )
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -2109,7 +2121,7 @@ private fun StudioMergeTab(
                         Box(
                             modifier = Modifier
                                 .size(46.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .clip(StudioChipShape11)
                                 .background(if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)),
                             contentAlignment = Alignment.Center
                         ) {
@@ -2186,12 +2198,12 @@ private fun StudioMergeTab(
                     ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
+                                .clip(StudioBadgeShape9)
                                 .background(if (isArtSource) accent.copy(alpha = 0.18f) else Color.Transparent)
                                 .border(
                                     1.dp,
                                     if (isArtSource) accentBorderBrush else glassBorderBrush,
-                                    RoundedCornerShape(9.dp)
+                                    StudioBadgeShape9
                                 )
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
@@ -2276,9 +2288,9 @@ private fun StudioMixerTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(StudioCardShape22)
                     .background(cardBg)
-                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                    .border(1.2.dp, glassBorderBrush, StudioCardShape22)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -2330,9 +2342,9 @@ private fun StudioMixerTrackCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(StudioCardShape22)
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+            .border(1.2.dp, glassBorderBrush, StudioCardShape22)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -2364,8 +2376,9 @@ private fun StudioMixerTrackCard(
                     onPickSong()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = accent),
-                shape = RoundedCornerShape(11.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                shape = StudioChipShape11,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.pressScale()
             ) {
                 Text(if (song == null) "Pick" else "Change", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
@@ -2389,7 +2402,7 @@ private fun StudioMixerTrackCard(
 }
 
 // =========================================================================
-// MELOVISH FROSTED SONG PICKER SHEET (OFF-THREAD SEARCH)
+// MELOVISH FROSTED SONG PICKER SHEET (AnimatedSheetContainer + OFF-THREAD SEARCH)
 // =========================================================================
 
 @UnstableApi
@@ -2425,35 +2438,39 @@ private fun StudioSongPickerSheet(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onDismiss() },
-        contentAlignment = Alignment.BottomCenter
-    ) {
+    AnimatedSheetContainer(
+        manager = manager,
+        onDismiss = onDismiss
+    ) { dismissSheet ->
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.82f)
                 .imePadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(dialogSurface)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .clickable(enabled = false) {}
                 .navigationBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 32.dp)
+                .clip(StudioSheetShapeTop28)
+                .background(dialogSurface)
+                .border(1.5.dp, glassBorderBrush, StudioSheetShapeTop28)
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(bottom = 10.dp)
+                        .width(42.dp)
+                        .height(4.5.dp)
+                        .clip(StudioHandleShape3)
+                        .background(Color(0xFF64748B).copy(alpha = 0.45f))
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(title, color = textColor, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("✕", color = Color(0xFF64748B), fontSize = 20.sp, modifier = Modifier.clickable { onDismiss() })
+                    Text("✕", color = Color(0xFF64748B), fontSize = 20.sp, modifier = Modifier.bounceClick { dismissSheet() }.padding(4.dp))
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -2464,7 +2481,7 @@ private fun StudioSongPickerSheet(
                     placeholder = { Text("Search songs or artists...", color = Color(0xFF94A3B8)) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = StudioCardShape14,
                     trailingIcon = {
                         if (query.isNotEmpty()) {
                             Text(
@@ -2503,9 +2520,9 @@ private fun StudioSongPickerSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(StudioCardShape14)
                                 .background(cardBg)
-                                .border(1.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                .border(1.dp, glassBorderBrush, StudioCardShape14)
                                 .clickable { onSelect(song) }
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2537,7 +2554,7 @@ private fun StudioSongPickerSheet(
 }
 
 // =========================================================================
-// MELOVISH FROSTED EXPORT SHEET (AUTO LIBRARY RESCAN + ACCURATE SHARE MIME)
+// MELOVISH FROSTED EXPORT SHEET (AnimatedSheetContainer + AUTO LIBRARY RESCAN)
 // =========================================================================
 
 @UnstableApi
@@ -2566,35 +2583,22 @@ private fun StudioExportSheet(
         }
     }
 
-    val estSizeBytes = engine.estimatedOutputSizeBytes()
-    val estDurationMs = engine.estimatedOutputDurationMs()
-    val mp3Notice = if (engine.outputFormat == StudioOutputFormat.MP3_DIRECT) {
-        engine.directMp3UnavailableReason()
-    } else {
-        null
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                if (!engine.isExporting) onDismiss()
-            },
-        contentAlignment = Alignment.BottomCenter
-    ) {
+    AnimatedSheetContainer(
+        manager = manager,
+        dragToDismissEnabled = !engine.isExporting,
+        onDismiss = {
+            if (!engine.isExporting) onDismiss()
+        }
+    ) { dismissSheet ->
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(dialogSurface)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .clickable(enabled = false) {}
                 .navigationBarsPadding()
-                .padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 56.dp)
+                .clip(StudioSheetShapeTop28)
+                .background(dialogSurface)
+                .border(1.5.dp, glassBorderBrush, StudioSheetShapeTop28)
+                .padding(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 36.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -2602,6 +2606,15 @@ private fun StudioExportSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(42.dp)
+                        .height(4.5.dp)
+                        .clip(StudioHandleShape3)
+                        .background(Color(0xFF64748B).copy(alpha = 0.45f))
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2621,7 +2634,7 @@ private fun StudioExportSheet(
                         )
                     }
                     if (!engine.isExporting) {
-                        Text("✕", color = Color(0xFF64748B), fontSize = 20.sp, modifier = Modifier.clickable { onDismiss() })
+                        Text("✕", color = Color(0xFF64748B), fontSize = 20.sp, modifier = Modifier.bounceClick { dismissSheet() }.padding(4.dp))
                     }
                 }
 
@@ -2629,9 +2642,9 @@ private fun StudioExportSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(StudioCardShape16)
                             .background(cardBg)
-                            .border(1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                            .border(1.dp, glassBorderBrush, StudioCardShape16)
                             .padding(16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -2647,7 +2660,8 @@ private fun StudioExportSheet(
                         Button(
                             onClick = { engine.cancelExport() },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = StudioPillShape10,
+                            modifier = Modifier.pressScale()
                         ) {
                             Text("Cancel Export", color = Color.White, fontWeight = FontWeight.Bold)
                         }
@@ -2663,9 +2677,9 @@ private fun StudioExportSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(StudioCardShape18)
                             .background(accent.copy(alpha = 0.12f))
-                            .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                            .border(1.2.dp, accent.copy(alpha = 0.55f), StudioCardShape18)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -2698,18 +2712,18 @@ private fun StudioExportSheet(
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).pressScale(),
                                 colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(11.dp)
+                                shape = StudioChipShape11
                             ) {
                                 Text("Default Ringtone", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                             Button(
                                 onClick = { onPickContactForRingtone() },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).pressScale(),
                                 colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                 border = BorderStroke(1.dp, glassBorderBrush),
-                                shape = RoundedCornerShape(11.dp)
+                                shape = StudioChipShape11
                             ) {
                                 Text("Contact Ringtone", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
@@ -2725,24 +2739,33 @@ private fun StudioExportSheet(
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Share Audio"))
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).pressScale(),
                                 colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                 border = BorderStroke(1.dp, glassBorderBrush),
-                                shape = RoundedCornerShape(11.dp)
+                                shape = StudioChipShape11
                             ) {
                                 Text("Share", color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
                             Button(
-                                onClick = onDismiss,
-                                modifier = Modifier.weight(1f),
+                                onClick = dismissSheet,
+                                modifier = Modifier.weight(1f).pressScale(),
                                 colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(11.dp)
+                                shape = StudioChipShape11
                             ) {
                                 Text("Done", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 } else {
+                    // Computed only when pre-export form is visible (zero wasted work during export progress ticks)
+                    val estSizeBytes = engine.estimatedOutputSizeBytes()
+                    val estDurationMs = engine.estimatedOutputDurationMs()
+                    val mp3Notice = if (engine.outputFormat == StudioOutputFormat.MP3_DIRECT) {
+                        engine.directMp3UnavailableReason()
+                    } else {
+                        null
+                    }
+
                     if (!engine.lastExportError.isNullOrBlank()) {
                         Text(
                             text = "⚠ ${engine.lastExportError}",
@@ -2758,7 +2781,7 @@ private fun StudioExportSheet(
                         label = { Text("Output Name (Original by default)", color = Color(0xFF64748B), fontSize = 12.sp) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = StudioCardShape14,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = textColor,
                             unfocusedTextColor = textColor,
@@ -2776,12 +2799,12 @@ private fun StudioExportSheet(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(StudioChipShape12)
                                     .background(if (isSel) accent else cardBg)
                                     .border(
                                         1.2.dp,
                                         if (isSel) accentBorderBrush else glassBorderBrush,
-                                        RoundedCornerShape(12.dp)
+                                        StudioChipShape12
                                     )
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
@@ -2821,12 +2844,12 @@ private fun StudioExportSheet(
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(StudioPillShape10)
                                             .background(if (isSel) accent.copy(alpha = 0.20f) else cardBg)
                                             .border(
                                                 1.dp,
                                                 if (isSel) accentBorderBrush else glassBorderBrush,
-                                                RoundedCornerShape(10.dp)
+                                                StudioPillShape10
                                             )
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
@@ -2845,9 +2868,9 @@ private fun StudioExportSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(StudioChipShape12)
                             .background(cardBg)
-                            .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                            .border(1.dp, glassBorderBrush, StudioChipShape12)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -2864,9 +2887,9 @@ private fun StudioExportSheet(
                                 StudioTab.MIXER -> engine.exportMixedTracks(isRingtone = isRingtoneMode)
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(),
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = StudioCardShape14
                     ) {
                         Text(
                             text = if (isRingtoneMode) "Save Ringtone" else "Start Offline Export",

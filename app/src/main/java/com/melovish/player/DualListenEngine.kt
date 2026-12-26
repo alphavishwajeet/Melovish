@@ -36,9 +36,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
+import kotlin.math.abs
 
 /**
- * Always-active real-time PCM L/R channel router & mono mixer.
+ * Always-active real-time PCM L/R channel router & mono mixer with click-free gain ramping.
  * Shared by DualListenEngine (Friend Mode) and MusicManager (Mono Audio L/R balance).
  */
 @UnstableApi
@@ -48,6 +49,10 @@ class StereoPanAudioProcessor(
     initialRightGain: Float = 1f
 ) : BaseAudioProcessor() {
 
+    companion object {
+        private const val RAMP_STEP = 1f / 64f
+    }
+
     @Volatile
     var mixToMono: Boolean = initialMixToMono
 
@@ -56,6 +61,9 @@ class StereoPanAudioProcessor(
 
     @Volatile
     var rightGain: Float = initialRightGain.coerceIn(0f, 1f)
+
+    private var currentLeftGain: Float = leftGain
+    private var currentRightGain: Float = rightGain
 
     fun setChannelRouting(mono: Boolean, left: Float, right: Float) {
         mixToMono = mono
@@ -80,6 +88,21 @@ class StereoPanAudioProcessor(
         )
     }
 
+    override fun onFlush() {
+        currentLeftGain = leftGain
+        currentRightGain = rightGain
+    }
+
+    override fun onReset() {
+        currentLeftGain = leftGain
+        currentRightGain = rightGain
+    }
+
+    private fun stepGain(current: Float, target: Float): Float {
+        val diff = target - current
+        return if (abs(diff) <= RAMP_STEP) target else current + if (diff > 0f) RAMP_STEP else -RAMP_STEP
+    }
+
     override fun queueInput(inputBuffer: ByteBuffer) {
         var position = inputBuffer.position()
         val limit = inputBuffer.limit()
@@ -93,73 +116,152 @@ class StereoPanAudioProcessor(
         val out = replaceOutputBuffer(outputSize)
 
         val mono = mixToMono
-        val lGain = leftGain
-        val rGain = rightGain
+        val targetL = leftGain
+        val targetR = rightGain
+        var curL = currentLeftGain
+        var curR = currentRightGain
+        val needsRamp = (curL != targetL) || (curR != targetR)
 
         if (encoding == C.ENCODING_PCM_16BIT) {
             if (inputChannels == 2) {
-                while (position + 4 <= limit) {
-                    val rawL = inputBuffer.getShort(position).toFloat()
-                    val rawR = inputBuffer.getShort(position + 2).toFloat()
-                    val srcL: Float
-                    val srcR: Float
-                    if (mono) {
-                        val m = (rawL + rawR) * 0.5f
-                        srcL = m
-                        srcR = m
-                    } else {
-                        srcL = rawL
-                        srcR = rawR
+                if (!needsRamp) {
+                    while (position + 4 <= limit) {
+                        val rawL = inputBuffer.getShort(position).toFloat()
+                        val rawR = inputBuffer.getShort(position + 2).toFloat()
+                        val srcL: Float
+                        val srcR: Float
+                        if (mono) {
+                            val m = (rawL + rawR) * 0.5f
+                            srcL = m
+                            srcR = m
+                        } else {
+                            srcL = rawL
+                            srcR = rawR
+                        }
+                        val outL = (srcL * targetL).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        val outR = (srcR * targetR).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        out.putShort(outL)
+                        out.putShort(outR)
+                        position += 4
                     }
-                    val outL = (srcL * lGain).toInt()
-                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                    val outR = (srcR * rGain).toInt()
-                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                    out.putShort(outL)
-                    out.putShort(outR)
-                    position += 4
+                } else {
+                    while (position + 4 <= limit) {
+                        curL = stepGain(curL, targetL)
+                        curR = stepGain(curR, targetR)
+                        val rawL = inputBuffer.getShort(position).toFloat()
+                        val rawR = inputBuffer.getShort(position + 2).toFloat()
+                        val srcL: Float
+                        val srcR: Float
+                        if (mono) {
+                            val m = (rawL + rawR) * 0.5f
+                            srcL = m
+                            srcR = m
+                        } else {
+                            srcL = rawL
+                            srcR = rawR
+                        }
+                        val outL = (srcL * curL).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        val outR = (srcR * curR).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        out.putShort(outL)
+                        out.putShort(outR)
+                        position += 4
+                    }
                 }
             } else {
-                while (position + 2 <= limit) {
-                    val m = inputBuffer.getShort(position).toFloat()
-                    val outL = (m * lGain).toInt()
-                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                    val outR = (m * rGain).toInt()
-                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                    out.putShort(outL)
-                    out.putShort(outR)
-                    position += 2
+                if (!needsRamp) {
+                    while (position + 2 <= limit) {
+                        val m = inputBuffer.getShort(position).toFloat()
+                        val outL = (m * targetL).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        val outR = (m * targetR).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        out.putShort(outL)
+                        out.putShort(outR)
+                        position += 2
+                    }
+                } else {
+                    while (position + 2 <= limit) {
+                        curL = stepGain(curL, targetL)
+                        curR = stepGain(curR, targetR)
+                        val m = inputBuffer.getShort(position).toFloat()
+                        val outL = (m * curL).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        val outR = (m * curR).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        out.putShort(outL)
+                        out.putShort(outR)
+                        position += 2
+                    }
                 }
             }
         } else if (encoding == C.ENCODING_PCM_FLOAT) {
             if (inputChannels == 2) {
-                while (position + 8 <= limit) {
-                    val rawL = inputBuffer.getFloat(position).let { if (it.isFinite()) it else 0f }
-                    val rawR = inputBuffer.getFloat(position + 4).let { if (it.isFinite()) it else 0f }
-                    val srcL: Float
-                    val srcR: Float
-                    if (mono) {
-                        val m = (rawL + rawR) * 0.5f
-                        srcL = m
-                        srcR = m
-                    } else {
-                        srcL = rawL
-                        srcR = rawR
+                if (!needsRamp) {
+                    while (position + 8 <= limit) {
+                        val rawL = inputBuffer.getFloat(position).let { if (it.isFinite()) it else 0f }
+                        val rawR = inputBuffer.getFloat(position + 4).let { if (it.isFinite()) it else 0f }
+                        val srcL: Float
+                        val srcR: Float
+                        if (mono) {
+                            val m = (rawL + rawR) * 0.5f
+                            srcL = m
+                            srcR = m
+                        } else {
+                            srcL = rawL
+                            srcR = rawR
+                        }
+                        out.putFloat((srcL * targetL).coerceIn(-1f, 1f))
+                        out.putFloat((srcR * targetR).coerceIn(-1f, 1f))
+                        position += 8
                     }
-                    out.putFloat((srcL * lGain).coerceIn(-1f, 1f))
-                    out.putFloat((srcR * rGain).coerceIn(-1f, 1f))
-                    position += 8
+                } else {
+                    while (position + 8 <= limit) {
+                        curL = stepGain(curL, targetL)
+                        curR = stepGain(curR, targetR)
+                        val rawL = inputBuffer.getFloat(position).let { if (it.isFinite()) it else 0f }
+                        val rawR = inputBuffer.getFloat(position + 4).let { if (it.isFinite()) it else 0f }
+                        val srcL: Float
+                        val srcR: Float
+                        if (mono) {
+                            val m = (rawL + rawR) * 0.5f
+                            srcL = m
+                            srcR = m
+                        } else {
+                            srcL = rawL
+                            srcR = rawR
+                        }
+                        out.putFloat((srcL * curL).coerceIn(-1f, 1f))
+                        out.putFloat((srcR * curR).coerceIn(-1f, 1f))
+                        position += 8
+                    }
                 }
             } else {
-                while (position + 4 <= limit) {
-                    val m = inputBuffer.getFloat(position).let { if (it.isFinite()) it else 0f }
-                    out.putFloat((m * lGain).coerceIn(-1f, 1f))
-                    out.putFloat((m * rGain).coerceIn(-1f, 1f))
-                    position += 4
+                if (!needsRamp) {
+                    while (position + 4 <= limit) {
+                        val m = inputBuffer.getFloat(position).let { if (it.isFinite()) it else 0f }
+                        out.putFloat((m * targetL).coerceIn(-1f, 1f))
+                        out.putFloat((m * targetR).coerceIn(-1f, 1f))
+                        position += 4
+                    }
+                } else {
+                    while (position + 4 <= limit) {
+                        curL = stepGain(curL, targetL)
+                        curR = stepGain(curR, targetR)
+                        val m = inputBuffer.getFloat(position).let { if (it.isFinite()) it else 0f }
+                        out.putFloat((m * curL).coerceIn(-1f, 1f))
+                        out.putFloat((m * curR).coerceIn(-1f, 1f))
+                        position += 4
+                    }
                 }
             }
         }
 
+        currentLeftGain = curL
+        currentRightGain = curR
         inputBuffer.position(position)
         out.flip()
     }
@@ -204,6 +306,9 @@ class DualDeckController(
     private var duckMultiplier: Float = 1.0f
     private var consecutiveErrors: Int = 0
     private var loadQueueJob: Job? = null
+    private var shuffleJob: Job? = null
+    @Volatile
+    private var isReleased: Boolean = false
 
     private val renderersFactory = object : DefaultRenderersFactory(context) {
         override fun buildAudioSink(
@@ -238,6 +343,7 @@ class DualDeckController(
         applyPan(initialChannel)
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
+                if (isReleased) return
                 isPlaying = playing
                 if (playing) {
                     consecutiveErrors = 0
@@ -246,6 +352,7 @@ class DualDeckController(
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                if (isReleased) return
                 if (state == Player.STATE_READY) {
                     consecutiveErrors = 0
                     if (player.duration > 0L) {
@@ -255,8 +362,11 @@ class DualDeckController(
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (isReleased) return
+                val mediaIdLong = mediaItem?.mediaId?.toLongOrNull()
                 val uri = mediaItem?.localConfiguration?.uri
-                val matched = queue.find { it.uri == uri }
+                val matched = (if (mediaIdLong != null) queue.find { it.id == mediaIdLong } else null)
+                    ?: queue.find { it.uri == uri }
                 if (matched != null) {
                     currentSong = matched
                     currentPosition = 0L
@@ -265,6 +375,7 @@ class DualDeckController(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (isReleased) return
                 if (BuildConfig.DEBUG) error.printStackTrace()
                 consecutiveErrors++
                 if (consecutiveErrors <= MAX_CONSECUTIVE_ERRORS &&
@@ -299,6 +410,7 @@ class DualDeckController(
     }
 
     internal fun setDuckingMultiplier(multiplier: Float) {
+        if (isReleased) return
         duckMultiplier = multiplier.coerceIn(0.1f, 1.0f)
         player.volume = (volume * duckMultiplier).coerceIn(0f, 1f)
     }
@@ -323,8 +435,9 @@ class DualDeckController(
         label: String,
         shuffle: Boolean = false
     ) {
-        if (songs.isEmpty()) return
+        if (isReleased || songs.isEmpty()) return
         loadQueueJob?.cancel()
+        shuffleJob?.cancel()
         consecutiveErrors = 0
         originalQueue = songs.toList()
         isShuffleOn = shuffle
@@ -348,12 +461,14 @@ class DualDeckController(
         onPlaybackStateChanged?.invoke(true)
 
         val applyToPlayer: (List<MediaItem>) -> Unit = { mediaItems ->
-            player.setMediaItems(mediaItems, startIdx, 0L)
-            player.repeatMode = if (isRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
-            player.volume = (volume * duckMultiplier).coerceIn(0f, 1f)
-            applyPan(channel)
-            player.prepare()
-            player.play()
+            if (!isReleased) {
+                player.setMediaItems(mediaItems, startIdx, 0L)
+                player.repeatMode = if (isRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
+                player.volume = (volume * duckMultiplier).coerceIn(0f, 1f)
+                applyPan(channel)
+                player.prepare()
+                player.play()
+            }
         }
 
         val scope = engineScope
@@ -370,7 +485,7 @@ class DualDeckController(
     }
 
     fun togglePlayPause() {
-        if (currentSong == null) return
+        if (isReleased || currentSong == null) return
         if (player.isPlaying) {
             player.pause()
             isPlaying = false
@@ -384,7 +499,8 @@ class DualDeckController(
 
     fun pause() {
         loadQueueJob?.cancel()
-        if (player.isPlaying) {
+        shuffleJob?.cancel()
+        if (!isReleased && player.isPlaying) {
             player.pause()
         }
         isPlaying = false
@@ -392,7 +508,7 @@ class DualDeckController(
     }
 
     fun play() {
-        if (currentSong != null && !player.isPlaying) {
+        if (!isReleased && currentSong != null && !player.isPlaying) {
             onPlaybackStateChanged?.invoke(true)
             player.play()
             isPlaying = true
@@ -400,7 +516,7 @@ class DualDeckController(
     }
 
     fun playNext() {
-        if (queue.isEmpty()) return
+        if (isReleased || queue.isEmpty()) return
         if (player.hasNextMediaItem()) {
             player.seekToNextMediaItem()
         } else {
@@ -415,7 +531,7 @@ class DualDeckController(
     }
 
     fun playPrevious() {
-        if (queue.isEmpty()) return
+        if (isReleased || queue.isEmpty()) return
         if (player.currentPosition > 3000L || !player.hasPreviousMediaItem()) {
             player.seekTo(0L)
             currentPosition = 0L
@@ -431,6 +547,7 @@ class DualDeckController(
     }
 
     fun seekTo(positionMs: Long) {
+        if (isReleased) return
         val clamped = positionMs.coerceIn(0L, duration.coerceAtLeast(1L))
         currentPosition = clamped
         player.seekTo(clamped)
@@ -439,20 +556,26 @@ class DualDeckController(
     fun updateVolume(newVol: Float) {
         val clamped = newVol.coerceIn(0f, 1f)
         volume = clamped
-        player.volume = (clamped * duckMultiplier).coerceIn(0f, 1f)
+        if (!isReleased) {
+            player.volume = (clamped * duckMultiplier).coerceIn(0f, 1f)
+        }
     }
 
     fun toggleRepeatOne() {
         isRepeatOne = !isRepeatOne
-        player.repeatMode = if (isRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
+        if (!isReleased) {
+            player.repeatMode = if (isRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
+        }
     }
 
     fun toggleShuffle() {
+        if (isReleased) return
         val active = currentSong ?: return
         if (queue.size <= 1) {
             isShuffleOn = !isShuffleOn
             return
         }
+        shuffleJob?.cancel()
         isShuffleOn = !isShuffleOn
         val newQueue = if (isShuffleOn) {
             val rest = originalQueue.filter { it.id != active.id }.shuffled()
@@ -461,39 +584,59 @@ class DualDeckController(
             if (originalQueue.any { it.id == active.id }) originalQueue else queue.toList()
         }
         val newCurIdx = newQueue.indexOfFirst { it.id == active.id }.coerceAtLeast(0)
-        val oldCurIdx = player.currentMediaItemIndex
-        val wasPlaying = player.isPlaying
-
-        try {
-            if (oldCurIdx in 0 until player.mediaItemCount) {
-                if (oldCurIdx + 1 < player.mediaItemCount) {
-                    player.removeMediaItems(oldCurIdx + 1, player.mediaItemCount)
-                }
-                if (oldCurIdx > 0) {
-                    player.removeMediaItems(0, oldCurIdx)
-                }
-                val beforeItems = newQueue.subList(0, newCurIdx).map { buildMediaItem(it) }
-                val afterItems = newQueue.subList(newCurIdx + 1, newQueue.size).map { buildMediaItem(it) }
-                if (beforeItems.isNotEmpty()) player.addMediaItems(0, beforeItems)
-                if (afterItems.isNotEmpty()) player.addMediaItems(afterItems)
-            }
-            if (wasPlaying && !player.isPlaying) player.play()
-        } catch (_: Exception) {}
 
         queue.clear()
         queue.addAll(newQueue)
+
+        val applyReorder: (List<MediaItem>, List<MediaItem>) -> Unit = { beforeItems, afterItems ->
+            if (!isReleased && currentSong?.id == active.id) {
+                val oldCurIdx = player.currentMediaItemIndex
+                val wasPlaying = player.isPlaying
+                try {
+                    if (oldCurIdx in 0 until player.mediaItemCount) {
+                        if (oldCurIdx + 1 < player.mediaItemCount) {
+                            player.removeMediaItems(oldCurIdx + 1, player.mediaItemCount)
+                        }
+                        if (oldCurIdx > 0) {
+                            player.removeMediaItems(0, oldCurIdx)
+                        }
+                        if (beforeItems.isNotEmpty()) player.addMediaItems(0, beforeItems)
+                        if (afterItems.isNotEmpty()) player.addMediaItems(afterItems)
+                    }
+                    if (wasPlaying && !player.isPlaying) player.play()
+                } catch (_: Exception) {}
+            }
+        }
+
+        val scope = engineScope
+        if (scope != null && newQueue.size > LARGE_QUEUE_ASYNC_THRESHOLD) {
+            shuffleJob = scope.launch(Dispatchers.Default) {
+                val beforeItems = newQueue.subList(0, newCurIdx).map { buildMediaItem(it) }
+                val afterItems = newQueue.subList(newCurIdx + 1, newQueue.size).map { buildMediaItem(it) }
+                withContext(Dispatchers.Main.immediate) {
+                    applyReorder(beforeItems, afterItems)
+                }
+            }
+        } else {
+            val beforeItems = newQueue.subList(0, newCurIdx).map { buildMediaItem(it) }
+            val afterItems = newQueue.subList(newCurIdx + 1, newQueue.size).map { buildMediaItem(it) }
+            applyReorder(beforeItems, afterItems)
+        }
     }
 
     fun syncPosition() {
-        if (player.isPlaying) {
+        if (!isReleased && player.isPlaying) {
             currentPosition = player.currentPosition.coerceAtLeast(0L)
             if (player.duration > 0L) duration = player.duration
         }
     }
 
     fun release() {
+        isReleased = true
         loadQueueJob?.cancel()
         loadQueueJob = null
+        shuffleJob?.cancel()
+        shuffleJob = null
         try {
             player.stop()
             player.release()
@@ -525,42 +668,53 @@ object DualListenEngine {
     private var hasAudioFocus: Boolean = false
     private var shouldResumeTopAfterFocusLoss: Boolean = false
     private var shouldResumeBottomAfterFocusLoss: Boolean = false
+    private var isRestoringFocusPlayback: Boolean = false
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         mainHandler.post {
+            val t = topDeck
+            val b = bottomDeck
+            if (t == null && b == null) return@post
+
             when (focusChange) {
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                    val t = topDeck
-                    val b = bottomDeck
                     shouldResumeTopAfterFocusLoss = t?.isPlaying == true || t?.player?.isPlaying == true
                     shouldResumeBottomAfterFocusLoss = b?.isPlaying == true || b?.player?.isPlaying == true
                     t?.pause()
                     b?.pause()
                 }
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                    topDeck?.setDuckingMultiplier(0.25f)
-                    bottomDeck?.setDuckingMultiplier(0.25f)
+                    t?.setDuckingMultiplier(0.25f)
+                    b?.setDuckingMultiplier(0.25f)
                 }
                 AudioManager.AUDIOFOCUS_GAIN -> {
-                    topDeck?.setDuckingMultiplier(1.0f)
-                    bottomDeck?.setDuckingMultiplier(1.0f)
-                    if (shouldResumeTopAfterFocusLoss) {
-                        shouldResumeTopAfterFocusLoss = false
-                        topDeck?.play()
-                    }
-                    if (shouldResumeBottomAfterFocusLoss) {
-                        shouldResumeBottomAfterFocusLoss = false
-                        bottomDeck?.play()
+                    hasAudioFocus = true
+                    t?.setDuckingMultiplier(1.0f)
+                    b?.setDuckingMultiplier(1.0f)
+
+                    val resumeTop = shouldResumeTopAfterFocusLoss
+                    val resumeBottom = shouldResumeBottomAfterFocusLoss
+                    shouldResumeTopAfterFocusLoss = false
+                    shouldResumeBottomAfterFocusLoss = false
+
+                    if (resumeTop || resumeBottom) {
+                        isRestoringFocusPlayback = true
+                        try {
+                            if (resumeTop) t?.play()
+                            if (resumeBottom) b?.play()
+                        } finally {
+                            isRestoringFocusPlayback = false
+                        }
                     }
                 }
                 AudioManager.AUDIOFOCUS_LOSS -> {
                     shouldResumeTopAfterFocusLoss = false
                     shouldResumeBottomAfterFocusLoss = false
                     hasAudioFocus = false
-                    topDeck?.setDuckingMultiplier(1.0f)
-                    bottomDeck?.setDuckingMultiplier(1.0f)
-                    topDeck?.pause()
-                    bottomDeck?.pause()
+                    t?.setDuckingMultiplier(1.0f)
+                    b?.setDuckingMultiplier(1.0f)
+                    t?.pause()
+                    b?.pause()
                     stopTicker()
                 }
             }
@@ -627,8 +781,10 @@ object DualListenEngine {
 
     private fun handleDeckStateChanged(startedPlaying: Boolean) {
         if (startedPlaying) {
-            shouldResumeTopAfterFocusLoss = false
-            shouldResumeBottomAfterFocusLoss = false
+            if (!isRestoringFocusPlayback) {
+                shouldResumeTopAfterFocusLoss = false
+                shouldResumeBottomAfterFocusLoss = false
+            }
             requestDualAudioFocus()
             startTicker()
         } else {
@@ -723,6 +879,8 @@ object DualListenEngine {
     fun releaseAll() {
         shouldResumeTopAfterFocusLoss = false
         shouldResumeBottomAfterFocusLoss = false
+        isRestoringFocusPlayback = false
+        mainHandler.removeCallbacksAndMessages(null)
         stopTicker()
         abandonDualAudioFocus()
         topDeck?.release()

@@ -67,7 +67,25 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlin.math.tanh
+
+// Hoisted shapes & DSP helpers (zero per-frame allocations)
+private val EffectsCardShape22 = RoundedCornerShape(22.dp)
+private val EffectsChipShape12 = RoundedCornerShape(12.dp)
+private val EffectsPillShape10 = RoundedCornerShape(10.dp)
+
+private const val DSP_RAMP_STEP = 1f / 256f
+
+private inline fun fastTanh(x: Float): Float {
+    if (x >= 3f) return 1f
+    if (x <= -3f) return -1f
+    val x2 = x * x
+    return x * (27f + x2) / (27f + 9f * x2)
+}
+
+private inline fun stepRamp(current: Float, target: Float, step: Float = DSP_RAMP_STEP): Float {
+    val diff = target - current
+    return if (abs(diff) <= step) target else current + if (diff > 0f) step else -step
+}
 
 // =========================================================================
 // 📌 PHASE 3: PRO STUDIO EQUALIZER DATA MODELS & BIQUAD DSP ENGINE
@@ -329,6 +347,11 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
     private var channelCount: Int = 2
     private var encoding: Int = C.ENCODING_PCM_16BIT
 
+    // Smooth click-free bypass & preamp ramping
+    private var currentMix: Float = 0f
+    private var currentPreamp: Float = 1.0f
+    private var filtersDirty: Boolean = false
+
     private val graphicFilters = Array(10) { BiquadFilter() }
     private val graphicGainsDb = FloatArray(10) { 0f }
 
@@ -423,13 +446,22 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
         sampleRateHz = inputAudioFormat.sampleRate.coerceAtLeast(8000)
         channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
         encoding = inputAudioFormat.encoding
+        currentMix = if (enabled) 1f else 0f
+        currentPreamp = preampGainLinear
         rebuildAllFilters()
         return inputAudioFormat
     }
 
-    override fun onFlush() {
+    private fun resetFilters() {
         for (f in graphicFilters) f.reset()
         for (f in parametricFilters) f.reset()
+        filtersDirty = false
+    }
+
+    override fun onFlush() {
+        resetFilters()
+        currentMix = if (enabled) 1f else 0f
+        currentPreamp = preampGainLinear
         peakLinear = 0f
         isClipping = false
         clipHoldSamples = 0
@@ -439,11 +471,11 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
         onFlush()
     }
 
-    private fun softKneeLimit(x: Float): Float {
+    private inline fun softKneeLimit(x: Float): Float {
         val ax = abs(x)
         if (ax <= 0.85f) return x
         val excess = (ax - 0.85f) / 0.15f
-        val limited = 0.85f + 0.145f * tanh(excess.toDouble()).toFloat()
+        val limited = 0.85f + 0.145f * fastTanh(excess)
         return if (x >= 0f) limited else -limited
     }
 
@@ -452,15 +484,21 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val out = replaceOutputBuffer(remaining)
-        if (!enabled) {
+        val targetMix = if (enabled) 1f else 0f
+        if (targetMix == 0f && currentMix == 0f) {
+            if (filtersDirty) resetFilters()
+            currentPreamp = preampGainLinear
             out.put(inputBuffer)
             out.flip()
-            peakLinear *= 0.85f
+            peakLinear = if (peakLinear < 0.001f) 0f else peakLinear * 0.85f
             isClipping = false
             return
         }
 
-        val preamp = preampGainLinear
+        filtersDirty = true
+        val targetPreamp = preampGainLinear
+        var curMix = currentMix
+        var curPreamp = currentPreamp
         val useLimiter = limiterEnabled
         val isGraphic = mode == ProEqMode.GRAPHIC_10
         var blockPeak = 0f
@@ -471,9 +509,14 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
             val frames = remaining / (2 * channelCount)
             processedFrames = frames
             for (frame in 0 until frames) {
+                if (curMix != targetMix) curMix = stepRamp(curMix, targetMix)
+                if (curPreamp != targetPreamp) curPreamp = stepRamp(curPreamp, targetPreamp, 0.008f)
+
                 if (channelCount >= 2) {
-                    var l = (inputBuffer.short / 32768f) * preamp
-                    var r = (inputBuffer.short / 32768f) * preamp
+                    val dryL = inputBuffer.short / 32768f
+                    val dryR = inputBuffer.short / 32768f
+                    var l = dryL * curPreamp
+                    var r = dryR * curPreamp
 
                     if (isGraphic) {
                         for (b in 0 until 10) {
@@ -491,6 +534,11 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
                                 r = f.processRight(r)
                             }
                         }
+                    }
+
+                    if (curMix < 1f) {
+                        l = dryL + (l - dryL) * curMix
+                        r = dryR + (r - dryR) * curMix
                     }
 
                     val rawMax = maxOf(abs(l), abs(r))
@@ -512,7 +560,8 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
                         out.putShort(inputBuffer.short)
                     }
                 } else {
-                    var m = (inputBuffer.short / 32768f) * preamp
+                    val dryM = inputBuffer.short / 32768f
+                    var m = dryM * curPreamp
                     if (isGraphic) {
                         for (b in 0 until 10) {
                             val f = graphicFilters[b]
@@ -523,6 +572,9 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
                             val f = parametricFilters[b]
                             if (!f.isBypass) m = f.processLeft(m)
                         }
+                    }
+                    if (curMix < 1f) {
+                        m = dryM + (m - dryM) * curMix
                     }
                     val rawMax = abs(m)
                     if (rawMax > blockPeak) blockPeak = rawMax
@@ -535,9 +587,14 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
             val frames = remaining / (4 * channelCount)
             processedFrames = frames
             for (frame in 0 until frames) {
+                if (curMix != targetMix) curMix = stepRamp(curMix, targetMix)
+                if (curPreamp != targetPreamp) curPreamp = stepRamp(curPreamp, targetPreamp, 0.008f)
+
                 if (channelCount >= 2) {
-                    var l = inputBuffer.float * preamp
-                    var r = inputBuffer.float * preamp
+                    val dryL = inputBuffer.float
+                    val dryR = inputBuffer.float
+                    var l = dryL * curPreamp
+                    var r = dryR * curPreamp
 
                     if (isGraphic) {
                         for (b in 0 until 10) {
@@ -555,6 +612,11 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
                                 r = f.processRight(r)
                             }
                         }
+                    }
+
+                    if (curMix < 1f) {
+                        l = dryL + (l - dryL) * curMix
+                        r = dryR + (r - dryR) * curMix
                     }
 
                     val rawMax = maxOf(abs(l), abs(r))
@@ -575,7 +637,8 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
                         out.putFloat(inputBuffer.float)
                     }
                 } else {
-                    var m = inputBuffer.float * preamp
+                    val dryM = inputBuffer.float
+                    var m = dryM * curPreamp
                     if (isGraphic) {
                         for (b in 0 until 10) {
                             val f = graphicFilters[b]
@@ -587,6 +650,9 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
                             if (!f.isBypass) m = f.processLeft(m)
                         }
                     }
+                    if (curMix < 1f) {
+                        m = dryM + (m - dryM) * curMix
+                    }
                     val rawMax = abs(m)
                     if (rawMax > blockPeak) blockPeak = rawMax
                     if (rawMax > 0.96f) clippedThisBlock = true
@@ -594,6 +660,12 @@ class ProEqualizerAudioProcessor : BaseAudioProcessor() {
                     out.putFloat(m)
                 }
             }
+        }
+
+        currentMix = curMix
+        currentPreamp = curPreamp
+        if (targetMix == 0f && curMix == 0f && filtersDirty) {
+            resetFilters()
         }
 
         peakLinear = (peakLinear * 0.72f + blockPeak * 0.28f).coerceIn(0f, 1.5f)
@@ -698,6 +770,11 @@ class VisualizerAudioProcessor : BaseAudioProcessor() {
                 midEnergy = midEnergy * 0.70f + rawMid * 0.30f
                 overallEnergy = overallEnergy * 0.68f + rawTotal * 0.32f
             }
+        } else if (bassEnergy != 0f || midEnergy != 0f || overallEnergy != 0f || lpState != 0f) {
+            lpState = 0f
+            bassEnergy = 0f
+            midEnergy = 0f
+            overallEnergy = 0f
         }
 
         val out = replaceOutputBuffer(remaining)
@@ -707,7 +784,7 @@ class VisualizerAudioProcessor : BaseAudioProcessor() {
 }
 
 // =========================================================================
-// 📌 SPATIAL 3D AUDIO PROCESSOR (360° Orbit / Pendulum / Stage Front)
+// 📌 SPATIAL 3D AUDIO PROCESSOR (Trig-Free Phasor + Click-Free Ramp)
 // =========================================================================
 
 @UnstableApi
@@ -721,7 +798,17 @@ class Spatial3DAudioProcessor : BaseAudioProcessor() {
     private var sampleRate: Int = 44100
     private var channelCount: Int = 2
     private var encoding: Int = C.ENCODING_PCM_16BIT
-    private var phase: Double = 0.0
+
+    // Unit-circle phasor state (eliminates per-sample sin()/cos() calls)
+    private var phasorCos: Double = 1.0
+    private var phasorSin: Double = 0.0
+    private var cachedSpeedHz: Float = -1f
+    private var cachedSampleRate: Int = -1
+    private var cosInc: Double = 1.0
+    private var sinInc: Double = 0.0
+
+    // Click-free enable & depth ramping
+    private var currentDepth: Float = 0f
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
@@ -732,11 +819,36 @@ class Spatial3DAudioProcessor : BaseAudioProcessor() {
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
         channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
         encoding = inputAudioFormat.encoding
+        currentDepth = computeTargetDepth()
+        updatePhasorIncrementIfNeeded()
         return inputAudioFormat
     }
 
     override fun onFlush() {
-        phase = 0.0
+        phasorCos = 1.0
+        phasorSin = 0.0
+        currentDepth = computeTargetDepth()
+    }
+
+    override fun onReset() {
+        onFlush()
+    }
+
+    private fun computeTargetDepth(): Float {
+        if (!enabled) return 0f
+        val base = depth.coerceIn(0.05f, 1.0f)
+        return if (pattern == SpatialPattern.STAGE_FRONT) base * 0.48f else base
+    }
+
+    private fun updatePhasorIncrementIfNeeded() {
+        val spd = speedHz.coerceIn(0.05f, 0.50f)
+        if (spd != cachedSpeedHz || sampleRate != cachedSampleRate) {
+            val phaseInc = (2.0 * PI * spd) / sampleRate
+            cosInc = cos(phaseInc)
+            sinInc = sin(phaseInc)
+            cachedSpeedHz = spd
+            cachedSampleRate = sampleRate
+        }
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -744,26 +856,29 @@ class Spatial3DAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val out = replaceOutputBuffer(remaining)
-        if (!enabled || channelCount < 2) {
+        val targetDepth = computeTargetDepth()
+        if (channelCount < 2 || (targetDepth == 0f && currentDepth == 0f)) {
             out.put(inputBuffer)
             out.flip()
             return
         }
 
-        val phaseInc = (2.0 * PI * speedHz) / sampleRate
-        val activePattern = pattern
-        val effectiveDepth = when (activePattern) {
-            SpatialPattern.STAGE_FRONT -> depth.coerceIn(0.05f, 1.0f) * 0.48f
-            else -> depth.coerceIn(0.05f, 1.0f)
-        }
+        updatePhasorIncrementIfNeeded()
+        val isOrbit = pattern == SpatialPattern.ORBIT_360
+        var pCos = phasorCos
+        var pSin = phasorSin
+        val cInc = cosInc
+        val sInc = sinInc
+        var curDepth = currentDepth
 
         if (encoding == C.ENCODING_PCM_16BIT) {
             val frames = remaining / (2 * channelCount)
             for (i in 0 until frames) {
-                val sinP = sin(phase).toFloat()
-                val pan = sinP * effectiveDepth
-                val frontBack = if (activePattern == SpatialPattern.ORBIT_360) {
-                    1.0f - ((1.0f - cos(phase).toFloat()) * 0.09f * effectiveDepth)
+                if (curDepth != targetDepth) curDepth = stepRamp(curDepth, targetDepth)
+                val sinP = pSin.toFloat()
+                val pan = sinP * curDepth
+                val frontBack = if (isOrbit) {
+                    1.0f - ((1.0f - pCos.toFloat()) * 0.09f * curDepth)
                 } else {
                     1.0f
                 }
@@ -776,16 +891,19 @@ class Spatial3DAudioProcessor : BaseAudioProcessor() {
                 out.putShort(r)
                 for (c in 2 until channelCount) out.putShort(inputBuffer.short)
 
-                phase += phaseInc
-                if (phase >= 2.0 * PI) phase -= 2.0 * PI
+                val nextCos = pCos * cInc - pSin * sInc
+                val nextSin = pSin * cInc + pCos * sInc
+                pCos = nextCos
+                pSin = nextSin
             }
         } else if (encoding == C.ENCODING_PCM_FLOAT) {
             val frames = remaining / (4 * channelCount)
             for (i in 0 until frames) {
-                val sinP = sin(phase).toFloat()
-                val pan = sinP * effectiveDepth
-                val frontBack = if (activePattern == SpatialPattern.ORBIT_360) {
-                    1.0f - ((1.0f - cos(phase).toFloat()) * 0.09f * effectiveDepth)
+                if (curDepth != targetDepth) curDepth = stepRamp(curDepth, targetDepth)
+                val sinP = pSin.toFloat()
+                val pan = sinP * curDepth
+                val frontBack = if (isOrbit) {
+                    1.0f - ((1.0f - pCos.toFloat()) * 0.09f * curDepth)
                 } else {
                     1.0f
                 }
@@ -796,17 +914,30 @@ class Spatial3DAudioProcessor : BaseAudioProcessor() {
                 out.putFloat((inputBuffer.float * rightGain).coerceIn(-1f, 1f))
                 for (c in 2 until channelCount) out.putFloat(inputBuffer.float)
 
-                phase += phaseInc
-                if (phase >= 2.0 * PI) phase -= 2.0 * PI
+                val nextCos = pCos * cInc - pSin * sInc
+                val nextSin = pSin * cInc + pCos * sInc
+                pCos = nextCos
+                pSin = nextSin
             }
         }
+
+        // Renormalize phasor once per buffer so amplitude never drifts
+        val mag = hypot(pCos, pSin)
+        if (mag > 1e-9 && mag.isFinite()) {
+            phasorCos = pCos / mag
+            phasorSin = pSin / mag
+        } else {
+            phasorCos = 1.0
+            phasorSin = 0.0
+        }
+        currentDepth = curDepth
 
         out.flip()
     }
 }
 
 // =========================================================================
-// 📌 LO-FI CHILL AUDIO PROCESSOR (Variable Tape Warmth + Subtle Vinyl Crackle)
+// 📌 LO-FI CHILL AUDIO PROCESSOR (Fast Saturation + Click-Free Ramp)
 // =========================================================================
 
 @UnstableApi
@@ -822,6 +953,7 @@ class LofiAudioProcessor : BaseAudioProcessor() {
     private var lpL: Float = 0f
     private var lpR: Float = 0f
     private var rngState: Int = 0x5A3C9E17
+    private var currentMix: Float = 0f
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
@@ -832,12 +964,18 @@ class LofiAudioProcessor : BaseAudioProcessor() {
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
         encoding = inputAudioFormat.encoding
         channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
+        currentMix = if (enabled) 1f else 0f
         return inputAudioFormat
     }
 
     override fun onFlush() {
         lpL = 0f
         lpR = 0f
+        currentMix = if (enabled) 1f else 0f
+    }
+
+    override fun onReset() {
+        onFlush()
     }
 
     private fun nextVinylNoise(): Float {
@@ -856,7 +994,12 @@ class LofiAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val out = replaceOutputBuffer(remaining)
-        if (!enabled) {
+        val targetMix = if (enabled) 1f else 0f
+        if (targetMix == 0f && currentMix == 0f) {
+            if (lpL != 0f || lpR != 0f) {
+                lpL = 0f
+                lpR = 0f
+            }
             out.put(inputBuffer)
             out.flip()
             return
@@ -869,57 +1012,71 @@ class LofiAudioProcessor : BaseAudioProcessor() {
         val alpha = (dt / (rc + dt)).toFloat().coerceIn(0.05f, 0.96f)
         val bypassFilter = cutoffHz >= 11800f
         val addCrackle = vinylCrackleEnabled
+        var curMix = currentMix
 
         if (encoding == C.ENCODING_PCM_16BIT) {
             val frames = remaining / (2 * channelCount)
             for (i in 0 until frames) {
+                if (curMix != targetMix) curMix = stepRamp(curMix, targetMix)
                 val crackle = if (addCrackle) nextVinylNoise() else 0f
                 if (channelCount >= 2) {
                     val rawL = inputBuffer.short / 32768f
                     val rawR = inputBuffer.short / 32768f
                     val filtL = if (bypassFilter) rawL else { lpL += alpha * (rawL - lpL); lpL }
                     val filtR = if (bypassFilter) rawR else { lpR += alpha * (rawR - lpR); lpR }
-                    val warmL = tanh(((filtL + crackle) * 1.12f).toDouble()).toFloat()
-                    val warmR = tanh(((filtR + crackle) * 1.12f).toDouble()).toFloat()
-                    out.putShort((warmL * 32767f).toInt().coerceIn(-32768, 32767).toShort())
-                    out.putShort((warmR * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+                    val wetL = fastTanh((filtL + crackle) * 1.12f)
+                    val wetR = fastTanh((filtR + crackle) * 1.12f)
+                    val outL = if (curMix < 1f) rawL + (wetL - rawL) * curMix else wetL
+                    val outR = if (curMix < 1f) rawR + (wetR - rawR) * curMix else wetR
+                    out.putShort((outL * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+                    out.putShort((outR * 32767f).toInt().coerceIn(-32768, 32767).toShort())
                     for (c in 2 until channelCount) out.putShort(inputBuffer.short)
                 } else {
                     val rawM = inputBuffer.short / 32768f
                     val filtM = if (bypassFilter) rawM else { lpL += alpha * (rawM - lpL); lpL }
-                    val warmM = tanh(((filtM + crackle) * 1.12f).toDouble()).toFloat()
-                    out.putShort((warmM * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+                    val wetM = fastTanh((filtM + crackle) * 1.12f)
+                    val outM = if (curMix < 1f) rawM + (wetM - rawM) * curMix else wetM
+                    out.putShort((outM * 32767f).toInt().coerceIn(-32768, 32767).toShort())
                 }
             }
         } else if (encoding == C.ENCODING_PCM_FLOAT) {
             val frames = remaining / (4 * channelCount)
             for (i in 0 until frames) {
+                if (curMix != targetMix) curMix = stepRamp(curMix, targetMix)
                 val crackle = if (addCrackle) nextVinylNoise() else 0f
                 if (channelCount >= 2) {
                     val rawL = inputBuffer.float
                     val rawR = inputBuffer.float
                     val filtL = if (bypassFilter) rawL else { lpL += alpha * (rawL - lpL); lpL }
                     val filtR = if (bypassFilter) rawR else { lpR += alpha * (rawR - lpR); lpR }
-                    out.putFloat(tanh(((filtL + crackle) * 1.12f).toDouble()).toFloat())
-                    out.putFloat(tanh(((filtR + crackle) * 1.12f).toDouble()).toFloat())
+                    val wetL = fastTanh((filtL + crackle) * 1.12f)
+                    val wetR = fastTanh((filtR + crackle) * 1.12f)
+                    out.putFloat(if (curMix < 1f) rawL + (wetL - rawL) * curMix else wetL)
+                    out.putFloat(if (curMix < 1f) rawR + (wetR - rawR) * curMix else wetR)
                     for (c in 2 until channelCount) out.putFloat(inputBuffer.float)
                 } else {
                     val rawM = inputBuffer.float
                     val filtM = if (bypassFilter) rawM else { lpL += alpha * (rawM - lpL); lpL }
-                    out.putFloat(tanh(((filtM + crackle) * 1.12f).toDouble()).toFloat())
+                    val wetM = fastTanh((filtM + crackle) * 1.12f)
+                    out.putFloat(if (curMix < 1f) rawM + (wetM - rawM) * curMix else wetM)
                 }
             }
         }
 
+        currentMix = curMix
         if (!lpL.isFinite() || abs(lpL) < 1e-18f) lpL = 0f
         if (!lpR.isFinite() || abs(lpR) < 1e-18f) lpR = 0f
+        if (targetMix == 0f && curMix == 0f) {
+            lpL = 0f
+            lpR = 0f
+        }
 
         out.flip()
     }
 }
 
 // =========================================================================
-// 📌 LIVE REAL-TIME SCHROEDER REVERB PROCESSOR (Room / Hall / Cave / Lo-Fi)
+// 📌 LIVE REAL-TIME SCHROEDER REVERB PROCESSOR (Tail-Safe + Zero Realloc)
 // =========================================================================
 
 @UnstableApi
@@ -929,6 +1086,7 @@ class LiveReverbAudioProcessor : BaseAudioProcessor() {
     @Volatile var wetMix: Float = 0.28f
 
     private var sampleRate: Int = 44100
+    private var allocatedSampleRate: Int = -1
     private var channelCount: Int = 2
     private var encoding: Int = C.ENCODING_PCM_16BIT
 
@@ -939,7 +1097,16 @@ class LiveReverbAudioProcessor : BaseAudioProcessor() {
     private val lpL = FloatArray(4)
     private val lpR = FloatArray(4)
 
-    private fun allocateDelayLines(sr: Int) {
+    // Smooth wet ramp + stale tail guard so re-enabling never blasts old-song audio
+    private var currentWet: Float = 0f
+    private var lastActivePreset: StudioReverbPreset = StudioReverbPreset.ROOM
+    private var delayLinesDirty: Boolean = false
+
+    private fun ensureDelayLines(sr: Int) {
+        if (allocatedSampleRate == sr && combsL.size == 4 && combsR.size == 4) {
+            if (delayLinesDirty) clearDelayLines()
+            return
+        }
         val scale = sr / 44100f
         val delaysL = intArrayOf(
             (1116 * scale).toInt().coerceAtLeast(64),
@@ -955,6 +1122,7 @@ class LiveReverbAudioProcessor : BaseAudioProcessor() {
         )
         combsL = Array(4) { FloatArray(delaysL[it]) }
         combsR = Array(4) { FloatArray(delaysR[it]) }
+        allocatedSampleRate = sr
         clearDelayLines()
     }
 
@@ -965,6 +1133,7 @@ class LiveReverbAudioProcessor : BaseAudioProcessor() {
         idxR.fill(0)
         lpL.fill(0f)
         lpR.fill(0f)
+        delayLinesDirty = false
     }
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
@@ -976,16 +1145,18 @@ class LiveReverbAudioProcessor : BaseAudioProcessor() {
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
         channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
         encoding = inputAudioFormat.encoding
-        allocateDelayLines(sampleRate)
+        ensureDelayLines(sampleRate)
+        currentWet = if (preset == StudioReverbPreset.NONE) 0f else wetMix.coerceIn(0f, 0.80f)
         return inputAudioFormat
     }
 
     override fun onFlush() {
         clearDelayLines()
+        currentWet = if (preset == StudioReverbPreset.NONE) 0f else wetMix.coerceIn(0f, 0.80f)
     }
 
     override fun onReset() {
-        clearDelayLines()
+        onFlush()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -994,20 +1165,31 @@ class LiveReverbAudioProcessor : BaseAudioProcessor() {
 
         val out = replaceOutputBuffer(remaining)
         val activePreset = preset
-        val wet = wetMix.coerceIn(0f, 0.80f)
-        if (activePreset == StudioReverbPreset.NONE || wet < 0.01f || combsL.size != 4) {
+        if (activePreset != StudioReverbPreset.NONE) {
+            lastActivePreset = activePreset
+        }
+        val targetWet = if (activePreset == StudioReverbPreset.NONE) 0f else wetMix.coerceIn(0f, 0.80f)
+
+        if ((targetWet < 0.005f && currentWet < 0.005f) || combsL.size != 4) {
+            currentWet = 0f
+            if (delayLinesDirty) clearDelayLines()
             out.put(inputBuffer)
             out.flip()
             return
         }
 
-        val fb = activePreset.roomFeedback
-        val damp = activePreset.damping
-        val dry = 1f - (wet * 0.42f)
+        delayLinesDirty = true
+        val effectivePreset = if (activePreset != StudioReverbPreset.NONE) activePreset else lastActivePreset
+        val fb = effectivePreset.roomFeedback
+        val damp = effectivePreset.damping
+        var curWet = currentWet
 
         if (encoding == C.ENCODING_PCM_16BIT) {
             val frames = remaining / (2 * channelCount)
             for (f in 0 until frames) {
+                if (curWet != targetWet) curWet = stepRamp(curWet, targetWet)
+                val dry = 1f - (curWet * 0.42f)
+
                 if (channelCount >= 2) {
                     val inL = inputBuffer.short / 32768f
                     val inR = inputBuffer.short / 32768f
@@ -1035,8 +1217,8 @@ class LiveReverbAudioProcessor : BaseAudioProcessor() {
                         accR += dR
                     }
 
-                    val outL = (inL * dry + (accL * 0.25f) * wet).coerceIn(-1f, 1f)
-                    val outR = (inR * dry + (accR * 0.25f) * wet).coerceIn(-1f, 1f)
+                    val outL = (inL * dry + (accL * 0.25f) * curWet).coerceIn(-1f, 1f)
+                    val outR = (inR * dry + (accR * 0.25f) * curWet).coerceIn(-1f, 1f)
                     out.putShort((outL * 32767f).toInt().coerceIn(-32768, 32767).toShort())
                     out.putShort((outR * 32767f).toInt().coerceIn(-32768, 32767).toShort())
                     for (c in 2 until channelCount) out.putShort(inputBuffer.short)
@@ -1053,13 +1235,16 @@ class LiveReverbAudioProcessor : BaseAudioProcessor() {
                         idxL[c] = if (pL + 1 >= bL.size) 0 else pL + 1
                         acc += dL
                     }
-                    val outM = (inM * dry + (acc * 0.25f) * wet).coerceIn(-1f, 1f)
+                    val outM = (inM * dry + (acc * 0.25f) * curWet).coerceIn(-1f, 1f)
                     out.putShort((outM * 32767f).toInt().coerceIn(-32768, 32767).toShort())
                 }
             }
         } else if (encoding == C.ENCODING_PCM_FLOAT) {
             val frames = remaining / (4 * channelCount)
             for (f in 0 until frames) {
+                if (curWet != targetWet) curWet = stepRamp(curWet, targetWet)
+                val dry = 1f - (curWet * 0.42f)
+
                 if (channelCount >= 2) {
                     val inL = inputBuffer.float
                     val inR = inputBuffer.float
@@ -1087,8 +1272,8 @@ class LiveReverbAudioProcessor : BaseAudioProcessor() {
                         accR += dR
                     }
 
-                    out.putFloat((inL * dry + (accL * 0.25f) * wet).coerceIn(-1f, 1f))
-                    out.putFloat((inR * dry + (accR * 0.25f) * wet).coerceIn(-1f, 1f))
+                    out.putFloat((inL * dry + (accL * 0.25f) * curWet).coerceIn(-1f, 1f))
+                    out.putFloat((inR * dry + (accR * 0.25f) * curWet).coerceIn(-1f, 1f))
                     for (c in 2 until channelCount) out.putFloat(inputBuffer.float)
                 } else {
                     val inM = inputBuffer.float
@@ -1103,9 +1288,14 @@ class LiveReverbAudioProcessor : BaseAudioProcessor() {
                         idxL[c] = if (pL + 1 >= bL.size) 0 else pL + 1
                         acc += dL
                     }
-                    out.putFloat((inM * dry + (acc * 0.25f) * wet).coerceIn(-1f, 1f))
+                    out.putFloat((inM * dry + (acc * 0.25f) * curWet).coerceIn(-1f, 1f))
                 }
             }
+        }
+
+        currentWet = curWet
+        if (targetWet == 0f && curWet == 0f && delayLinesDirty) {
+            clearDelayLines()
         }
 
         out.flip()
@@ -1129,6 +1319,11 @@ class StereoFieldAudioProcessor : BaseAudioProcessor() {
     private var envRms: Float = 0.22f
     private var currentGain: Float = 1.0f
 
+    // Click-free parameter ramping
+    private var currentWidth: Float = 1.0f
+    private var currentLeftBalGain: Float = 1.0f
+    private var currentRightBalGain: Float = 1.0f
+
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
             inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
@@ -1137,19 +1332,33 @@ class StereoFieldAudioProcessor : BaseAudioProcessor() {
         }
         channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
         encoding = inputAudioFormat.encoding
+        syncRampTargetsImmediate()
         return inputAudioFormat
+    }
+
+    private fun syncRampTargetsImmediate() {
+        val applyStereo = stereoFieldEnabled
+        currentWidth = if (applyStereo) stereoWidth.coerceIn(0f, 1.6f) else 1.0f
+        val bal = if (applyStereo) balance.coerceIn(-1f, 1f) else 0f
+        currentLeftBalGain = if (bal > 0f) 1f - bal else 1f
+        currentRightBalGain = if (bal < 0f) 1f + bal else 1f
     }
 
     override fun onFlush() {
         envRms = 0.22f
         currentGain = 1.0f
+        syncRampTargetsImmediate()
     }
 
-    private fun softLimit(x: Float): Float {
+    override fun onReset() {
+        onFlush()
+    }
+
+    private inline fun softLimit(x: Float): Float {
         val ax = abs(x)
         if (ax <= 0.86f) return x
         val excess = (ax - 0.86f) / 0.14f
-        val limited = 0.86f + 0.135f * tanh(excess.toDouble()).toFloat()
+        val limited = 0.86f + 0.135f * fastTanh(excess)
         return if (x >= 0f) limited else -limited
     }
 
@@ -1158,32 +1367,53 @@ class StereoFieldAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val out = replaceOutputBuffer(remaining)
-        val applyStereo = stereoFieldEnabled && (abs(stereoWidth - 1.0f) >= 0.01f || abs(balance) >= 0.01f)
+        val applyStereoTarget = stereoFieldEnabled
+        val targetWidth = if (applyStereoTarget) stereoWidth.coerceIn(0f, 1.6f) else 1.0f
+        val bal = if (applyStereoTarget) balance.coerceIn(-1f, 1f) else 0f
+        val targetLeftBal = if (bal > 0f) 1f - bal else 1f
+        val targetRightBal = if (bal < 0f) 1f + bal else 1f
         val applyLoudness = smartLoudnessEnabled
 
-        if (!applyStereo && !applyLoudness) {
+        val stereoActive = abs(targetWidth - 1.0f) >= 0.005f ||
+            abs(currentWidth - 1.0f) >= 0.005f ||
+            abs(targetLeftBal - 1.0f) >= 0.005f ||
+            abs(currentLeftBalGain - 1.0f) >= 0.005f ||
+            abs(targetRightBal - 1.0f) >= 0.005f ||
+            abs(currentRightBalGain - 1.0f) >= 0.005f
+
+        val loudnessRampingOut = !applyLoudness && abs(currentGain - 1.0f) >= 0.004f
+
+        if (!stereoActive && !applyLoudness && !loudnessRampingOut) {
+            currentWidth = 1.0f
+            currentLeftBalGain = 1.0f
+            currentRightBalGain = 1.0f
+            currentGain = 1.0f
+            envRms = 0.22f
             out.put(inputBuffer)
             out.flip()
             return
         }
 
-        val width = if (applyStereo) stereoWidth.coerceIn(0f, 1.6f) else 1.0f
-        val bal = if (applyStereo) balance.coerceIn(-1f, 1f) else 0f
-        val leftBalGain = if (bal > 0f) 1f - bal else 1f
-        val rightBalGain = if (bal < 0f) 1f + bal else 1f
+        var curW = currentWidth
+        var curLBal = currentLeftBalGain
+        var curRBal = currentRightBalGain
 
         if (encoding == C.ENCODING_PCM_16BIT) {
             val frames = remaining / (2 * channelCount)
             for (i in 0 until frames) {
+                if (curW != targetWidth) curW = stepRamp(curW, targetWidth, 0.006f)
+                if (curLBal != targetLeftBal) curLBal = stepRamp(curLBal, targetLeftBal)
+                if (curRBal != targetRightBal) curRBal = stepRamp(curRBal, targetRightBal)
+
                 if (channelCount >= 2) {
                     var l = inputBuffer.short / 32768f
                     var r = inputBuffer.short / 32768f
 
-                    if (applyStereo) {
+                    if (stereoActive) {
                         val mid = (l + r) * 0.5f
-                        val side = (l - r) * 0.5f * width
-                        l = (mid + side) * leftBalGain
-                        r = (mid - side) * rightBalGain
+                        val side = (l - r) * 0.5f * curW
+                        l = (mid + side) * curLBal
+                        r = (mid - side) * curRBal
                     }
 
                     if (applyLoudness) {
@@ -1193,6 +1423,10 @@ class StereoFieldAudioProcessor : BaseAudioProcessor() {
                         val targetGain = if (rms > 0.012f) (0.26f / rms).coerceIn(0.80f, 2.05f) else 1.0f
                         val coeff = if (targetGain < currentGain) 0.012f else 0.0008f
                         currentGain += (targetGain - currentGain) * coeff
+                        l = softLimit(l * currentGain)
+                        r = softLimit(r * currentGain)
+                    } else if (loudnessRampingOut) {
+                        currentGain = stepRamp(currentGain, 1.0f)
                         l = softLimit(l * currentGain)
                         r = softLimit(r * currentGain)
                     } else {
@@ -1212,6 +1446,9 @@ class StereoFieldAudioProcessor : BaseAudioProcessor() {
                         val coeff = if (targetGain < currentGain) 0.012f else 0.0008f
                         currentGain += (targetGain - currentGain) * coeff
                         m = softLimit(m * currentGain)
+                    } else if (loudnessRampingOut) {
+                        currentGain = stepRamp(currentGain, 1.0f)
+                        m = softLimit(m * currentGain)
                     }
                     out.putShort((m * 32767f).toInt().coerceIn(-32768, 32767).toShort())
                 }
@@ -1219,15 +1456,19 @@ class StereoFieldAudioProcessor : BaseAudioProcessor() {
         } else if (encoding == C.ENCODING_PCM_FLOAT) {
             val frames = remaining / (4 * channelCount)
             for (i in 0 until frames) {
+                if (curW != targetWidth) curW = stepRamp(curW, targetWidth, 0.006f)
+                if (curLBal != targetLeftBal) curLBal = stepRamp(curLBal, targetLeftBal)
+                if (curRBal != targetRightBal) curRBal = stepRamp(curRBal, targetRightBal)
+
                 if (channelCount >= 2) {
                     var l = inputBuffer.float
                     var r = inputBuffer.float
 
-                    if (applyStereo) {
+                    if (stereoActive) {
                         val mid = (l + r) * 0.5f
-                        val side = (l - r) * 0.5f * width
-                        l = (mid + side) * leftBalGain
-                        r = (mid - side) * rightBalGain
+                        val side = (l - r) * 0.5f * curW
+                        l = (mid + side) * curLBal
+                        r = (mid - side) * curRBal
                     }
 
                     if (applyLoudness) {
@@ -1237,6 +1478,10 @@ class StereoFieldAudioProcessor : BaseAudioProcessor() {
                         val targetGain = if (rms > 0.012f) (0.26f / rms).coerceIn(0.80f, 2.05f) else 1.0f
                         val coeff = if (targetGain < currentGain) 0.012f else 0.0008f
                         currentGain += (targetGain - currentGain) * coeff
+                        l = softLimit(l * currentGain)
+                        r = softLimit(r * currentGain)
+                    } else if (loudnessRampingOut) {
+                        currentGain = stepRamp(currentGain, 1.0f)
                         l = softLimit(l * currentGain)
                         r = softLimit(r * currentGain)
                     } else {
@@ -1256,12 +1501,18 @@ class StereoFieldAudioProcessor : BaseAudioProcessor() {
                         val coeff = if (targetGain < currentGain) 0.012f else 0.0008f
                         currentGain += (targetGain - currentGain) * coeff
                         m = softLimit(m * currentGain)
+                    } else if (loudnessRampingOut) {
+                        currentGain = stepRamp(currentGain, 1.0f)
+                        m = softLimit(m * currentGain)
                     }
                     out.putFloat(m)
                 }
             }
         }
 
+        currentWidth = curW
+        currentLeftBalGain = curLBal
+        currentRightBalGain = curRBal
         if (!envRms.isFinite()) envRms = 0.22f
         if (!currentGain.isFinite()) currentGain = 1.0f
 
@@ -1378,6 +1629,7 @@ object AudioEffectsManager {
         return count
     }
 
+    @Synchronized
     fun init(context: Context) {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -2155,7 +2407,7 @@ private fun formatOneDecimalKhz(hz: Float): String {
 }
 
 // =========================================================================
-// 📌 CUSTOM AUDIO EFFECTS SETTINGS CARD (Used in SettingsScreen.kt)
+// 📌 CUSTOM AUDIO EFFECTS SETTINGS CARD (Scoped Leaf Blocks for 120Hz/165Hz+)
 // =========================================================================
 
 @UnstableApi
@@ -2169,9 +2421,200 @@ fun AudioEffectsSettingsSection(
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
     val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val dividerColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF0F172A).copy(alpha = 0.08f)
 
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(EffectsCardShape22)
+            .background(cardBg)
+            .border(1.2.dp, glassBorderBrush, EffectsCardShape22)
+            .padding(18.dp)
+    ) {
+        AudioEffectsHeaderRow(
+            manager = manager,
+            isDark = isDark,
+            textColor = textColor,
+            accent = accent
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        AudioVibePresetsStrip(
+            manager = manager,
+            textColor = textColor,
+            accent = accent,
+            accentBorderBrush = accentBorderBrush,
+            glassBorderBrush = glassBorderBrush
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        LiveReverbEffectBlock(
+            manager = manager,
+            isDark = isDark,
+            textColor = textColor,
+            accent = accent,
+            accentBorderBrush = accentBorderBrush,
+            glassBorderBrush = glassBorderBrush
+        )
+
+        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(dividerColor))
+
+        Spatial3DEffectBlock(
+            manager = manager,
+            isDark = isDark,
+            textColor = textColor,
+            accent = accent,
+            accentBorderBrush = accentBorderBrush,
+            glassBorderBrush = glassBorderBrush
+        )
+
+        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(dividerColor))
+
+        LofiEffectBlock(
+            manager = manager,
+            isDark = isDark,
+            textColor = textColor,
+            accent = accent,
+            accentBorderBrush = accentBorderBrush,
+            glassBorderBrush = glassBorderBrush
+        )
+
+        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(dividerColor))
+
+        StereoFieldEffectBlock(
+            manager = manager,
+            isDark = isDark,
+            textColor = textColor,
+            accent = accent
+        )
+
+        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(dividerColor))
+
+        SmartLoudnessEffectBlock(
+            manager = manager,
+            textColor = textColor,
+            accent = accent
+        )
+    }
+}
+
+@UnstableApi
+@Composable
+private fun AudioEffectsHeaderRow(
+    manager: MusicManager,
+    isDark: Boolean,
+    textColor: Color,
+    accent: Color
+) {
+    val activeCount = AudioEffectsManager.activeCustomEffectCount()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Custom Audio Effects", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("By real Melovish DSP engine", color = Color(0xFF64748B), fontSize = 12.sp)
+        }
+        if (activeCount > 0) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(EffectsPillShape10)
+                        .background(accent.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "$activeCount Active",
+                        color = accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(EffectsPillShape10)
+                        .background(if (isDark) Color.White.copy(alpha = 0.08f) else Color(0x120F172A))
+                        .clickable {
+                            manager.triggerHapticFeedback(true)
+                            AudioEffectsManager.resetAllCustomEffects()
+                        }
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Reset",
+                        color = textColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+private fun AudioVibePresetsStrip(
+    manager: MusicManager,
+    textColor: Color,
+    accent: Color,
+    accentBorderBrush: Brush,
+    glassBorderBrush: Brush
+) {
     val vibePresets = remember { AudioVibePreset.values().toList() }
-    val spatialPatterns = remember { SpatialPattern.values().toList() }
+    val activeCount = AudioEffectsManager.activeCustomEffectCount()
+    val selectedVibe = AudioEffectsManager.activeVibePreset.value
+
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(vibePresets, key = { it.name }) { preset ->
+            val isSelected = if (preset == AudioVibePreset.OFF) {
+                activeCount == 0
+            } else {
+                selectedVibe == preset
+            }
+            Box(
+                modifier = Modifier
+                    .clip(EffectsChipShape12)
+                    .background(if (isSelected) accent else Color.Transparent)
+                    .border(
+                        width = 1.1.dp,
+                        brush = if (isSelected) accentBorderBrush else glassBorderBrush,
+                        shape = EffectsChipShape12
+                    )
+                    .clickable {
+                        manager.triggerHapticFeedback(false)
+                        AudioEffectsManager.applyVibePreset(preset)
+                    }
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = preset.label,
+                    color = if (isSelected) Color.White else textColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+private fun LiveReverbEffectBlock(
+    manager: MusicManager,
+    isDark: Boolean,
+    textColor: Color,
+    accent: Color,
+    accentBorderBrush: Brush,
+    glassBorderBrush: Brush
+) {
     val reverbPresets = remember {
         listOf(
             StudioReverbPreset.ROOM,
@@ -2180,561 +2623,509 @@ fun AudioEffectsSettingsSection(
             StudioReverbPreset.LOFI_DREAM
         )
     }
+    val enabled = AudioEffectsManager.isReverbEnabled.value
 
-    val activeCount = AudioEffectsManager.activeCustomEffectCount()
-    val dividerColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF0F172A).copy(alpha = 0.08f)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
-            .padding(18.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        // Header + Active Badge + Reset
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Custom Audio Effects", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text("By real Melovish DSP engine", color = Color(0xFF64748B), fontSize = 12.sp)
+        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text("🏛️", fontSize = 20.sp)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column {
+                Text("Live Reverb", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Real-time room, hall & dream ambience.", color = Color(0xFF64748B), fontSize = 12.sp)
             }
-            if (activeCount > 0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+        }
+        Switch(
+            checked = enabled,
+            onCheckedChange = {
+                manager.triggerHapticFeedback(false)
+                AudioEffectsManager.setReverbEnabled(it)
+            },
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
+        )
+    }
+
+    AnimatedVisibility(
+        visible = enabled,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut()
+    ) {
+        val activePreset = AudioEffectsManager.reverbPreset.value
+        val wetVal = AudioEffectsManager.reverbWetMix.floatValue
+
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(reverbPresets, key = { it.name }) { preset ->
+                    val isSel = activePreset == preset
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(accent.copy(alpha = 0.16f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .clip(EffectsPillShape10)
+                            .background(if (isSel) accent.copy(alpha = 0.18f) else Color.Transparent)
+                            .border(1.dp, if (isSel) accentBorderBrush else glassBorderBrush, EffectsPillShape10)
+                            .clickable {
+                                manager.triggerHapticFeedback(false)
+                                AudioEffectsManager.setReverbPreset(preset)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = "$activeCount Active",
-                            color = accent,
-                            fontSize = 11.sp,
+                            text = preset.label,
+                            color = if (isSel) accent else textColor,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
+                }
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Wet Mix", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Text(
+                        "${(wetVal * 100f).roundToInt()}%",
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                MelovishPillSlider(
+                    value = wetVal,
+                    valueRange = 0.05f..0.75f,
+                    onValueChange = { AudioEffectsManager.setReverbWetMix(it) },
+                    accent = accent,
+                    isDark = isDark,
+                    dotCount = 8
+                )
+            }
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+private fun Spatial3DEffectBlock(
+    manager: MusicManager,
+    isDark: Boolean,
+    textColor: Color,
+    accent: Color,
+    accentBorderBrush: Brush,
+    glassBorderBrush: Brush
+) {
+    val spatialPatterns = remember { SpatialPattern.values().toList() }
+    val enabled = AudioEffectsManager.isSpatial3DEnabled.value
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text("🌌", fontSize = 20.sp)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column {
+                Text("3D Spatial Audio", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Smooth 360° surround panning effect.", color = Color(0xFF64748B), fontSize = 12.sp)
+            }
+        }
+        Switch(
+            checked = enabled,
+            onCheckedChange = {
+                manager.triggerHapticFeedback(false)
+                AudioEffectsManager.setSpatial3D(it)
+            },
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
+        )
+    }
+
+    AnimatedVisibility(
+        visible = enabled,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut()
+    ) {
+        val activePat = AudioEffectsManager.spatialPattern.value
+        val speedVal = AudioEffectsManager.spatialSpeed.floatValue
+        val depthVal = AudioEffectsManager.spatialDepth.floatValue
+
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                spatialPatterns.forEach { pat ->
+                    val isSel = activePat == pat
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isDark) Color.White.copy(alpha = 0.08f) else Color(0x120F172A))
+                            .weight(1f)
+                            .clip(EffectsPillShape10)
+                            .background(if (isSel) accent.copy(alpha = 0.18f) else Color.Transparent)
+                            .border(
+                                1.dp,
+                                if (isSel) accentBorderBrush else glassBorderBrush,
+                                EffectsPillShape10
+                            )
                             .clickable {
-                                manager.triggerHapticFeedback(true)
-                                AudioEffectsManager.resetAllCustomEffects()
+                                manager.triggerHapticFeedback(false)
+                                AudioEffectsManager.setSpatialPattern(pat)
                             }
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Reset",
-                            color = textColor,
+                            text = pat.label,
+                            color = if (isSel) accent else textColor,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Quick Vibe Presets Strip
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(vibePresets, key = { it.name }) { preset ->
-                val isSelected = if (preset == AudioVibePreset.OFF) {
-                    activeCount == 0
-                } else {
-                    AudioEffectsManager.activeVibePreset.value == preset
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Rotation Speed", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Text(
+                        formatTwoDecimalHz(speedVal),
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                MelovishPillSlider(
+                    value = speedVal,
+                    valueRange = 0.05f..0.50f,
+                    onValueChange = { AudioEffectsManager.setSpatialSpeed(it) },
+                    accent = accent,
+                    isDark = isDark,
+                    dotCount = 8
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Orbit Width / Depth", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Text(
+                        "${(depthVal * 100f).roundToInt()}%",
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                MelovishPillSlider(
+                    value = depthVal,
+                    valueRange = 0.10f..1.0f,
+                    onValueChange = { AudioEffectsManager.setSpatialDepth(it) },
+                    accent = accent,
+                    isDark = isDark,
+                    dotCount = 8
+                )
+            }
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+private fun LofiEffectBlock(
+    manager: MusicManager,
+    isDark: Boolean,
+    textColor: Color,
+    accent: Color,
+    accentBorderBrush: Brush,
+    glassBorderBrush: Brush
+) {
+    val enabled = AudioEffectsManager.isLofiEnabled.value
+    val speedVal = AudioEffectsManager.lofiSpeed.floatValue
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text("🌙", fontSize = 20.sp)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column {
+                Text("Lo-Fi Slowed & Warm", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "${formatTwoDecimalX(speedVal)} speed, tape warmth & pitch.",
+                    color = Color(0xFF64748B),
+                    fontSize = 12.sp
+                )
+            }
+        }
+        Switch(
+            checked = enabled,
+            onCheckedChange = {
+                manager.triggerHapticFeedback(false)
+                AudioEffectsManager.setLofiEnabled(it)
+            },
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
+        )
+    }
+
+    AnimatedVisibility(
+        visible = enabled,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut()
+    ) {
+        val pitchVal = AudioEffectsManager.lofiPitch.floatValue
+        val warmthVal = AudioEffectsManager.lofiWarmthHz.floatValue
+        val linked = AudioEffectsManager.isLofiPitchLinked.value
+        val crackle = AudioEffectsManager.isVinylCrackleEnabled.value
+
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Speed", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Text(
+                        formatTwoDecimalX(speedVal),
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                MelovishPillSlider(
+                    value = speedVal,
+                    valueRange = 0.70f..1.30f,
+                    onValueChange = { AudioEffectsManager.setLofiSpeed(it) },
+                    accent = accent,
+                    isDark = isDark,
+                    dotCount = 10
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Pitch", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Text(
+                        formatTwoDecimalX(pitchVal),
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                MelovishPillSlider(
+                    value = pitchVal,
+                    valueRange = 0.75f..1.25f,
+                    onValueChange = { AudioEffectsManager.setLofiPitch(it) },
+                    accent = accent,
+                    isDark = isDark,
+                    dotCount = 10
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Tape Warmth (Low-Pass)", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Text(
+                        formatOneDecimalKhz(warmthVal),
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                MelovishPillSlider(
+                    value = warmthVal,
+                    valueRange = 2000f..12000f,
+                    onValueChange = { AudioEffectsManager.setLofiWarmthHz(it) },
+                    accent = accent,
+                    isDark = isDark,
+                    dotCount = 10
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSelected) accent else Color.Transparent)
-                        .border(
-                            width = 1.1.dp,
-                            brush = if (isSelected) accentBorderBrush else glassBorderBrush,
-                            shape = RoundedCornerShape(12.dp)
-                        )
+                        .weight(1f)
+                        .clip(EffectsPillShape10)
+                        .background(if (linked) accent.copy(alpha = 0.18f) else Color.Transparent)
+                        .border(1.dp, if (linked) accentBorderBrush else glassBorderBrush, EffectsPillShape10)
                         .clickable {
                             manager.triggerHapticFeedback(false)
-                            AudioEffectsManager.applyVibePreset(preset)
+                            AudioEffectsManager.setLofiPitchLinked(!linked)
                         }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = preset.label,
-                        color = if (isSelected) Color.White else textColor,
+                        text = if (linked) "🔗 Pitch Linked" else "🔓 Pitch Free",
+                        color = if (linked) accent else textColor,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(EffectsPillShape10)
+                        .background(if (crackle) accent.copy(alpha = 0.18f) else Color.Transparent)
+                        .border(1.dp, if (crackle) accentBorderBrush else glassBorderBrush, EffectsPillShape10)
+                        .clickable {
+                            manager.triggerHapticFeedback(false)
+                            AudioEffectsManager.setVinylCrackle(!crackle)
+                        }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (crackle) "💿 Vinyl Crackle ON" else "💿 Vinyl Crackle",
+                        color = if (crackle) accent else textColor,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+private fun StereoFieldEffectBlock(
+    manager: MusicManager,
+    isDark: Boolean,
+    textColor: Color,
+    accent: Color
+) {
+    val enabled = AudioEffectsManager.isStereoFieldEnabled.value
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text("🎧", fontSize = 20.sp)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column {
+                Text("Stereo Field & Balance", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Mid-side stereo width & L/R earbud balance.", color = Color(0xFF64748B), fontSize = 12.sp)
+            }
+        }
+        Switch(
+            checked = enabled,
+            onCheckedChange = {
+                manager.triggerHapticFeedback(false)
+                AudioEffectsManager.setStereoFieldEnabled(it)
+            },
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
+        )
+    }
+
+    AnimatedVisibility(
+        visible = enabled,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut()
+    ) {
+        val widthVal = AudioEffectsManager.stereoWidth.floatValue
+        val widthPct = (widthVal * 100f).roundToInt()
+        val bal = AudioEffectsManager.stereoBalance.floatValue
+        val balLabel = when {
+            abs(bal) < 0.05f -> "Center"
+            bal < 0f -> "Left ${(abs(bal) * 100f).roundToInt()}%"
+            else -> "Right ${(bal * 100f).roundToInt()}%"
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Stereo Width", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Text(
+                        text = when {
+                            widthPct <= 5 -> "Mono (0%)"
+                            widthPct in 95..105 -> "Normal (100%)"
+                            else -> "$widthPct%"
+                        },
+                        color = accent,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        fontWeight = FontWeight.Bold
                     )
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                MelovishPillSlider(
+                    value = widthVal,
+                    valueRange = 0f..1.6f,
+                    onValueChange = { AudioEffectsManager.setStereoWidth(it) },
+                    accent = accent,
+                    isDark = isDark,
+                    dotCount = 8
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("L / R Balance", color = Color(0xFF64748B), fontSize = 12.sp)
+                    Text(balLabel, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                MelovishPillSlider(
+                    value = bal,
+                    valueRange = -1f..1f,
+                    onValueChange = { AudioEffectsManager.setStereoBalance(it) },
+                    accent = accent,
+                    isDark = isDark,
+                    dotCount = 10
+                )
             }
         }
+    }
+}
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // 1. Live Reverb (Above 3D Spatial Audio)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text("🏛️", fontSize = 20.sp)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text("Live Reverb", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Real-time room, hall & dream ambience.", color = Color(0xFF64748B), fontSize = 12.sp)
-                }
-            }
-            Switch(
-                checked = AudioEffectsManager.isReverbEnabled.value,
-                onCheckedChange = {
-                    manager.triggerHapticFeedback(false)
-                    AudioEffectsManager.setReverbEnabled(it)
-                },
-                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
-            )
-        }
-
-        AnimatedVisibility(
-            visible = AudioEffectsManager.isReverbEnabled.value,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(reverbPresets, key = { it.name }) { preset ->
-                        val isSel = AudioEffectsManager.reverbPreset.value == preset
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSel) accent.copy(alpha = 0.18f) else Color.Transparent)
-                                .border(1.dp, if (isSel) accentBorderBrush else glassBorderBrush, RoundedCornerShape(10.dp))
-                                .clickable {
-                                    manager.triggerHapticFeedback(false)
-                                    AudioEffectsManager.setReverbPreset(preset)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = preset.label,
-                                color = if (isSel) accent else textColor,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Wet Mix", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Text(
-                            "${(AudioEffectsManager.reverbWetMix.floatValue * 100f).roundToInt()}%",
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MelovishPillSlider(
-                        value = AudioEffectsManager.reverbWetMix.floatValue,
-                        valueRange = 0.05f..0.75f,
-                        onValueChange = { AudioEffectsManager.setReverbWetMix(it) },
-                        accent = accent,
-                        isDark = isDark,
-                        dotCount = 8
-                    )
-                }
+@UnstableApi
+@Composable
+private fun SmartLoudnessEffectBlock(
+    manager: MusicManager,
+    textColor: Color,
+    accent: Color
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text("🎚️", fontSize = 20.sp)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column {
+                Text("Smart Loudness", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Balances quiet tracks with soft-knee peak protection.", color = Color(0xFF64748B), fontSize = 12.sp)
             }
         }
-
-        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(dividerColor))
-
-        // 2. 3D Spatial Audio
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text("🌌", fontSize = 20.sp)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text("3D Spatial Audio", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Smooth 360° surround panning effect.", color = Color(0xFF64748B), fontSize = 12.sp)
-                }
-            }
-            Switch(
-                checked = AudioEffectsManager.isSpatial3DEnabled.value,
-                onCheckedChange = {
-                    manager.triggerHapticFeedback(false)
-                    AudioEffectsManager.setSpatial3D(it)
-                },
-                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
-            )
-        }
-
-        AnimatedVisibility(
-            visible = AudioEffectsManager.isSpatial3DEnabled.value,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    spatialPatterns.forEach { pat ->
-                        val isSel = AudioEffectsManager.spatialPattern.value == pat
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSel) accent.copy(alpha = 0.18f) else Color.Transparent)
-                                .border(
-                                    1.dp,
-                                    if (isSel) accentBorderBrush else glassBorderBrush,
-                                    RoundedCornerShape(10.dp)
-                                )
-                                .clickable {
-                                    manager.triggerHapticFeedback(false)
-                                    AudioEffectsManager.setSpatialPattern(pat)
-                                }
-                                .padding(vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = pat.label,
-                                color = if (isSel) accent else textColor,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Rotation Speed", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Text(
-                            formatTwoDecimalHz(AudioEffectsManager.spatialSpeed.floatValue),
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MelovishPillSlider(
-                        value = AudioEffectsManager.spatialSpeed.floatValue,
-                        valueRange = 0.05f..0.50f,
-                        onValueChange = { AudioEffectsManager.setSpatialSpeed(it) },
-                        accent = accent,
-                        isDark = isDark,
-                        dotCount = 8
-                    )
-                }
-
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Orbit Width / Depth", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Text(
-                            "${(AudioEffectsManager.spatialDepth.floatValue * 100f).roundToInt()}%",
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MelovishPillSlider(
-                        value = AudioEffectsManager.spatialDepth.floatValue,
-                        valueRange = 0.10f..1.0f,
-                        onValueChange = { AudioEffectsManager.setSpatialDepth(it) },
-                        accent = accent,
-                        isDark = isDark,
-                        dotCount = 8
-                    )
-                }
-            }
-        }
-
-        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(dividerColor))
-
-        // 3. Lo-Fi Slowed & Warm
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text("🌙", fontSize = 20.sp)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text("Lo-Fi Slowed & Warm", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "${formatTwoDecimalX(AudioEffectsManager.lofiSpeed.floatValue)} speed, tape warmth & pitch.",
-                        color = Color(0xFF64748B),
-                        fontSize = 12.sp
-                    )
-                }
-            }
-            Switch(
-                checked = AudioEffectsManager.isLofiEnabled.value,
-                onCheckedChange = {
-                    manager.triggerHapticFeedback(false)
-                    AudioEffectsManager.setLofiEnabled(it)
-                },
-                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
-            )
-        }
-
-        AnimatedVisibility(
-            visible = AudioEffectsManager.isLofiEnabled.value,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Speed", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Text(
-                            formatTwoDecimalX(AudioEffectsManager.lofiSpeed.floatValue),
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MelovishPillSlider(
-                        value = AudioEffectsManager.lofiSpeed.floatValue,
-                        valueRange = 0.70f..1.30f,
-                        onValueChange = { AudioEffectsManager.setLofiSpeed(it) },
-                        accent = accent,
-                        isDark = isDark,
-                        dotCount = 10
-                    )
-                }
-
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Pitch", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Text(
-                            formatTwoDecimalX(AudioEffectsManager.lofiPitch.floatValue),
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MelovishPillSlider(
-                        value = AudioEffectsManager.lofiPitch.floatValue,
-                        valueRange = 0.75f..1.25f,
-                        onValueChange = { AudioEffectsManager.setLofiPitch(it) },
-                        accent = accent,
-                        isDark = isDark,
-                        dotCount = 10
-                    )
-                }
-
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Tape Warmth (Low-Pass)", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Text(
-                            formatOneDecimalKhz(AudioEffectsManager.lofiWarmthHz.floatValue),
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MelovishPillSlider(
-                        value = AudioEffectsManager.lofiWarmthHz.floatValue,
-                        valueRange = 2000f..12000f,
-                        onValueChange = { AudioEffectsManager.setLofiWarmthHz(it) },
-                        accent = accent,
-                        isDark = isDark,
-                        dotCount = 10
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val linked = AudioEffectsManager.isLofiPitchLinked.value
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (linked) accent.copy(alpha = 0.18f) else Color.Transparent)
-                            .border(1.dp, if (linked) accentBorderBrush else glassBorderBrush, RoundedCornerShape(10.dp))
-                            .clickable {
-                                manager.triggerHapticFeedback(false)
-                                AudioEffectsManager.setLofiPitchLinked(!linked)
-                            }
-                            .padding(vertical = 7.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (linked) "🔗 Pitch Linked" else "🔓 Pitch Free",
-                            color = if (linked) accent else textColor,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    val crackle = AudioEffectsManager.isVinylCrackleEnabled.value
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (crackle) accent.copy(alpha = 0.18f) else Color.Transparent)
-                            .border(1.dp, if (crackle) accentBorderBrush else glassBorderBrush, RoundedCornerShape(10.dp))
-                            .clickable {
-                                manager.triggerHapticFeedback(false)
-                                AudioEffectsManager.setVinylCrackle(!crackle)
-                            }
-                            .padding(vertical = 7.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (crackle) "💿 Vinyl Crackle ON" else "💿 Vinyl Crackle",
-                            color = if (crackle) accent else textColor,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(dividerColor))
-
-        // 4. Stereo Widener & L/R Balance
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text("🎧", fontSize = 20.sp)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text("Stereo Field & Balance", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Mid-side stereo width & L/R earbud balance.", color = Color(0xFF64748B), fontSize = 12.sp)
-                }
-            }
-            Switch(
-                checked = AudioEffectsManager.isStereoFieldEnabled.value,
-                onCheckedChange = {
-                    manager.triggerHapticFeedback(false)
-                    AudioEffectsManager.setStereoFieldEnabled(it)
-                },
-                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
-            )
-        }
-
-        AnimatedVisibility(
-            visible = AudioEffectsManager.isStereoFieldEnabled.value,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Column {
-                    val widthPct = (AudioEffectsManager.stereoWidth.floatValue * 100f).roundToInt()
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Stereo Width", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Text(
-                            text = when {
-                                widthPct <= 5 -> "Mono (0%)"
-                                widthPct in 95..105 -> "Normal (100%)"
-                                else -> "$widthPct%"
-                            },
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MelovishPillSlider(
-                        value = AudioEffectsManager.stereoWidth.floatValue,
-                        valueRange = 0f..1.6f,
-                        onValueChange = { AudioEffectsManager.setStereoWidth(it) },
-                        accent = accent,
-                        isDark = isDark,
-                        dotCount = 8
-                    )
-                }
-
-                Column {
-                    val bal = AudioEffectsManager.stereoBalance.floatValue
-                    val balLabel = when {
-                        abs(bal) < 0.05f -> "Center"
-                        bal < 0f -> "Left ${(abs(bal) * 100f).roundToInt()}%"
-                        else -> "Right ${(bal * 100f).roundToInt()}%"
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("L / R Balance", color = Color(0xFF64748B), fontSize = 12.sp)
-                        Text(balLabel, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MelovishPillSlider(
-                        value = bal,
-                        valueRange = -1f..1f,
-                        onValueChange = { AudioEffectsManager.setStereoBalance(it) },
-                        accent = accent,
-                        isDark = isDark,
-                        dotCount = 10
-                    )
-                }
-            }
-        }
-
-        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(dividerColor))
-
-        // 5. Smart Loudness (Soft-Knee Auto-Leveler)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text("🎚️", fontSize = 20.sp)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text("Smart Loudness", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Balances quiet tracks with soft-knee peak protection.", color = Color(0xFF64748B), fontSize = 12.sp)
-                }
-            }
-            Switch(
-                checked = AudioEffectsManager.isSmartLoudnessEnabled.value,
-                onCheckedChange = {
-                    manager.triggerHapticFeedback(false)
-                    AudioEffectsManager.setSmartLoudness(it)
-                },
-                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
-            )
-        }
+        Switch(
+            checked = AudioEffectsManager.isSmartLoudnessEnabled.value,
+            onCheckedChange = {
+                manager.triggerHapticFeedback(false)
+                AudioEffectsManager.setSmartLoudness(it)
+            },
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
+        )
     }
 }

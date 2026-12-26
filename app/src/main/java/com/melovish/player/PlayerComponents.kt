@@ -48,7 +48,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -82,8 +81,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
@@ -140,12 +137,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -187,6 +186,69 @@ import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+// Hoisted shapes & brushes (zero per-frame / per-recomposition allocations at 120Hz/165Hz+)
+private val PlayerSheetShape28 = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+private val PlayerCardShape33 = RoundedCornerShape(33.dp)
+private val PlayerCardShape32 = RoundedCornerShape(32.dp)
+private val PlayerCardShape30 = RoundedCornerShape(30.dp)
+private val PlayerCardShape28 = RoundedCornerShape(28.dp)
+private val PlayerCardShape26 = RoundedCornerShape(26.dp)
+private val PlayerCardShape24 = RoundedCornerShape(24.dp)
+private val PlayerCardShape23 = RoundedCornerShape(23.dp)
+private val PlayerCardShape22 = RoundedCornerShape(22.dp)
+private val PlayerCardShape18 = RoundedCornerShape(18.dp)
+private val PlayerCardShape16 = RoundedCornerShape(16.dp)
+private val PlayerCardShape14 = RoundedCornerShape(14.dp)
+private val PlayerCardShape12 = RoundedCornerShape(12.dp)
+private val PlayerCardShape11 = RoundedCornerShape(11.dp)
+private val PlayerCardShape10 = RoundedCornerShape(10.dp)
+private val PlayerChipShape9 = RoundedCornerShape(9.dp)
+private val PlayerChipShape8 = RoundedCornerShape(8.dp)
+private val PlayerChipShape7 = RoundedCornerShape(7.dp)
+private val PlayerHandleShape3 = RoundedCornerShape(3.dp)
+private val PlayerBarShape2 = RoundedCornerShape(2.dp)
+private val PlayerRetroBottomLipShape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
+private val PlayerZeroCornerShape = RoundedCornerShape(0.dp)
+
+private val PlayerEdgeFadeMaskBrush = Brush.verticalGradient(
+    0.0f to Color.Black,
+    0.82f to Color.Black,
+    0.90f to Color.Black.copy(alpha = 0.62f),
+    0.96f to Color.Black.copy(alpha = 0.18f),
+    1.0f to Color.Transparent
+)
+private val PlayerGlassBackdropScrimBrush = Brush.verticalGradient(
+    listOf(
+        Color.Black.copy(alpha = 0.42f),
+        Color.Black.copy(alpha = 0.56f),
+        Color.Black.copy(alpha = 0.72f)
+    )
+)
+private val PlayerGlassBorderWhite55 = Brush.linearGradient(
+    listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.15f))
+)
+private val PlayerGlassBorderWhite45 = Brush.linearGradient(
+    listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.12f))
+)
+private val PlayerGlassBorderWhite36 = Brush.linearGradient(
+    listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.10f))
+)
+private val VinylGrooveSweepBrush = Brush.sweepGradient(
+    listOf(
+        Color.Transparent,
+        Color.White.copy(alpha = 0.14f),
+        Color.Transparent,
+        Color.White.copy(alpha = 0.10f),
+        Color.Transparent
+    )
+)
+private val HeartSparkleColors = arrayOf(
+    Color(0xFFFF2A55),
+    Color(0xFFFFD166),
+    Color(0xFFFF5E8A),
+    Color(0xFFFFFFFF)
+)
 
 // =========================================================================
 // 📌 UNIFIED MELOVISH 120Hz SPRING MOTION ENGINE & LIVE MODAL BLUR TRACKER
@@ -333,7 +395,16 @@ fun LiquidGlassSegmentedBar(
         label = "liquidGlassPillOffset"
     )
 
-    val pillShape = RoundedCornerShape((cornerRadius - 3.dp).coerceAtLeast(10.dp))
+    val outerShape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val pillShape = remember(cornerRadius) { RoundedCornerShape((cornerRadius - 3.dp).coerceAtLeast(10.dp)) }
+    val pillFillBrush = remember(isDark, accent) {
+        Brush.verticalGradient(
+            listOf(
+                accent.copy(alpha = if (isDark) 0.92f else 0.96f),
+                accent.copy(alpha = if (isDark) 0.72f else 0.82f)
+            )
+        )
+    }
     val pillRimBrush = remember(isDark, accent) {
         Brush.verticalGradient(
             listOf(
@@ -347,9 +418,9 @@ fun LiquidGlassSegmentedBar(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(cornerRadius))
+            .clip(outerShape)
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(cornerRadius))
+            .border(1.2.dp, glassBorderBrush, outerShape)
             .onSizeChanged { totalWidthPx = it.width }
             .padding(insetDp)
     ) {
@@ -361,14 +432,7 @@ fun LiquidGlassSegmentedBar(
                     .width(pillWidthDp)
                     .fillMaxHeight()
                     .clip(pillShape)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                accent.copy(alpha = if (isDark) 0.92f else 0.96f),
-                                accent.copy(alpha = if (isDark) 0.72f else 0.82f)
-                            )
-                        )
-                    )
+                    .background(pillFillBrush)
                     .border(1.dp, pillRimBrush, pillShape)
             )
         }
@@ -1025,10 +1089,10 @@ private fun MelovishFastScrollerCore(
                 modifier = Modifier
                     .defaultMinSize(minWidth = 46.dp, minHeight = 46.dp)
                     .animateContentSize(animationSpec = MelovishMotion.intSizeSpring())
-                    .shadow(14.dp, RoundedCornerShape(23.dp), spotColor = accentColor.copy(alpha = 0.45f))
-                    .clip(RoundedCornerShape(23.dp))
+                    .shadow(14.dp, PlayerCardShape23, spotColor = accentColor.copy(alpha = 0.45f))
+                    .clip(PlayerCardShape23)
                     .background(dialogBg)
-                    .border(1.4.dp, glassBorderBrush, RoundedCornerShape(23.dp))
+                    .border(1.4.dp, glassBorderBrush, PlayerCardShape23)
                     .padding(horizontal = if (isSingleChar) 0.dp else 16.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -1128,6 +1192,7 @@ private fun MelovishFastScrollerCore(
 // 📌 SEAMLESS FROSTED GLASS DROPDOWN MENU (Slider Controlled, Single Corner)
 // =========================================================================
 
+@UnstableApi
 @Composable
 fun GlassmorphicDropdownMenu(
     expanded: Boolean,
@@ -1140,7 +1205,6 @@ fun GlassmorphicDropdownMenu(
     val isDark = manager.isDarkMode
     val glassBorderBrush = manager.getGlassBorderBrush()
     val dialogColor = manager.getCurrentDialogColor()
-    val menuCornerShape = RoundedCornerShape(18.dp)
 
     val baseScrimAlpha = (0.75f + (manager.frostedGlassOpacity * 0.22f)).coerceIn(0.68f, 0.98f)
     val diffusionUnderlay = if (isDark) {
@@ -1153,7 +1217,7 @@ fun GlassmorphicDropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         offset = offset,
-        shape = menuCornerShape,
+        shape = PlayerCardShape18,
         containerColor = Color.Transparent,
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
@@ -1161,19 +1225,20 @@ fun GlassmorphicDropdownMenu(
         modifier = modifier
             .shadow(
                 elevation = 20.dp,
-                shape = menuCornerShape,
+                shape = PlayerCardShape18,
                 spotColor = if (isDark) Color.Black.copy(alpha = 0.90f) else Color(0x66000000),
                 ambientColor = if (isDark) Color.Black else Color(0x33000000)
             )
-            .clip(menuCornerShape)
+            .clip(PlayerCardShape18)
             .background(diffusionUnderlay)
             .background(dialogColor)
-            .border(1.2.dp, glassBorderBrush, menuCornerShape)
+            .border(1.2.dp, glassBorderBrush, PlayerCardShape18)
             .padding(vertical = 4.dp),
         content = content
     )
 }
 
+@UnstableApi
 @Composable
 fun GlassDropdownMenuItem(
     text: String,
@@ -1184,7 +1249,6 @@ fun GlassDropdownMenuItem(
 ) {
     val textColor = manager.getCurrentTextColor()
     val accent = manager.accentColor
-    val itemShape = RoundedCornerShape(12.dp)
     val itemBg = if (isSelected) accent.copy(alpha = 0.15f) else Color.Transparent
 
     DropdownMenuItem(
@@ -1204,7 +1268,7 @@ fun GlassDropdownMenuItem(
         ),
         modifier = modifier
             .padding(horizontal = 6.dp, vertical = 2.dp)
-            .clip(itemShape)
+            .clip(PlayerCardShape12)
             .background(itemBg)
     )
 }
@@ -1242,15 +1306,10 @@ fun LiveAudioWaveEqualizer(isAnimating: Boolean, accentColor: Color, modifier: M
             horizontalArrangement = Arrangement.spacedBy(2.5.dp),
             verticalAlignment = Alignment.Bottom
         ) {
-            listOf(0.3f, 0.4f, 0.35f, 0.25f).forEach { frac ->
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(frac)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(accentColor)
-                )
-            }
+            Box(modifier = Modifier.weight(1f).fillMaxHeight(0.30f).clip(PlayerBarShape2).background(accentColor))
+            Box(modifier = Modifier.weight(1f).fillMaxHeight(0.40f).clip(PlayerBarShape2).background(accentColor))
+            Box(modifier = Modifier.weight(1f).fillMaxHeight(0.35f).clip(PlayerBarShape2).background(accentColor))
+            Box(modifier = Modifier.weight(1f).fillMaxHeight(0.25f).clip(PlayerBarShape2).background(accentColor))
         }
         return
     }
@@ -1266,15 +1325,10 @@ fun LiveAudioWaveEqualizer(isAnimating: Boolean, accentColor: Color, modifier: M
         horizontalArrangement = Arrangement.spacedBy(2.5.dp),
         verticalAlignment = Alignment.Bottom
     ) {
-        listOf(h1, h2, h3, h4).forEach { frac ->
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(frac)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(accentColor)
-            )
-        }
+        Box(modifier = Modifier.weight(1f).fillMaxHeight(h1).clip(PlayerBarShape2).background(accentColor))
+        Box(modifier = Modifier.weight(1f).fillMaxHeight(h2).clip(PlayerBarShape2).background(accentColor))
+        Box(modifier = Modifier.weight(1f).fillMaxHeight(h3).clip(PlayerBarShape2).background(accentColor))
+        Box(modifier = Modifier.weight(1f).fillMaxHeight(h4).clip(PlayerBarShape2).background(accentColor))
     }
 }
 
@@ -1546,7 +1600,7 @@ suspend fun extractMaterialYouPaletteAsync(bitmap: Bitmap?, isDarkMode: Boolean,
     }
 }
 
-// Fluid Animated Mesh Gradient Aura (Draw-phase only: zero recompositions per frame)
+// Fluid Animated Mesh Gradient Aura (Zero per-frame Brush/List allocations via cached translated gradients)
 @Composable
 fun AnimatedMeshBackdrop(
     isPlaying: Boolean,
@@ -1572,57 +1626,59 @@ fun AnimatedMeshBackdrop(
         }
     }
 
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val phase = phaseState.floatValue
-        val w = size.width
-        val h = size.height
-        val maxDim = maxOf(w, h)
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val maxDim = maxOf(w, h).coerceAtLeast(1f)
+                val r1 = maxDim * 0.62f
+                val r2 = maxDim * 0.58f
+                val r3 = maxDim * 0.54f
 
-        val c1 = Offset(
-            x = w * (0.28f + 0.22f * cos(phase)),
-            y = h * (0.24f + 0.14f * sin(phase * 0.85f))
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(orb1Color, Color.Transparent),
-                center = c1,
-                radius = maxDim * 0.62f
-            ),
-            radius = maxDim * 0.62f,
-            center = c1
-        )
+                val brush1 = Brush.radialGradient(
+                    colors = listOf(orb1Color, Color.Transparent),
+                    center = Offset.Zero,
+                    radius = r1
+                )
+                val brush2 = Brush.radialGradient(
+                    colors = listOf(orb2Color, Color.Transparent),
+                    center = Offset.Zero,
+                    radius = r2
+                )
+                val brush3 = Brush.radialGradient(
+                    colors = listOf(orb3Color, Color.Transparent),
+                    center = Offset.Zero,
+                    radius = r3
+                )
 
-        val c2 = Offset(
-            x = w * (0.76f + 0.20f * sin(phase + 1.4f)),
-            y = h * (0.48f + 0.18f * cos(phase * 0.75f + 0.8f))
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(orb2Color, Color.Transparent),
-                center = c2,
-                radius = maxDim * 0.58f
-            ),
-            radius = maxDim * 0.58f,
-            center = c2
-        )
+                onDrawBehind {
+                    val phase = phaseState.floatValue
 
-        val c3 = Offset(
-            x = w * (0.42f + 0.24f * cos(phase * 0.9f + 2.7f)),
-            y = h * (0.80f + 0.12f * sin(phase + 2.1f))
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(orb3Color, Color.Transparent),
-                center = c3,
-                radius = maxDim * 0.54f
-            ),
-            radius = maxDim * 0.54f,
-            center = c3
-        )
-    }
+                    val c1x = w * (0.28f + 0.22f * cos(phase))
+                    val c1y = h * (0.24f + 0.14f * sin(phase * 0.85f))
+                    translate(left = c1x, top = c1y) {
+                        drawCircle(brush = brush1, radius = r1, center = Offset.Zero)
+                    }
+
+                    val c2x = w * (0.76f + 0.20f * sin(phase + 1.4f))
+                    val c2y = h * (0.48f + 0.18f * cos(phase * 0.75f + 0.8f))
+                    translate(left = c2x, top = c2y) {
+                        drawCircle(brush = brush2, radius = r2, center = Offset.Zero)
+                    }
+
+                    val c3x = w * (0.42f + 0.24f * cos(phase * 0.9f + 2.7f))
+                    val c3y = h * (0.80f + 0.12f * sin(phase + 2.1f))
+                    translate(left = c3x, top = c3y) {
+                        drawCircle(brush = brush3, radius = r3, center = Offset.Zero)
+                    }
+                }
+            }
+    )
 }
 
-// Leaf Reactive Glow Halo (Draw-phase 30Hz polling — zero parent recompositions)
+// Leaf Reactive Glow Halo (Zero per-frame Brush allocations — GPU graphicsLayer drives beat scale & alpha)
 @UnstableApi
 @Composable
 private fun ReactiveAlbumGlowHalo(
@@ -1648,39 +1704,39 @@ private fun ReactiveAlbumGlowHalo(
         }
     }
 
-    Canvas(
-        modifier = modifier.graphicsLayer {
-            val e = energyState.floatValue
-            val s = baseScale + (e * scaleMultiplier)
-            scaleX = s
-            scaleY = s
-        }
-    ) {
-        val e = energyState.floatValue
-        if (e <= 0.02f) return@Canvas
-        val r = size.minDimension * 0.54f
-        val colors = if (includeAccentStop) {
-            listOf(
-                glowTint.copy(alpha = (0.38f * e).coerceIn(0f, maxGlowAlpha)),
-                userAccent.copy(alpha = (0.20f * e).coerceIn(0f, maxAccentAlpha)),
-                Color.Transparent
-            )
-        } else {
-            listOf(
-                glowTint.copy(alpha = (0.36f * e).coerceIn(0f, maxGlowAlpha)),
-                Color.Transparent
-            )
-        }
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = colors,
-                center = center,
-                radius = r
-            ),
-            radius = r,
-            center = center
-        )
-    }
+    Spacer(
+        modifier = modifier
+            .graphicsLayer {
+                val e = energyState.floatValue
+                val s = baseScale + (e * scaleMultiplier)
+                scaleX = s
+                scaleY = s
+                alpha = if (e <= 0.02f) 0f else e
+            }
+            .drawWithCache {
+                val r = (size.minDimension * 0.54f).coerceAtLeast(1f)
+                val colors = if (includeAccentStop) {
+                    listOf(
+                        glowTint.copy(alpha = 0.38f.coerceAtMost(maxGlowAlpha)),
+                        userAccent.copy(alpha = 0.20f.coerceAtMost(maxAccentAlpha)),
+                        Color.Transparent
+                    )
+                } else {
+                    listOf(
+                        glowTint.copy(alpha = 0.36f.coerceAtMost(maxGlowAlpha)),
+                        Color.Transparent
+                    )
+                }
+                val glowBrush = Brush.radialGradient(
+                    colors = colors,
+                    center = center,
+                    radius = r
+                )
+                onDrawBehind {
+                    drawCircle(brush = glowBrush, radius = r, center = center)
+                }
+            }
+    )
 }
 
 // Draw-phase Beat Pulse + Play/Pause Scale + 3D Double-Tap Recoil Modifier
@@ -1810,7 +1866,7 @@ fun HeartIconVector(
     modifier: Modifier = Modifier,
     songId: Long = 0L
 ) {
-    val glowAlpha by animateFloatAsState(
+    val glowAlphaState = animateFloatAsState(
         targetValue = if (isFavorite) 1f else 0f,
         animationSpec = tween(durationMillis = if (isFavorite) 240 else 200, easing = FastOutSlowInEasing),
         label = "heartPersistentGlow"
@@ -1841,125 +1897,120 @@ fun HeartIconVector(
     }
 
     Box(modifier = modifier.size(24.dp), contentAlignment = Alignment.Center) {
-        if (glowAlpha > 0.01f || burstProgress.value > 0.005f) {
-            Canvas(modifier = Modifier.requiredSize(56.dp)) {
-                val c = center
-                val maxR = size.minDimension / 2f
-
-                // Always-on radiant crimson-rose glow whenever this track is in Favorites
-                if (glowAlpha > 0.01f) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color(0xFFFF1E4D).copy(alpha = 0.64f * glowAlpha),
-                                0.46f to Color(0xFFFF4D7D).copy(alpha = 0.34f * glowAlpha),
-                                0.78f to Color(0xFFFF2A55).copy(alpha = 0.12f * glowAlpha),
-                                1.0f to Color.Transparent
-                            ),
-                            center = c,
-                            radius = maxR * 0.94f
+        Spacer(
+            modifier = Modifier
+                .requiredSize(56.dp)
+                .drawWithCache {
+                    val c = center
+                    val maxR = size.minDimension / 2f
+                    val glowR = maxR * 0.94f
+                    val glowBrush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color(0xFFFF1E4D).copy(alpha = 0.64f),
+                            0.46f to Color(0xFFFF4D7D).copy(alpha = 0.34f),
+                            0.78f to Color(0xFFFF2A55).copy(alpha = 0.12f),
+                            1.0f to Color.Transparent
                         ),
-                        radius = maxR * 0.94f,
-                        center = c
-                    )
-                }
-
-                // Fireworks shockwave ring + 8 radial sparkles on tap
-                val p = burstProgress.value
-                if (p > 0.005f && p < 0.995f) {
-                    val fade = (1f - p).coerceIn(0f, 1f)
-                    val easeOut = 1f - (1f - p) * (1f - p)
-
-                    drawCircle(
-                        color = Color(0xFFFF4D7D).copy(alpha = 0.68f * fade),
-                        radius = (maxR * 0.36f) + (maxR * 0.56f * easeOut),
                         center = c,
-                        style = Stroke(width = (2.4f * fade).dp.toPx().coerceAtLeast(0.6f))
+                        radius = glowR
                     )
+                    val cosAngles = FloatArray(8) { i -> cos(Math.toRadians((i * 45.0) - 22.5)).toFloat() }
+                    val sinAngles = FloatArray(8) { i -> sin(Math.toRadians((i * 45.0) - 22.5)).toFloat() }
+                    val ringColorBase = Color(0xFFFF4D7D)
+                    val dpToPx = 1.dp.toPx()
 
-                    val sparkleColors = arrayOf(
-                        Color(0xFFFF2A55),
-                        Color(0xFFFFD166),
-                        Color(0xFFFF5E8A),
-                        Color(0xFFFFFFFF)
-                    )
-                    for (i in 0 until 8) {
-                        val angleRad = Math.toRadians((i * 45.0) - 22.5)
-                        val isOuter = (i % 2 == 0)
-                        val dist = (maxR * (if (isOuter) 0.40f else 0.34f)) +
-                            (maxR * (if (isOuter) 0.56f else 0.44f) * easeOut)
-                        val sx = c.x + (dist * cos(angleRad)).toFloat()
-                        val sy = c.y + (dist * sin(angleRad)).toFloat()
-                        val dotRadius = ((if (isOuter) 2.5f else 1.8f) * (0.35f + 0.65f * fade)).dp.toPx()
-                        drawCircle(
-                            color = sparkleColors[i % sparkleColors.size].copy(alpha = fade),
-                            radius = dotRadius,
-                            center = Offset(sx, sy)
-                        )
+                    onDrawBehind {
+                        val glowAlpha = glowAlphaState.value
+                        val p = burstProgress.value
+                        if (glowAlpha <= 0.01f && p <= 0.005f) return@onDrawBehind
+
+                        if (glowAlpha > 0.01f) {
+                            drawCircle(
+                                brush = glowBrush,
+                                radius = glowR,
+                                center = c,
+                                alpha = glowAlpha
+                            )
+                        }
+
+                        if (p > 0.005f && p < 0.995f) {
+                            val fade = (1f - p).coerceIn(0f, 1f)
+                            val easeOut = 1f - (1f - p) * (1f - p)
+
+                            drawCircle(
+                                color = ringColorBase.copy(alpha = 0.68f * fade),
+                                radius = (maxR * 0.36f) + (maxR * 0.56f * easeOut),
+                                center = c,
+                                style = Stroke(width = (2.4f * fade * dpToPx).coerceAtLeast(0.6f))
+                            )
+
+                            for (i in 0 until 8) {
+                                val isOuter = (i % 2 == 0)
+                                val dist = (maxR * (if (isOuter) 0.40f else 0.34f)) +
+                                    (maxR * (if (isOuter) 0.56f else 0.44f) * easeOut)
+                                val sx = c.x + (dist * cosAngles[i])
+                                val sy = c.y + (dist * sinAngles[i])
+                                val dotRadius = ((if (isOuter) 2.5f else 1.8f) * (0.35f + 0.65f * fade)) * dpToPx
+                                drawCircle(
+                                    color = HeartSparkleColors[i % HeartSparkleColors.size].copy(alpha = fade),
+                                    radius = dotRadius,
+                                    center = Offset(sx, sy)
+                                )
+                            }
+                        }
                     }
                 }
-            }
-        }
+        )
 
-        // Direct reactive Canvas (zero stale drawWithCache capture across HorizontalPager page reuses)
-        Canvas(
+        Spacer(
             modifier = Modifier
                 .size(24.dp)
                 .graphicsLayer {
                     scaleX = popScale.value
                     scaleY = popScale.value
                 }
-        ) {
-            val w = size.width
-            val h = size.height
-            val heartPath = Path().apply {
-                moveTo(w * 0.50f, h * 0.90f)
-                cubicTo(w * 0.14f, h * 0.65f, w * 0.04f, h * 0.45f, w * 0.04f, h * 0.30f)
-                cubicTo(w * 0.04f, h * 0.14f, w * 0.17f, h * 0.06f, w * 0.30f, h * 0.06f)
-                cubicTo(w * 0.40f, h * 0.06f, w * 0.46f, h * 0.13f, w * 0.50f, h * 0.21f)
-                cubicTo(w * 0.54f, h * 0.13f, w * 0.60f, h * 0.06f, w * 0.70f, h * 0.06f)
-                cubicTo(w * 0.83f, h * 0.06f, w * 0.96f, h * 0.14f, w * 0.96f, h * 0.30f)
-                cubicTo(w * 0.96f, h * 0.45f, w * 0.86f, h * 0.65f, w * 0.50f, h * 0.90f)
-                close()
-            }
-
-            if (isFavorite) {
-                val shineArc = Path().apply {
-                    moveTo(w * 0.16f, h * 0.31f)
-                    cubicTo(w * 0.16f, h * 0.21f, w * 0.22f, h * 0.16f, w * 0.30f, h * 0.16f)
-                }
-                drawPath(
-                    path = heartPath,
-                    color = Color(0x77FF2A55),
-                    style = Stroke(width = 4.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-                drawPath(
-                    path = heartPath,
-                    brush = Brush.linearGradient(
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val heartPath = Path().apply {
+                        moveTo(w * 0.50f, h * 0.90f)
+                        cubicTo(w * 0.14f, h * 0.65f, w * 0.04f, h * 0.45f, w * 0.04f, h * 0.30f)
+                        cubicTo(w * 0.04f, h * 0.14f, w * 0.17f, h * 0.06f, w * 0.30f, h * 0.06f)
+                        cubicTo(w * 0.40f, h * 0.06f, w * 0.46f, h * 0.13f, w * 0.50f, h * 0.21f)
+                        cubicTo(w * 0.54f, h * 0.13f, w * 0.60f, h * 0.06f, w * 0.70f, h * 0.06f)
+                        cubicTo(w * 0.83f, h * 0.06f, w * 0.96f, h * 0.14f, w * 0.96f, h * 0.30f)
+                        cubicTo(w * 0.96f, h * 0.45f, w * 0.86f, h * 0.65f, w * 0.50f, h * 0.90f)
+                        close()
+                    }
+                    val shineArc = Path().apply {
+                        moveTo(w * 0.16f, h * 0.31f)
+                        cubicTo(w * 0.16f, h * 0.21f, w * 0.22f, h * 0.16f, w * 0.30f, h * 0.16f)
+                    }
+                    val favFillBrush = Brush.linearGradient(
                         colors = listOf(Color(0xFFFF6B95), Color(0xFFFF1E4D), Color(0xFFD90429)),
-                        start = Offset(0f, 0f),
+                        start = Offset.Zero,
                         end = Offset(w, h)
-                    ),
-                    style = Fill
-                )
-                drawPath(
-                    path = heartPath,
-                    brush = Brush.verticalGradient(listOf(Color(0xFFFF9EB8), Color(0xFFFF1744))),
-                    style = Stroke(width = 1.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-                drawPath(
-                    path = shineArc,
-                    color = Color.White.copy(alpha = 0.60f),
-                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
-                )
-            } else {
-                drawPath(
-                    path = heartPath,
-                    color = defaultTint,
-                    style = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-            }
-        }
+                    )
+                    val favRimBrush = Brush.verticalGradient(listOf(Color(0xFFFF9EB8), Color(0xFFFF1744)))
+                    val haloStroke = Stroke(width = 4.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val rimStroke = Stroke(width = 1.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val shineStroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                    val outlineStroke = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val favActive = isFavorite
+                    val outlineTint = defaultTint
+
+                    onDrawBehind {
+                        if (favActive) {
+                            drawPath(path = heartPath, color = Color(0x77FF2A55), style = haloStroke)
+                            drawPath(path = heartPath, brush = favFillBrush, style = Fill)
+                            drawPath(path = heartPath, brush = favRimBrush, style = rimStroke)
+                            drawPath(path = shineArc, color = Color.White.copy(alpha = 0.60f), style = shineStroke)
+                        } else {
+                            drawPath(path = heartPath, color = outlineTint, style = outlineStroke)
+                        }
+                    }
+                }
+        )
     }
 }
 
@@ -1977,6 +2028,8 @@ fun SleepTimerClockIcon(
             val center = Offset(w * 0.5f, h * 0.54f)
             val radius = w * 0.40f
             val strokeW = 2.3f.dp.toPx()
+            val circleStroke = Stroke(width = strokeW)
+            val dotR = 2.4f.dp.toPx()
 
             onDrawBehind {
                 drawLine(
@@ -1997,7 +2050,7 @@ fun SleepTimerClockIcon(
                     color = tint,
                     radius = radius,
                     center = center,
-                    style = Stroke(width = strokeW)
+                    style = circleStroke
                 )
                 drawLine(
                     color = tint,
@@ -2015,7 +2068,7 @@ fun SleepTimerClockIcon(
                 )
                 drawCircle(
                     color = tint,
-                    radius = 2.4f.dp.toPx(),
+                    radius = dotR,
                     center = center
                 )
             }
@@ -2029,30 +2082,36 @@ fun EqualizerSlidersIcon(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.size(24.dp)) {
-        val w = size.width
-        val h = size.height
-        val strokeW = 2.3f.dp.toPx()
-        val knobRadius = 3.2f.dp.toPx()
+    Spacer(
+        modifier = modifier.size(24.dp).drawWithCache {
+            val w = size.width
+            val h = size.height
+            val strokeW = 2.3f.dp.toPx()
+            val knobRadius = 3.2f.dp.toPx()
+            val knobStroke = Stroke(strokeW)
 
-        val y1 = h * 0.22f
-        val knobX1 = w * 0.30f
-        drawLine(tint, Offset(w * 0.08f, y1), Offset(knobX1 - knobRadius, y1), strokeW, StrokeCap.Round)
-        drawLine(tint, Offset(knobX1 + knobRadius, y1), Offset(w * 0.92f, y1), strokeW, StrokeCap.Round)
-        drawCircle(tint, knobRadius, Offset(knobX1, y1), style = Stroke(strokeW))
+            val y1 = h * 0.22f
+            val knobX1 = w * 0.30f
+            val y2 = h * 0.50f
+            val knobX2 = w * 0.70f
+            val y3 = h * 0.78f
+            val knobX3 = w * 0.45f
 
-        val y2 = h * 0.50f
-        val knobX2 = w * 0.70f
-        drawLine(tint, Offset(w * 0.08f, y2), Offset(knobX2 - knobRadius, y2), strokeW, StrokeCap.Round)
-        drawLine(tint, Offset(knobX2 + knobRadius, y2), Offset(w * 0.92f, y2), strokeW, StrokeCap.Round)
-        drawCircle(tint, knobRadius, Offset(knobX2, y2), style = Stroke(strokeW))
+            onDrawBehind {
+                drawLine(tint, Offset(w * 0.08f, y1), Offset(knobX1 - knobRadius, y1), strokeW, StrokeCap.Round)
+                drawLine(tint, Offset(knobX1 + knobRadius, y1), Offset(w * 0.92f, y1), strokeW, StrokeCap.Round)
+                drawCircle(tint, knobRadius, Offset(knobX1, y1), style = knobStroke)
 
-        val y3 = h * 0.78f
-        val knobX3 = w * 0.45f
-        drawLine(tint, Offset(w * 0.08f, y3), Offset(knobX3 - knobRadius, y3), strokeW, StrokeCap.Round)
-        drawLine(tint, Offset(knobX3 + knobRadius, y3), Offset(w * 0.92f, y3), strokeW, StrokeCap.Round)
-        drawCircle(tint, knobRadius, Offset(knobX3, y3), style = Stroke(strokeW))
-    }
+                drawLine(tint, Offset(w * 0.08f, y2), Offset(knobX2 - knobRadius, y2), strokeW, StrokeCap.Round)
+                drawLine(tint, Offset(knobX2 + knobRadius, y2), Offset(w * 0.92f, y2), strokeW, StrokeCap.Round)
+                drawCircle(tint, knobRadius, Offset(knobX2, y2), style = knobStroke)
+
+                drawLine(tint, Offset(w * 0.08f, y3), Offset(knobX3 - knobRadius, y3), strokeW, StrokeCap.Round)
+                drawLine(tint, Offset(knobX3 + knobRadius, y3), Offset(w * 0.92f, y3), strokeW, StrokeCap.Round)
+                drawCircle(tint, knobRadius, Offset(knobX3, y3), style = knobStroke)
+            }
+        }
+    )
 }
 
 // Custom 24dp Queue Vector Icon (3 Bold Rounded Bars + Bold Musical Note — matches 2.3dp boldness)
@@ -2096,27 +2155,37 @@ fun MoreOptionsVectorIcon(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.size(24.dp)) {
-        val cy = size.height * 0.50f
-        val dotR = 2.4f.dp.toPx()
-        drawCircle(color = tint, radius = dotR, center = Offset(size.width * 0.18f, cy))
-        drawCircle(color = tint, radius = dotR, center = Offset(size.width * 0.50f, cy))
-        drawCircle(color = tint, radius = dotR, center = Offset(size.width * 0.82f, cy))
-    }
+    Spacer(
+        modifier = modifier.size(24.dp).drawWithCache {
+            val cy = size.height * 0.50f
+            val dotR = 2.4f.dp.toPx()
+            val c1 = Offset(size.width * 0.18f, cy)
+            val c2 = Offset(size.width * 0.50f, cy)
+            val c3 = Offset(size.width * 0.82f, cy)
+            onDrawBehind {
+                drawCircle(color = tint, radius = dotR, center = c1)
+                drawCircle(color = tint, radius = dotR, center = c2)
+                drawCircle(color = tint, radius = dotR, center = c3)
+            }
+        }
+    )
 }
 
 // Triple-Line Drag Handle Icon
 @Composable
 fun ReorderDragHandle(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val strokeW = 3.2f.dp.toPx()
-
-        drawLine(color = tint, start = Offset(w * 0.10f, h * 0.25f), end = Offset(w * 0.90f, h * 0.25f), strokeWidth = strokeW, cap = StrokeCap.Round)
-        drawLine(color = tint, start = Offset(w * 0.10f, h * 0.50f), end = Offset(w * 0.90f, h * 0.50f), strokeWidth = strokeW, cap = StrokeCap.Round)
-        drawLine(color = tint, start = Offset(w * 0.10f, h * 0.75f), end = Offset(w * 0.90f, h * 0.75f), strokeWidth = strokeW, cap = StrokeCap.Round)
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val strokeW = 3.2f.dp.toPx()
+            onDrawBehind {
+                drawLine(color = tint, start = Offset(w * 0.10f, h * 0.25f), end = Offset(w * 0.90f, h * 0.25f), strokeWidth = strokeW, cap = StrokeCap.Round)
+                drawLine(color = tint, start = Offset(w * 0.10f, h * 0.50f), end = Offset(w * 0.90f, h * 0.50f), strokeWidth = strokeW, cap = StrokeCap.Round)
+                drawLine(color = tint, start = Offset(w * 0.10f, h * 0.75f), end = Offset(w * 0.90f, h * 0.75f), strokeWidth = strokeW, cap = StrokeCap.Round)
+            }
+        }
+    )
 }
 
 // =========================================================================
@@ -2345,9 +2414,16 @@ private fun AlbumArtVolumeHud(
         label = "volumeLiquidFill"
     )
     val percent = (animatedFill * 100f).roundToInt().coerceIn(0, 100)
-    val capsuleShape = RoundedCornerShape(24.dp)
     val baseScrim = if (isDark) Color(0xBB090E1A) else Color(0xCCFFFFFF)
     val contentTint = if (isDark) Color.White else Color(0xFF0F172A)
+    val hudBorderBrush = remember(isDark, accentColor) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = if (isDark) 0.55f else 0.92f),
+                accentColor.copy(alpha = 0.42f)
+            )
+        )
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -2362,20 +2438,11 @@ private fun AlbumArtVolumeHud(
         Column(
             modifier = Modifier
                 .width(46.dp)
-                .shadow(16.dp, capsuleShape, spotColor = accentColor.copy(alpha = 0.45f))
-                .clip(capsuleShape)
+                .shadow(16.dp, PlayerCardShape24, spotColor = accentColor.copy(alpha = 0.45f))
+                .clip(PlayerCardShape24)
                 .background(baseScrim)
                 .background(manager.getCurrentDialogColor().copy(alpha = 0.42f))
-                .border(
-                    width = 1.2.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (isDark) 0.55f else 0.92f),
-                            accentColor.copy(alpha = 0.42f)
-                        )
-                    ),
-                    shape = capsuleShape
-                )
+                .border(width = 1.2.dp, brush = hudBorderBrush, shape = PlayerCardShape24)
                 .padding(vertical = 11.dp, horizontal = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2473,68 +2540,85 @@ private fun LuxuryDoubleTapSkipOverlay(
     if (overlayAlpha <= 0.01f || renderedSide == 0) return
 
     val isRight = renderedSide > 0
+    val auroraBrush = remember(isRight, accentColor, glowTint) {
+        if (isRight) {
+            Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0.32f to Color.Transparent,
+                    0.68f to accentColor.copy(alpha = 0.22f),
+                    0.90f to glowTint.copy(alpha = 0.42f),
+                    1.0f to Color.White.copy(alpha = 0.28f)
+                )
+            )
+        } else {
+            Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.White.copy(alpha = 0.28f),
+                    0.10f to glowTint.copy(alpha = 0.42f),
+                    0.32f to accentColor.copy(alpha = 0.22f),
+                    0.68f to Color.Transparent
+                )
+            )
+        }
+    }
+    val pillBorderBrush = remember(glowTint) {
+        Brush.linearGradient(
+            listOf(
+                Color.White.copy(alpha = 0.65f),
+                glowTint.copy(alpha = 0.55f)
+            )
+        )
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { alpha = overlayAlpha }
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val rp = rippleProgress.value.coerceIn(0f, 1f)
-            val rippleFade = (1f - rp).coerceIn(0f, 1f)
-
-            val auroraBrush = if (isRight) {
-                Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0.32f to Color.Transparent,
-                        0.68f to accentColor.copy(alpha = 0.22f),
-                        0.90f to glowTint.copy(alpha = 0.42f),
-                        1.0f to Color.White.copy(alpha = 0.28f)
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val origin = Offset(
+                        x = if (isRight) w * 1.12f else -w * 0.12f,
+                        y = h * 0.50f
                     )
-                )
-            } else {
-                Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0.0f to Color.White.copy(alpha = 0.28f),
-                        0.10f to glowTint.copy(alpha = 0.42f),
-                        0.32f to accentColor.copy(alpha = 0.22f),
-                        0.68f to Color.Transparent
-                    )
-                )
-            }
-            drawRect(brush = auroraBrush, size = size)
+                    val rimStroke = Stroke(width = 1.6.dp.toPx())
+                    onDrawBehind {
+                        val rp = rippleProgress.value.coerceIn(0f, 1f)
+                        val rippleFade = (1f - rp).coerceIn(0f, 1f)
 
-            val center = Offset(
-                x = if (isRight) w * 1.12f else -w * 0.12f,
-                y = h * 0.50f
-            )
-            val baseRadius = w * (0.30f + (0.34f * rp))
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to Color.Black.copy(alpha = 0.24f),
-                        0.68f to accentColor.copy(alpha = 0.18f * (0.45f + 0.55f * rippleFade)),
-                        0.92f to glowTint.copy(alpha = 0.34f * rippleFade),
-                        1.0f to Color.Transparent
-                    ),
-                    center = center,
-                    radius = baseRadius
-                ),
-                radius = baseRadius,
-                center = center
-            )
+                        drawRect(brush = auroraBrush, size = size)
 
-            if (rippleFade > 0.04f) {
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.55f * rippleFade),
-                    radius = baseRadius * 0.96f,
-                    center = center,
-                    style = Stroke(width = 1.6.dp.toPx())
-                )
-            }
-        }
+                        val baseRadius = w * (0.30f + (0.34f * rp))
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Black.copy(alpha = 0.24f),
+                                    0.68f to accentColor.copy(alpha = 0.18f * (0.45f + 0.55f * rippleFade)),
+                                    0.92f to glowTint.copy(alpha = 0.34f * rippleFade),
+                                    1.0f to Color.Transparent
+                                ),
+                                center = origin,
+                                radius = baseRadius
+                            ),
+                            radius = baseRadius,
+                            center = origin
+                        )
+
+                        if (rippleFade > 0.04f) {
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.55f * rippleFade),
+                                radius = baseRadius * 0.96f,
+                                center = origin,
+                                style = rimStroke
+                            )
+                        }
+                    }
+                }
+        )
 
         Column(
             modifier = Modifier
@@ -2543,60 +2627,54 @@ private fun LuxuryDoubleTapSkipOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Canvas(
+            Spacer(
                 modifier = Modifier
                     .width(54.dp)
                     .height(22.dp)
-            ) {
-                val cw = size.width
-                val ch = size.height
-                val strokeStyle = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                val wave = chevronWave.value
+                    .drawWithCache {
+                        val cw = size.width
+                        val ch = size.height
+                        val strokeStyle = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        val shiftPx = 3.dp.toPx()
+                        val armW = 5.5.dp.toPx()
+                        val armH = ch * 0.36f
+                        val chevronPath = Path()
 
-                for (i in 0..2) {
-                    val orderIdx = if (isRight) i else (2 - i)
-                    val localPhase = ((wave * 1.6f) - (orderIdx * 0.28f)).coerceIn(0f, 1f)
-                    val chevronAlpha = (0.30f + (0.70f * sin(localPhase * Math.PI.toFloat()))).coerceIn(0.28f, 1f)
-                    val shiftX = (if (isRight) 1f else -1f) * (localPhase * 3.dp.toPx())
-                    val cx = (cw * (0.20f + i * 0.30f)) + shiftX
-                    val armW = 5.5.dp.toPx()
-                    val armH = ch * 0.36f
+                        onDrawBehind {
+                            val wave = chevronWave.value
+                            for (i in 0..2) {
+                                val orderIdx = if (isRight) i else (2 - i)
+                                val localPhase = ((wave * 1.6f) - (orderIdx * 0.28f)).coerceIn(0f, 1f)
+                                val chevronAlpha = (0.30f + (0.70f * sin(localPhase * Math.PI.toFloat()))).coerceIn(0.28f, 1f)
+                                val shiftX = (if (isRight) 1f else -1f) * (localPhase * shiftPx)
+                                val cx = (cw * (0.20f + i * 0.30f)) + shiftX
 
-                    val chevronPath = Path().apply {
-                        if (isRight) {
-                            moveTo(cx - armW * 0.5f, ch * 0.5f - armH)
-                            lineTo(cx + armW * 0.5f, ch * 0.5f)
-                            lineTo(cx - armW * 0.5f, ch * 0.5f + armH)
-                        } else {
-                            moveTo(cx + armW * 0.5f, ch * 0.5f - armH)
-                            lineTo(cx - armW * 0.5f, ch * 0.5f)
-                            lineTo(cx + armW * 0.5f, ch * 0.5f + armH)
+                                chevronPath.reset()
+                                if (isRight) {
+                                    chevronPath.moveTo(cx - armW * 0.5f, ch * 0.5f - armH)
+                                    chevronPath.lineTo(cx + armW * 0.5f, ch * 0.5f)
+                                    chevronPath.lineTo(cx - armW * 0.5f, ch * 0.5f + armH)
+                                } else {
+                                    chevronPath.moveTo(cx + armW * 0.5f, ch * 0.5f - armH)
+                                    chevronPath.lineTo(cx - armW * 0.5f, ch * 0.5f)
+                                    chevronPath.lineTo(cx + armW * 0.5f, ch * 0.5f + armH)
+                                }
+                                drawPath(
+                                    path = chevronPath,
+                                    color = Color.White.copy(alpha = chevronAlpha),
+                                    style = strokeStyle
+                                )
+                            }
                         }
                     }
-                    drawPath(
-                        path = chevronPath,
-                        color = Color.White.copy(alpha = chevronAlpha),
-                        style = strokeStyle
-                    )
-                }
-            }
+            )
 
-            val pillShape = RoundedCornerShape(16.dp)
             Box(
                 modifier = Modifier
-                    .shadow(10.dp, pillShape, spotColor = accentColor.copy(alpha = 0.55f))
-                    .clip(pillShape)
+                    .shadow(10.dp, PlayerCardShape16, spotColor = accentColor.copy(alpha = 0.55f))
+                    .clip(PlayerCardShape16)
                     .background(Color(0x990A0F1E))
-                    .border(
-                        width = 1.1.dp,
-                        brush = Brush.linearGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.65f),
-                                glowTint.copy(alpha = 0.55f)
-                            )
-                        ),
-                        shape = pillShape
-                    )
+                    .border(width = 1.1.dp, brush = pillBorderBrush, shape = PlayerCardShape16)
                     .padding(horizontal = 13.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -2628,42 +2706,51 @@ private fun RetroCassetteReel(
     accent: Color,
     modifier: Modifier = Modifier
 ) {
-    Canvas(
-        modifier = modifier.graphicsLayer { rotationZ = angleProvider() }
-    ) {
-        val r = size.minDimension / 2f
-        val c = center
-        drawCircle(color = Color(0xFF0F172A), radius = r, center = c)
-        drawCircle(color = Color.White.copy(alpha = 0.78f), radius = r * 0.88f, center = c, style = Stroke(width = 1.6.dp.toPx()))
-        drawCircle(color = accent.copy(alpha = 0.85f), radius = r * 0.36f, center = c)
-        for (i in 0 until 6) {
-            val rad = Math.toRadians((i * 60).toDouble())
-            val start = Offset(
-                c.x + (r * 0.38f * cos(rad)).toFloat(),
-                c.y + (r * 0.38f * sin(rad)).toFloat()
-            )
-            val end = Offset(
-                c.x + (r * 0.78f * cos(rad)).toFloat(),
-                c.y + (r * 0.78f * sin(rad)).toFloat()
-            )
-            drawLine(color = Color.White.copy(alpha = 0.88f), start = start, end = end, strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-        }
-        drawCircle(color = Color(0xFF0F172A), radius = r * 0.18f, center = c)
-    }
+    Spacer(
+        modifier = modifier
+            .graphicsLayer { rotationZ = angleProvider() }
+            .drawWithCache {
+                val r = size.minDimension / 2f
+                val c = center
+                val rimStroke = Stroke(width = 1.6.dp.toPx())
+                val spokeW = 2.dp.toPx()
+                val starts = Array(6) { i ->
+                    val rad = Math.toRadians((i * 60).toDouble())
+                    Offset(c.x + (r * 0.38f * cos(rad)).toFloat(), c.y + (r * 0.38f * sin(rad)).toFloat())
+                }
+                val ends = Array(6) { i ->
+                    val rad = Math.toRadians((i * 60).toDouble())
+                    Offset(c.x + (r * 0.78f * cos(rad)).toFloat(), c.y + (r * 0.78f * sin(rad)).toFloat())
+                }
+                onDrawBehind {
+                    drawCircle(color = Color(0xFF0F172A), radius = r, center = c)
+                    drawCircle(color = Color.White.copy(alpha = 0.78f), radius = r * 0.88f, center = c, style = rimStroke)
+                    drawCircle(color = accent.copy(alpha = 0.85f), radius = r * 0.36f, center = c)
+                    for (i in 0 until 6) {
+                        drawLine(color = Color.White.copy(alpha = 0.88f), start = starts[i], end = ends[i], strokeWidth = spokeW, cap = StrokeCap.Round)
+                    }
+                    drawCircle(color = Color(0xFF0F172A), radius = r * 0.18f, center = c)
+                }
+            }
+    )
 }
 
-// Full Player Sheet with 7 Layouts, Album-Art Volume Gesture + Fast Flicks, Luxury Aurora Skip,
-// Unified 5-Button Vector Dock, Always-Glowing Favorites Heart & Live 1:1 Blur Fading on ALL Modals
+// Full Player Sheet with 1:1 Finger-Tracked Morph & Top-Header Drag-to-Dismiss, 7 Layouts,
+// Zero-Jitter A-B Loop Bar, Album-Art Volume Gesture, Luxury Aurora Skip & Live 1:1 Blur Fading
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun FullPlayerSheet(
     manager: MusicManager,
+    expandProgressProvider: () -> Float = { 1f },
+    onExpandDragDelta: (Float) -> Unit = {},
+    onExpandDragEnd: (Float) -> Unit = {},
     onDismiss: () -> Unit,
     onGoToArtist: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val playerScope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val isDark = manager.isDarkMode
     val userAccent = manager.accentColor
     val monoColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
@@ -2677,6 +2764,8 @@ fun FullPlayerSheet(
     if (currentQueue.isEmpty()) return
 
     val latestQueue by rememberUpdatedState(currentQueue)
+    val latestOnExpandDragDelta by rememberUpdatedState(onExpandDragDelta)
+    val latestOnExpandDragEnd by rememberUpdatedState(onExpandDragEnd)
     val currentSongIndex = currentQueue.indexOfFirst { it.id == manager.currentSong?.id }.coerceAtLeast(0)
 
     val pagerState = rememberPagerState(
@@ -2684,6 +2773,7 @@ fun FullPlayerSheet(
         pageCount = { currentQueue.size }
     )
 
+    var sheetHeightPx by remember { mutableFloatStateOf(with(density) { 800.dp.toPx() }) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
     var userInitiatedScroll by remember { mutableStateOf(false) }
     var isQueueReorderingActive by remember { mutableStateOf(false) }
@@ -2802,7 +2892,9 @@ fun FullPlayerSheet(
     }
     var albumArtBitmap by remember(activeSong.id) { mutableStateOf(manager.getCachedAlbumArt(activeSong.id)) }
     LaunchedEffect(activeSong.id) {
-        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+        if (!manager.hasConfirmedNoAlbumArt(activeSong.id) &&
+            (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)
+        ) {
             albumArtBitmap = manager.loadAlbumArtAsync(activeSong)
         }
     }
@@ -2888,13 +2980,84 @@ fun FullPlayerSheet(
     val effectiveMonoColor = if (isGlassLayout) Color.White else monoColor
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val safeBackdropBitmap = albumArtBitmap?.takeIf { !it.isRecycled }
+    val floatingBorderBrush = remember(userAccent) {
+        Brush.linearGradient(
+            listOf(Color.White.copy(alpha = 0.65f), userAccent.copy(alpha = 0.35f), Color.White.copy(alpha = 0.15f))
+        )
+    }
 
     val latestIsAnyDialogOpen by rememberUpdatedState(isAnyPlayerDialogOpen)
     val latestShowQueueSheet by rememberUpdatedState(showQueueSheet)
 
+    // Reusable 1:1 top-header grab-to-dismiss modifier (tracks finger straight down & unblurs background smoothly)
+    val topHeaderDragModifier = Modifier.pointerInput(Unit) {
+        val touchSlop = viewConfiguration.touchSlop
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val velocityTracker = VelocityTracker()
+            velocityTracker.addPosition(down.uptimeMillis, down.position)
+            var totalDx = 0f
+            var totalDy = 0f
+            var isDraggingDown = false
+
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                if (!change.pressed) {
+                    if (isDraggingDown) {
+                        val velY = velocityTracker.calculateVelocity().y
+                        latestOnExpandDragEnd(velY)
+                    }
+                    break
+                }
+
+                if (latestIsAnyDialogOpen || latestShowQueueSheet) {
+                    if (isDraggingDown) latestOnExpandDragEnd(0f)
+                    break
+                }
+
+                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                val delta = change.position - change.previousPosition
+
+                if (!isDraggingDown) {
+                    totalDx += delta.x
+                    totalDy += delta.y
+                    if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.15f) {
+                        break
+                    }
+                    if (totalDy > touchSlop && totalDy > abs(totalDx) * 1.1f) {
+                        isDraggingDown = true
+                        change.consume()
+                        val range = (sheetHeightPx * 0.85f).coerceAtLeast(1f)
+                        latestOnExpandDragDelta(-(totalDy - touchSlop) / range)
+                    }
+                } else {
+                    change.consume()
+                    val range = (sheetHeightPx * 0.85f).coerceAtLeast(1f)
+                    latestOnExpandDragDelta(-delta.y / range)
+                }
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { sheetHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+            .graphicsLayer {
+                val p = expandProgressProvider().coerceIn(0f, 1f)
+                val inv = 1f - p
+                val morphScale = 0.94f + (0.06f * p)
+                transformOrigin = TransformOrigin(0.5f, 1f)
+                scaleX = morphScale
+                scaleY = morphScale
+                translationY = inv * (size.height * 0.92f)
+                alpha = (p / 0.14f).coerceIn(0f, 1f)
+                val roundTop = p < 0.992f
+                shape = if (roundTop) PlayerSheetShape28 else RectangleShape
+                clip = roundTop
+            }
             .background(Brush.verticalGradient(listOf(animBgTop, animBgBottom)))
             .pointerInput(Unit) {
                 val touchSlop = viewConfiguration.touchSlop
@@ -2908,7 +3071,7 @@ fun FullPlayerSheet(
                     velocityTracker.addPosition(down.uptimeMillis, down.position)
                     var totalDx = 0f
                     var totalDy = 0f
-                    var verticalLocked = false
+                    var verticalDir = 0 // -1 = up (queue), +1 = down (1:1 live dismiss)
                     var cancelled = false
 
                     while (true) {
@@ -2916,22 +3079,23 @@ fun FullPlayerSheet(
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
 
                         if (!change.pressed) {
-                            if (verticalLocked && !cancelled && !latestIsAnyDialogOpen && !latestShowQueueSheet) {
+                            if (!cancelled && !latestIsAnyDialogOpen && !latestShowQueueSheet) {
                                 val velY = velocityTracker.calculateVelocity().y
-                                val isUpFlick = (velY < -minFlickVelPx && totalDy < -minFlickDistPx) || totalDy < -slowSwipeDistPx
-                                val isDownFlick = (velY > minFlickVelPx && totalDy > minFlickDistPx) || totalDy > slowSwipeDistPx
-                                if (isUpFlick) {
-                                    manager.triggerHapticFeedback(false)
-                                    showQueueSheet = true
-                                } else if (isDownFlick) {
-                                    manager.triggerHapticFeedback(false)
-                                    onDismiss()
+                                if (verticalDir == 1) {
+                                    latestOnExpandDragEnd(velY)
+                                } else if (verticalDir == -1) {
+                                    val isUpFlick = (velY < -minFlickVelPx && totalDy < -minFlickDistPx) || totalDy < -slowSwipeDistPx
+                                    if (isUpFlick) {
+                                        manager.triggerHapticFeedback(false)
+                                        showQueueSheet = true
+                                    }
                                 }
                             }
                             break
                         }
 
                         if (latestIsAnyDialogOpen || latestShowQueueSheet) {
+                            if (verticalDir == 1) latestOnExpandDragEnd(0f)
                             cancelled = true
                             break
                         }
@@ -2941,17 +3105,25 @@ fun FullPlayerSheet(
                         totalDx += delta.x
                         totalDy += delta.y
 
-                        if (!verticalLocked) {
+                        if (verticalDir == 0) {
                             if (change.isConsumed || (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.1f)) {
                                 cancelled = true
                                 break
                             }
                             if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.25f) {
-                                verticalLocked = true
+                                verticalDir = if (totalDy > 0f) 1 else -1
                                 change.consume()
+                                if (verticalDir == 1) {
+                                    val range = (sheetHeightPx * 0.85f).coerceAtLeast(1f)
+                                    latestOnExpandDragDelta(-(totalDy - touchSlop) / range)
+                                }
                             }
                         } else {
                             change.consume()
+                            if (verticalDir == 1) {
+                                val range = (sheetHeightPx * 0.85f).coerceAtLeast(1f)
+                                latestOnExpandDragDelta(-delta.y / range)
+                            }
                         }
                     }
                 }
@@ -2970,15 +3142,7 @@ fun FullPlayerSheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Black.copy(alpha = 0.42f),
-                                Color.Black.copy(alpha = 0.56f),
-                                Color.Black.copy(alpha = 0.72f)
-                            )
-                        )
-                    )
+                    .background(PlayerGlassBackdropScrimBrush)
             )
         }
 
@@ -3006,6 +3170,7 @@ fun FullPlayerSheet(
                             if (manager.isAnimatedBackgroundEnabled || isGlassLayout) Color.Transparent
                             else animBgTop
                         )
+                        .then(topHeaderDragModifier)
                 )
 
                 HorizontalPager(
@@ -3031,7 +3196,9 @@ fun FullPlayerSheet(
 
                     var pageBmp by remember(pageSong.id) { mutableStateOf(manager.getCachedAlbumArt(pageSong.id)) }
                     LaunchedEffect(pageSong.id) {
-                        if (pageBmp == null || pageBmp?.isRecycled == true) {
+                        if (!manager.hasConfirmedNoAlbumArt(pageSong.id) &&
+                            (pageBmp == null || pageBmp?.isRecycled == true)
+                        ) {
                             pageBmp = manager.loadAlbumArtAsync(pageSong)
                         }
                     }
@@ -3162,8 +3329,9 @@ fun FullPlayerSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .then(topHeaderDragModifier)
                                         .padding(horizontal = 24.dp)
-                                        .padding(bottom = 6.dp),
+                                        .padding(top = 2.dp, bottom = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3178,10 +3346,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(42.dp)
+                                            .width(44.dp)
                                             .height(5.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                            .clip(PlayerHandleShape3)
+                                            .background(effectiveTextSecondary.copy(alpha = 0.45f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -3211,7 +3379,7 @@ fun FullPlayerSheet(
                                         .clipToBounds(),
                                     contentAlignment = Alignment.TopCenter
                                 ) {
-                                    val edgeShape = if (isPageLyricsFlipped) RoundedCornerShape(24.dp) else RoundedCornerShape(0.dp)
+                                    val edgeShape = if (isPageLyricsFlipped) PlayerCardShape24 else PlayerZeroCornerShape
                                     AlbumArtImmersiveLyricsStage(
                                         song = pageSong,
                                         artBitmap = safePageBmp,
@@ -3239,13 +3407,7 @@ fun FullPlayerSheet(
                                                 .drawWithContent {
                                                     drawContent()
                                                     drawRect(
-                                                        brush = Brush.verticalGradient(
-                                                            0.0f to Color.Black,
-                                                            0.82f to Color.Black,
-                                                            0.90f to Color.Black.copy(alpha = 0.62f),
-                                                            0.96f to Color.Black.copy(alpha = 0.18f),
-                                                            1.0f to Color.Transparent
-                                                        ),
+                                                        brush = PlayerEdgeFadeMaskBrush,
                                                         blendMode = BlendMode.DstIn
                                                     )
                                                 },
@@ -3296,7 +3458,10 @@ fun FullPlayerSheet(
 
                             MusicPlayerLayout.VINYL -> {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(topHeaderDragModifier)
+                                        .padding(top = 2.dp, bottom = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3311,10 +3476,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(42.dp)
+                                            .width(44.dp)
                                             .height(5.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                            .clip(PlayerHandleShape3)
+                                            .background(effectiveTextSecondary.copy(alpha = 0.45f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -3344,7 +3509,7 @@ fun FullPlayerSheet(
                                             .aspectRatio(1f)
                                     )
 
-                                    val vinylShape = if (isPageLyricsFlipped) RoundedCornerShape(28.dp) else CircleShape
+                                    val vinylShape = if (isPageLyricsFlipped) PlayerCardShape28 else CircleShape
                                     AlbumArtImmersiveLyricsStage(
                                         song = pageSong,
                                         artBitmap = safePageBmp,
@@ -3373,29 +3538,22 @@ fun FullPlayerSheet(
                                                 .graphicsLayer { rotationZ = discAngleState.floatValue },
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                                val r = size.minDimension / 2f
-                                                for (step in 1..6) {
-                                                    val gr = r * (0.68f + step * 0.045f)
-                                                    drawCircle(
-                                                        color = Color.White.copy(alpha = 0.07f),
-                                                        radius = gr,
-                                                        style = Stroke(width = 1.dp.toPx())
-                                                    )
-                                                }
-                                                drawCircle(
-                                                    brush = Brush.sweepGradient(
-                                                        listOf(
-                                                            Color.Transparent,
-                                                            Color.White.copy(alpha = 0.14f),
-                                                            Color.Transparent,
-                                                            Color.White.copy(alpha = 0.10f),
-                                                            Color.Transparent
-                                                        )
-                                                    ),
-                                                    radius = r
-                                                )
-                                            }
+                                            Spacer(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .drawWithCache {
+                                                        val r = size.minDimension / 2f
+                                                        val grooveStroke = Stroke(width = 1.dp.toPx())
+                                                        val grooveColor = Color.White.copy(alpha = 0.07f)
+                                                        onDrawBehind {
+                                                            for (step in 1..6) {
+                                                                val gr = r * (0.68f + step * 0.045f)
+                                                                drawCircle(color = grooveColor, radius = gr, style = grooveStroke)
+                                                            }
+                                                            drawCircle(brush = VinylGrooveSweepBrush, radius = r)
+                                                        }
+                                                    }
+                                            )
 
                                             Box(
                                                 modifier = Modifier
@@ -3460,7 +3618,10 @@ fun FullPlayerSheet(
 
                             MusicPlayerLayout.MINIMAL -> {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(topHeaderDragModifier)
+                                        .padding(top = 2.dp, bottom = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3475,10 +3636,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(42.dp)
+                                            .width(44.dp)
                                             .height(5.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                            .clip(PlayerHandleShape3)
+                                            .background(effectiveTextSecondary.copy(alpha = 0.45f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -3518,7 +3679,7 @@ fun FullPlayerSheet(
                                         onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
                                         onDoubleTapLeft = onDoubleTapLeftAction,
                                         onDoubleTapRight = onDoubleTapRightAction,
-                                        clipShape = RoundedCornerShape(24.dp),
+                                        clipShape = PlayerCardShape24,
                                         modifier = Modifier
                                             .fillMaxHeight(0.82f)
                                             .aspectRatio(1f)
@@ -3528,9 +3689,9 @@ fun FullPlayerSheet(
                                                 isPulseActive = isReactivePulseActive,
                                                 tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f }
                                             )
-                                            .shadow(if (isThisSongPlaying) 18.dp else 8.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
+                                            .shadow(if (isThisSongPlaying) 18.dp else 8.dp, PlayerCardShape24, spotColor = userAccent)
                                             .background(animSurface)
-                                            .border(1.2.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
+                                            .border(1.2.dp, Color(0x33FFFFFF), PlayerCardShape24)
                                     ) {
                                         if (safePageBmp != null) {
                                             Image(
@@ -3569,7 +3730,10 @@ fun FullPlayerSheet(
 
                             MusicPlayerLayout.GLASS -> {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(topHeaderDragModifier)
+                                        .padding(top = 2.dp, bottom = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3584,10 +3748,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(42.dp)
+                                            .width(44.dp)
                                             .height(5.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(Color.White.copy(alpha = 0.50f))
+                                            .clip(PlayerHandleShape3)
+                                            .background(Color.White.copy(alpha = 0.55f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -3616,7 +3780,7 @@ fun FullPlayerSheet(
                                         onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
                                         onDoubleTapLeft = onDoubleTapLeftAction,
                                         onDoubleTapRight = onDoubleTapRightAction,
-                                        clipShape = RoundedCornerShape(28.dp),
+                                        clipShape = PlayerCardShape28,
                                         modifier = Modifier
                                             .fillMaxHeight(0.92f)
                                             .aspectRatio(1f)
@@ -3626,15 +3790,9 @@ fun FullPlayerSheet(
                                                 isPulseActive = isReactivePulseActive,
                                                 tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f }
                                             )
-                                            .shadow(24.dp, RoundedCornerShape(28.dp), spotColor = Color.Black)
+                                            .shadow(24.dp, PlayerCardShape28, spotColor = Color.Black)
                                             .background(Color.White.copy(alpha = 0.14f))
-                                            .border(
-                                                1.6.dp,
-                                                Brush.linearGradient(
-                                                    listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.15f))
-                                                ),
-                                                RoundedCornerShape(28.dp)
-                                            )
+                                            .border(1.6.dp, PlayerGlassBorderWhite55, PlayerCardShape28)
                                     ) {
                                         if (safePageBmp != null) {
                                             Image(
@@ -3672,7 +3830,10 @@ fun FullPlayerSheet(
 
                             MusicPlayerLayout.FLOATING -> {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(topHeaderDragModifier)
+                                        .padding(top = 2.dp, bottom = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3687,9 +3848,9 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(PlayerCardShape12)
                                             .background(manager.getCurrentSurfaceColor())
-                                            .border(1.dp, manager.getGlassBorderBrush(), RoundedCornerShape(12.dp))
+                                            .border(1.dp, manager.getGlassBorderBrush(), PlayerCardShape12)
                                             .padding(horizontal = 10.dp, vertical = 4.dp)
                                     ) {
                                         Text(
@@ -3738,7 +3899,7 @@ fun FullPlayerSheet(
                                         onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
                                         onDoubleTapLeft = onDoubleTapLeftAction,
                                         onDoubleTapRight = onDoubleTapRightAction,
-                                        clipShape = RoundedCornerShape(30.dp),
+                                        clipShape = PlayerCardShape30,
                                         modifier = Modifier
                                             .fillMaxHeight(0.94f)
                                             .aspectRatio(0.92f)
@@ -3748,15 +3909,9 @@ fun FullPlayerSheet(
                                                 isPulseActive = isReactivePulseActive,
                                                 tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f }
                                             )
-                                            .shadow(if (isThisSongPlaying) 28.dp else 12.dp, RoundedCornerShape(30.dp), spotColor = userAccent)
+                                            .shadow(if (isThisSongPlaying) 28.dp else 12.dp, PlayerCardShape30, spotColor = userAccent)
                                             .background(animSurface)
-                                            .border(
-                                                2.dp,
-                                                Brush.linearGradient(
-                                                    listOf(Color.White.copy(alpha = 0.65f), userAccent.copy(alpha = 0.35f), Color.White.copy(alpha = 0.15f))
-                                                ),
-                                                RoundedCornerShape(30.dp)
-                                            )
+                                            .border(2.dp, floatingBorderBrush, PlayerCardShape30)
                                     ) {
                                         if (safePageBmp != null) {
                                             Image(
@@ -3794,7 +3949,10 @@ fun FullPlayerSheet(
 
                             MusicPlayerLayout.RETRO -> {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(topHeaderDragModifier)
+                                        .padding(top = 2.dp, bottom = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3809,10 +3967,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(42.dp)
+                                            .width(44.dp)
                                             .height(5.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                            .clip(PlayerHandleShape3)
+                                            .background(effectiveTextSecondary.copy(alpha = 0.45f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -3841,7 +3999,7 @@ fun FullPlayerSheet(
                                         onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
                                         onDoubleTapLeft = onDoubleTapLeftAction,
                                         onDoubleTapRight = onDoubleTapRightAction,
-                                        clipShape = RoundedCornerShape(24.dp),
+                                        clipShape = PlayerCardShape24,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .aspectRatio(if (isPageLyricsFlipped) 1.0f else 1.42f)
@@ -3851,15 +4009,9 @@ fun FullPlayerSheet(
                                                 isPulseActive = isReactivePulseActive,
                                                 tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f }
                                             )
-                                            .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(24.dp), spotColor = userAccent)
+                                            .shadow(if (isThisSongPlaying) 22.dp else 10.dp, PlayerCardShape24, spotColor = userAccent)
                                             .background(if (isDark) Color(0xCC181B26) else Color(0xDD1E293B))
-                                            .border(
-                                                1.8.dp,
-                                                Brush.linearGradient(
-                                                    listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.12f))
-                                                ),
-                                                RoundedCornerShape(24.dp)
-                                            )
+                                            .border(1.8.dp, PlayerGlassBorderWhite45, PlayerCardShape24)
                                     ) {
                                         Box(
                                             modifier = Modifier
@@ -3869,7 +4021,7 @@ fun FullPlayerSheet(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxSize()
-                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .clip(PlayerCardShape16)
                                                     .background(Color(0xFF0F172A)),
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -3901,9 +4053,9 @@ fun FullPlayerSheet(
                                                     modifier = Modifier
                                                         .fillMaxWidth(0.84f)
                                                         .height(66.dp)
-                                                        .clip(RoundedCornerShape(33.dp))
+                                                        .clip(PlayerCardShape33)
                                                         .background(Color.Black.copy(alpha = 0.68f))
-                                                        .border(1.2.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(33.dp))
+                                                        .border(1.2.dp, Color.White.copy(alpha = 0.28f), PlayerCardShape33)
                                                         .padding(horizontal = 14.dp),
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                     verticalAlignment = Alignment.CenterVertically
@@ -3914,9 +4066,9 @@ fun FullPlayerSheet(
                                                             .weight(1f)
                                                             .height(14.dp)
                                                             .padding(horizontal = 10.dp)
-                                                            .clip(RoundedCornerShape(7.dp))
+                                                            .clip(PlayerChipShape7)
                                                             .background(Color.White.copy(alpha = 0.14f))
-                                                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
+                                                            .border(1.dp, Color.White.copy(alpha = 0.25f), PlayerChipShape7)
                                                     )
                                                     RetroCassetteReel(angleProvider = { discAngleState.floatValue }, accent = userAccent, modifier = Modifier.size(48.dp))
                                                 }
@@ -3926,9 +4078,9 @@ fun FullPlayerSheet(
                                                         .align(Alignment.BottomCenter)
                                                         .fillMaxWidth(0.56f)
                                                         .height(14.dp)
-                                                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                                        .clip(PlayerRetroBottomLipShape)
                                                         .background(Color.Black.copy(alpha = 0.65f))
-                                                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                                        .border(1.dp, Color.White.copy(alpha = 0.22f), PlayerRetroBottomLipShape)
                                                 )
                                             }
 
@@ -3959,7 +4111,10 @@ fun FullPlayerSheet(
 
                             else -> {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(topHeaderDragModifier)
+                                        .padding(top = 2.dp, bottom = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3974,10 +4129,10 @@ fun FullPlayerSheet(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(42.dp)
+                                            .width(44.dp)
                                             .height(5.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(effectiveTextSecondary.copy(alpha = 0.4f))
+                                            .clip(PlayerHandleShape3)
+                                            .background(effectiveTextSecondary.copy(alpha = 0.45f))
                                             .clickable { onDismiss() }
                                     )
                                     MoreOptionsVectorIcon(
@@ -4015,7 +4170,7 @@ fun FullPlayerSheet(
                                         onToggleLyricsFlip = { isAlbumArtLyricsFlipped = !isAlbumArtLyricsFlipped },
                                         onDoubleTapLeft = onDoubleTapLeftAction,
                                         onDoubleTapRight = onDoubleTapRightAction,
-                                        clipShape = RoundedCornerShape(32.dp),
+                                        clipShape = PlayerCardShape32,
                                         modifier = Modifier
                                             .fillMaxHeight()
                                             .aspectRatio(1f)
@@ -4025,9 +4180,9 @@ fun FullPlayerSheet(
                                                 isPulseActive = isReactivePulseActive,
                                                 tiltYProvider = { if (isCurrentActiveTrack) artSkipTiltY.value else 0f }
                                             )
-                                            .shadow(if (isThisSongPlaying) 22.dp else 10.dp, RoundedCornerShape(32.dp), spotColor = userAccent)
+                                            .shadow(if (isThisSongPlaying) 22.dp else 10.dp, PlayerCardShape32, spotColor = userAccent)
                                             .background(animSurface)
-                                            .border(1.5.dp, Color(0x33FFFFFF), RoundedCornerShape(32.dp))
+                                            .border(1.5.dp, Color(0x33FFFFFF), PlayerCardShape32)
                                     ) {
                                         if (safePageBmp != null) {
                                             Image(
@@ -4066,7 +4221,7 @@ fun FullPlayerSheet(
                         }
 
                         // =====================================================
-                        // LOWER CONTROLS SECTION (Title, Scrubber, Transport, Dock)
+                        // LOWER CONTROLS SECTION (Locked Weighted Slots -> ZERO Jitter on A-B Loop)
                         // =====================================================
                         val lowerContainerModifier = when (activeLayout) {
                             MusicPlayerLayout.EDGE -> Modifier
@@ -4076,13 +4231,9 @@ fun FullPlayerSheet(
                             MusicPlayerLayout.GLASS -> Modifier
                                 .fillMaxWidth()
                                 .weight(1.06f)
-                                .clip(RoundedCornerShape(28.dp))
+                                .clip(PlayerCardShape28)
                                 .background(Color.White.copy(alpha = 0.13f))
-                                .border(
-                                    1.2.dp,
-                                    Brush.linearGradient(listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.10f))),
-                                    RoundedCornerShape(28.dp)
-                                )
+                                .border(1.2.dp, PlayerGlassBorderWhite36, PlayerCardShape28)
                                 .padding(horizontal = 16.dp, vertical = 10.dp)
                             else -> Modifier
                                 .fillMaxWidth()
@@ -4092,9 +4243,10 @@ fun FullPlayerSheet(
 
                         Column(
                             modifier = lowerContainerModifier,
-                            verticalArrangement = Arrangement.SpaceEvenly,
                             horizontalAlignment = if (activeLayout == MusicPlayerLayout.MINIMAL) Alignment.Start else Alignment.CenterHorizontally
                         ) {
+                            Spacer(modifier = Modifier.weight(0.45f))
+
                             if (activeLayout == MusicPlayerLayout.MINIMAL) {
                                 Column(
                                     horizontalAlignment = Alignment.Start,
@@ -4143,9 +4295,9 @@ fun FullPlayerSheet(
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Box(
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clip(PlayerChipShape8)
                                                         .background(userAccent.copy(alpha = 0.18f))
-                                                        .border(1.dp, userAccent.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                                        .border(1.dp, userAccent.copy(alpha = 0.6f), PlayerChipShape8)
                                                         .pressScale()
                                                         .clickable {
                                                             manager.triggerHapticFeedback(false)
@@ -4200,9 +4352,9 @@ fun FullPlayerSheet(
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Box(
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clip(PlayerChipShape8)
                                                         .background(userAccent.copy(alpha = 0.18f))
-                                                        .border(1.dp, userAccent.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                                        .border(1.dp, userAccent.copy(alpha = 0.6f), PlayerChipShape8)
                                                         .pressScale()
                                                         .clickable {
                                                             manager.triggerHapticFeedback(false)
@@ -4223,6 +4375,8 @@ fun FullPlayerSheet(
                                 }
                             }
 
+                            Spacer(modifier = Modifier.weight(0.55f))
+
                             PlayerScrubberSection(
                                 manager = manager,
                                 pageSong = pageSong,
@@ -4232,94 +4386,111 @@ fun FullPlayerSheet(
                                 isDark = isDark || isGlassLayout
                             )
 
-                            AnimatedVisibility(
-                                visible = isCurrentActiveTrack && (showAbLoopControls || manager.abLoopStartMs != null || manager.isAbLoopActive),
-                                enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(150)),
-                                exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(120))
+                            // Dedicated Zero-Shift A-B Loop Slot (GPU-only fade + scale -> title & buttons never move by 1px)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1.15f)
+                                    .defaultMinSize(minHeight = 38.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(manager.getCurrentSurfaceColor())
-                                        .border(1.dp, manager.getGlassBorderBrush(), RoundedCornerShape(14.dp))
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                AnimatedVisibility(
+                                    visible = isCurrentActiveTrack && (showAbLoopControls || manager.abLoopStartMs != null || manager.isAbLoopActive),
+                                    enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                                        scaleIn(
+                                            initialScale = 0.92f,
+                                            animationSpec = spring(dampingRatio = 1.0f, stiffness = 520f)
+                                        ),
+                                    exit = fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                                        scaleOut(
+                                            targetScale = 0.92f,
+                                            animationSpec = tween(140, easing = FastOutSlowInEasing)
+                                        )
                                 ) {
-                                    Box(
+                                    Row(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (manager.abLoopStartMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
-                                            .border(1.dp, if (manager.abLoopStartMs != null) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                                            .pressScale()
-                                            .clickable {
-                                                manager.triggerHapticFeedback(false)
-                                                manager.setAbLoopPointA()
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                            .fillMaxWidth()
+                                            .clip(PlayerCardShape14)
+                                            .background(manager.getCurrentSurfaceColor())
+                                            .border(1.dp, manager.getGlassBorderBrush(), PlayerCardShape14)
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(PlayerChipShape8)
+                                                .background(if (manager.abLoopStartMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
+                                                .border(1.dp, if (manager.abLoopStartMs != null) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), PlayerChipShape8)
+                                                .pressScale()
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    manager.setAbLoopPointA()
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = manager.abLoopStartMs?.let { "A ${formatTime(it)}" } ?: "Set A",
+                                                color = if (manager.abLoopStartMs != null) userAccent else effectiveTextPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(PlayerChipShape8)
+                                                .background(if (manager.abLoopEndMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
+                                                .border(1.dp, if (manager.abLoopEndMs != null) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), PlayerChipShape8)
+                                                .pressScale()
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    manager.setAbLoopPointB()
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = manager.abLoopEndMs?.let { "B ${formatTime(it)}" } ?: "Set B",
+                                                color = if (manager.abLoopEndMs != null) userAccent else effectiveTextPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(PlayerChipShape8)
+                                                .background(if (manager.isAbLoopActive) userAccent else Color.Transparent)
+                                                .border(1.dp, if (manager.isAbLoopActive) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), PlayerChipShape8)
+                                                .pressScale()
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    manager.toggleAbLoopActive()
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = if (manager.isAbLoopActive) "Loop ON" else "Loop OFF",
+                                                color = if (manager.isAbLoopActive) Color.White else effectiveTextPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+
                                         Text(
-                                            text = manager.abLoopStartMs?.let { "A ${formatTime(it)}" } ?: "Set A",
-                                            color = if (manager.abLoopStartMs != null) userAccent else effectiveTextPrimary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
+                                            text = "✕",
+                                            color = Color(0xFFEF4444),
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Black,
+                                            modifier = Modifier
+                                                .bounceClick {
+                                                    manager.triggerHapticFeedback(false)
+                                                    manager.clearAbLoop()
+                                                    showAbLoopControls = false
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (manager.abLoopEndMs != null) userAccent.copy(alpha = 0.22f) else Color.Transparent)
-                                            .border(1.dp, if (manager.abLoopEndMs != null) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                                            .pressScale()
-                                            .clickable {
-                                                manager.triggerHapticFeedback(false)
-                                                manager.setAbLoopPointB()
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = manager.abLoopEndMs?.let { "B ${formatTime(it)}" } ?: "Set B",
-                                            color = if (manager.abLoopEndMs != null) userAccent else effectiveTextPrimary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (manager.isAbLoopActive) userAccent else Color.Transparent)
-                                            .border(1.dp, if (manager.isAbLoopActive) userAccent else effectiveTextSecondary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                                            .pressScale()
-                                            .clickable {
-                                                manager.triggerHapticFeedback(false)
-                                                manager.toggleAbLoopActive()
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = if (manager.isAbLoopActive) "Loop ON" else "Loop OFF",
-                                            color = if (manager.isAbLoopActive) Color.White else effectiveTextPrimary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-
-                                    Text(
-                                        text = "✕",
-                                        color = Color(0xFFEF4444),
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Black,
-                                        modifier = Modifier
-                                            .bounceClick {
-                                                manager.triggerHapticFeedback(false)
-                                                manager.clearAbLoop()
-                                                showAbLoopControls = false
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
                                 }
                             }
 
@@ -4389,19 +4560,22 @@ fun FullPlayerSheet(
                                                 Box(modifier = Modifier.size(7.5.dp, 28.dp).clip(RoundedCornerShape(4.dp)).background(iconTint))
                                             }
                                         } else {
-                                            Canvas(
+                                            Spacer(
                                                 modifier = Modifier
                                                     .size(28.dp)
                                                     .offset(x = 2.dp)
-                                            ) {
-                                                val path = Path().apply {
-                                                    moveTo(size.width * 0.18f, size.height * 0.12f)
-                                                    lineTo(size.width * 0.88f, size.height * 0.50f)
-                                                    lineTo(size.width * 0.18f, size.height * 0.88f)
-                                                    close()
-                                                }
-                                                drawPath(path, color = iconTint)
-                                            }
+                                                    .drawWithCache {
+                                                        val path = Path().apply {
+                                                            moveTo(size.width * 0.18f, size.height * 0.12f)
+                                                            lineTo(size.width * 0.88f, size.height * 0.50f)
+                                                            lineTo(size.width * 0.18f, size.height * 0.88f)
+                                                            close()
+                                                        }
+                                                        onDrawBehind {
+                                                            drawPath(path, color = iconTint)
+                                                        }
+                                                    }
+                                            )
                                         }
                                     }
                                 }
@@ -4428,13 +4602,15 @@ fun FullPlayerSheet(
                                 )
                             }
 
+                            Spacer(modifier = Modifier.weight(0.75f))
+
                             // Unified 5-Button Frosted Dock: All 5 icons are matched 24dp / 2.3dp-stroke custom vectors
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(26.dp))
+                                    .clip(PlayerCardShape26)
                                     .background(if (isGlassLayout) Color.White.copy(alpha = 0.14f) else manager.getCurrentSurfaceColor())
-                                    .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(26.dp))
+                                    .border(1.2.dp, manager.getGlassBorderBrush(), PlayerCardShape26)
                                     .padding(vertical = 8.dp, horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
@@ -4472,7 +4648,7 @@ fun FullPlayerSheet(
                                             indication = null
                                         ) {
                                             manager.triggerHapticFeedback(true)
-                                            val currentTrackInList = manager.allSongs.find { it.id == pageSong.id } ?: pageSong
+                                            val currentTrackInList = manager.getSongById(pageSong.id) ?: pageSong
                                             manager.toggleFavorite(currentTrackInList)
                                         },
                                     contentAlignment = Alignment.Center
@@ -4508,6 +4684,8 @@ fun FullPlayerSheet(
                                     MoreOptionsVectorIcon(tint = effectiveTextPrimary)
                                 }
                             }
+
+                            Spacer(modifier = Modifier.weight(0.35f))
                         }
                     }
                 }
@@ -4528,9 +4706,9 @@ fun FullPlayerSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                            .clip(PlayerSheetShape28)
                             .background(manager.getCurrentDialogColor())
-                            .border(1.2.dp, menuGlassBorder, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                            .border(1.2.dp, menuGlassBorder, PlayerSheetShape28)
                             .padding(22.dp)
                     ) {
                         Column(
@@ -4543,7 +4721,7 @@ fun FullPlayerSheet(
                                     .padding(bottom = 8.dp)
                                     .width(42.dp)
                                     .height(4.5.dp)
-                                    .clip(RoundedCornerShape(3.dp))
+                                    .clip(PlayerHandleShape3)
                                     .background(Color(0xFF64748B).copy(alpha = 0.45f))
                             )
                             Text(
@@ -4605,7 +4783,7 @@ fun FullPlayerSheet(
                                 modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                                 colors = ButtonDefaults.buttonColors(containerColor = menuCardBg),
                                 border = BorderStroke(1.2.dp, menuGlassBorder),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = PlayerCardShape12
                             ) {
                                 Text("Cancel", color = manager.getCurrentTextColor(), fontWeight = FontWeight.Bold)
                             }
@@ -4726,6 +4904,14 @@ fun QueueSheet(
     val tempQueue = remember { mutableStateListOf<QueueEntry>() }
     var draggingEntryUid by remember { mutableStateOf<Long?>(null) }
     var dragStartIndex by remember { mutableIntStateOf(-1) }
+    val latestOnReorderStateChange by rememberUpdatedState(onReorderStateChange)
+
+    // Ensure FullPlayerSheet pager lock never gets stuck if QueueSheet disposes mid-drag
+    DisposableEffect(Unit) {
+        onDispose {
+            latestOnReorderStateChange(false)
+        }
+    }
 
     LaunchedEffect(manager.queueVersion, manager.playbackQueue.size) {
         if (draggingEntryUid != null) return@LaunchedEffect
@@ -4847,6 +5033,7 @@ fun QueueSheet(
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val latestOnVisibilityChange by rememberUpdatedState(onVisibilityFractionChange)
     val targetScrimAlpha = if (isDark) 0.50f else 0.32f
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
 
     DisposableEffect(blurTracker, blurToken) {
         if (blurTracker != null && blurToken != -1) {
@@ -4950,7 +5137,7 @@ fun QueueSheet(
     }
 
     LaunchedEffect(draggingEntryUid) {
-        onReorderStateChange(draggingEntryUid != null)
+        latestOnReorderStateChange(draggingEntryUid != null)
         if (draggingEntryUid != null) {
             var currentVelocity = 0f
             var lastFrameTimeNanos = 0L
@@ -5095,9 +5282,9 @@ fun QueueSheet(
                         }
                         .imePadding()
                         .navigationBarsPadding()
-                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .clip(PlayerSheetShape28)
                         .background(manager.getCurrentDialogColor())
-                        .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .border(1.2.dp, manager.getGlassBorderBrush(), PlayerSheetShape28)
                         .nestedScroll(nestedScrollConnection)
                         .clickable(enabled = false) {}
                         .padding(horizontal = 20.dp, vertical = 14.dp)
@@ -5106,6 +5293,7 @@ fun QueueSheet(
                         QueueSheetHeader(
                             manager = manager,
                             accent = accent,
+                            accentBorderBrush = accentBorderBrush,
                             isDark = isDark,
                             trackCount = tempQueue.size,
                             currentTrackDurationMs = currentTrackDurationMs,
@@ -5187,7 +5375,7 @@ fun QueueSheet(
                                 onValueChange = { searchQuery = it },
                                 placeholder = { Text("Filter queue tracks...", color = Color(0xFF64748B), fontSize = 13.sp) },
                                 singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = PlayerCardShape14,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 10.dp),
@@ -5293,6 +5481,7 @@ fun QueueSheet(
                                         song = song,
                                         manager = manager,
                                         accent = accent,
+                                        accentBorderBrush = accentBorderBrush,
                                         isCur = song.id == manager.currentSong?.id,
                                         isBeingDragged = draggingEntryUid == entry.uid,
                                         isAnyDragging = draggingEntryUid != null,
@@ -5406,7 +5595,7 @@ fun QueueSheet(
                                 .pressScale(),
                             colors = ButtonDefaults.buttonColors(containerColor = manager.getCurrentSurfaceColor()),
                             border = BorderStroke(1.2.dp, manager.getGlassBorderBrush()),
-                            shape = RoundedCornerShape(14.dp)
+                            shape = PlayerCardShape14
                         ) {
                             Text(
                                 text = "Close",
@@ -5459,6 +5648,7 @@ fun QueueSheet(
 private fun QueueSheetHeader(
     manager: MusicManager,
     accent: Color,
+    accentBorderBrush: Brush,
     isDark: Boolean,
     trackCount: Int,
     currentTrackDurationMs: Long,
@@ -5501,7 +5691,7 @@ private fun QueueSheetHeader(
                 .padding(bottom = 10.dp)
                 .width(44.dp)
                 .height(5.dp)
-                .clip(RoundedCornerShape(3.dp))
+                .clip(PlayerHandleShape3)
                 .background(Color(0xFF64748B).copy(alpha = 0.45f))
         )
 
@@ -5547,7 +5737,7 @@ private fun QueueSheetHeader(
                         .background(if (isSearchVisible) accent.copy(alpha = 0.20f) else manager.getCurrentSurfaceColor())
                         .border(
                             1.2.dp,
-                            if (isSearchVisible) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush(),
+                            if (isSearchVisible) accentBorderBrush else manager.getGlassBorderBrush(),
                             CircleShape
                         ),
                     contentAlignment = Alignment.Center
@@ -5634,6 +5824,7 @@ private fun QueueTrackRow(
     song: Song,
     manager: MusicManager,
     accent: Color,
+    accentBorderBrush: Brush,
     isCur: Boolean,
     isBeingDragged: Boolean,
     isAnyDragging: Boolean,
@@ -5649,7 +5840,9 @@ private fun QueueTrackRow(
     val swipeOffsetX = remember(song.id) { Animatable(0f) }
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+        if (!manager.hasConfirmedNoAlbumArt(song.id) &&
+            (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)
+        ) {
             albumArtBitmap = manager.loadAlbumArtAsync(song)
         }
     }
@@ -5660,7 +5853,7 @@ private fun QueueTrackRow(
         else -> manager.getCurrentSurfaceColor()
     }
 
-    Box(modifier = modifier.clip(RoundedCornerShape(18.dp))) {
+    Box(modifier = modifier.clip(PlayerCardShape18)) {
         if (abs(swipeOffsetX.value) > 4f) {
             val isRightSwipe = swipeOffsetX.value > 0f
             val armed = abs(swipeOffsetX.value) >= swipeThresholdPx
@@ -5745,12 +5938,12 @@ private fun QueueTrackRow(
                         }
                     }
                 }
-                .clip(RoundedCornerShape(18.dp))
+                .clip(PlayerCardShape18)
                 .background(rowBg)
                 .border(
                     width = if (isBeingDragged || isCur) 1.5.dp else 1.2.dp,
-                    brush = if (isBeingDragged || isCur) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush(),
-                    shape = RoundedCornerShape(18.dp)
+                    brush = if (isBeingDragged || isCur) accentBorderBrush else manager.getGlassBorderBrush(),
+                    shape = PlayerCardShape18
                 )
                 .clickable {
                     if (!isAnyDragging) onClickTrack()
@@ -5761,12 +5954,12 @@ private fun QueueTrackRow(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(PlayerCardShape10)
                     .background(Color(0xFF1E293B))
                     .border(
                         width = if (isCur) 1.5.dp else 0.8.dp,
                         color = if (isCur) accent else Color.White.copy(alpha = 0.20f),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = PlayerCardShape10
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -5853,18 +6046,18 @@ private fun QueueFloatingDragCard(
                 scaleX = 1.04f
                 scaleY = 1.04f
             }
-            .shadow(24.dp, RoundedCornerShape(18.dp), spotColor = accent)
-            .clip(RoundedCornerShape(18.dp))
+            .shadow(24.dp, PlayerCardShape18, spotColor = accent)
+            .clip(PlayerCardShape18)
             .background(accent.copy(alpha = 0.28f))
             .background(manager.getCurrentDialogColor())
-            .border(1.5.dp, accent, RoundedCornerShape(18.dp))
+            .border(1.5.dp, accent, PlayerCardShape18)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(PlayerCardShape10)
                 .background(Color(0xFF1E293B)),
             contentAlignment = Alignment.Center
         ) {
@@ -5934,10 +6127,10 @@ private fun QueueBottomPills(
     ) {
         Row(
             modifier = Modifier
-                .shadow(12.dp, RoundedCornerShape(22.dp), spotColor = accent.copy(alpha = 0.45f))
-                .clip(RoundedCornerShape(22.dp))
+                .shadow(12.dp, PlayerCardShape22, spotColor = accent.copy(alpha = 0.45f))
+                .clip(PlayerCardShape22)
                 .background(accent)
-                .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.35f), PlayerCardShape22)
                 .pressScale()
                 .clickable { onJumpToCurrent() }
                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -5962,10 +6155,10 @@ private fun QueueBottomPills(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .shadow(14.dp, RoundedCornerShape(16.dp))
-                    .clip(RoundedCornerShape(16.dp))
+                    .shadow(14.dp, PlayerCardShape16)
+                    .clip(PlayerCardShape16)
                     .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
-                    .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(16.dp))
+                    .border(1.2.dp, manager.getGlassBorderBrush(), PlayerCardShape16)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -6000,10 +6193,10 @@ private fun QueueBottomPills(
     ) {
         Box(
             modifier = Modifier
-                .shadow(12.dp, RoundedCornerShape(16.dp))
-                .clip(RoundedCornerShape(16.dp))
+                .shadow(12.dp, PlayerCardShape16)
+                .clip(PlayerCardShape16)
                 .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
-                .border(1.2.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                .border(1.2.dp, accent.copy(alpha = 0.6f), PlayerCardShape16)
                 .padding(horizontal = 16.dp, vertical = 9.dp)
         ) {
             Text(
@@ -6032,9 +6225,9 @@ private fun QueueSavePlaylistModal(
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(PlayerCardShape22)
                 .background(manager.getCurrentDialogColor())
-                .border(1.4.dp, manager.getGlassBorderBrush(), RoundedCornerShape(22.dp))
+                .border(1.4.dp, manager.getGlassBorderBrush(), PlayerCardShape22)
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -6049,7 +6242,7 @@ private fun QueueSavePlaylistModal(
                 onValueChange = onNameChange,
                 placeholder = { Text("Playlist Name", color = Color(0xFF64748B)) },
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
+                shape = PlayerCardShape12,
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = manager.getCurrentTextColor(),
@@ -6070,7 +6263,7 @@ private fun QueueSavePlaylistModal(
                     modifier = Modifier.weight(1f).height(46.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = manager.getCurrentSurfaceColor()),
                     border = BorderStroke(1.2.dp, manager.getGlassBorderBrush()),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = PlayerCardShape12
                 ) {
                     Text("Cancel", color = manager.getCurrentTextColor(), fontWeight = FontWeight.Bold)
                 }
@@ -6078,7 +6271,7 @@ private fun QueueSavePlaylistModal(
                     onClick = onConfirmSave,
                     modifier = Modifier.weight(1f).height(46.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = accent),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = PlayerCardShape12
                 ) {
                     Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
                 }
@@ -6166,6 +6359,7 @@ fun MelovishPillSlider(
             val trackWidth = size.width - (trackPadding * 2)
             val trackHeight = 10.dp.toPx()
             val trackRadius = trackHeight / 2f
+            val trackCorner = CornerRadius(trackRadius, trackRadius)
 
             val thumbCenterX = trackPadding + (currentFraction * trackWidth)
             val thumbIndicatorWidth = 3.5.dp.toPx()
@@ -6179,7 +6373,7 @@ fun MelovishPillSlider(
                     color = activeAccent,
                     topLeft = Offset(trackPadding, centerY - (trackHeight / 2f)),
                     size = Size(activeFillWidth, trackHeight),
-                    cornerRadius = CornerRadius(trackRadius, trackRadius)
+                    cornerRadius = trackCorner
                 )
             }
 
@@ -6191,15 +6385,18 @@ fun MelovishPillSlider(
                     color = inactiveColor,
                     topLeft = Offset(inactiveStartX, centerY - (trackHeight / 2f)),
                     size = Size(inactiveWidth, trackHeight),
-                    cornerRadius = CornerRadius(trackRadius, trackRadius)
+                    cornerRadius = trackCorner
                 )
 
+                val dotColor = activeAccent.copy(alpha = 0.50f)
+                val dotMinX = inactiveStartX + 2.dp.toPx()
+                val dotRadius = 1.6.dp.toPx()
                 for (i in 0..dotCount) {
                     val dotX = trackPadding + ((i / dotCount.toFloat()) * trackWidth)
-                    if (dotX >= inactiveStartX + 2.dp.toPx()) {
+                    if (dotX >= dotMinX) {
                         drawCircle(
-                            color = activeAccent.copy(alpha = 0.50f),
-                            radius = 1.6.dp.toPx(),
+                            color = dotColor,
+                            radius = dotRadius,
                             center = Offset(dotX, centerY)
                         )
                     }
@@ -6275,7 +6472,10 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
 
     val isProMode = AudioEffectsManager.isProEqModeActive
     var selectedParametricIdx by remember { mutableIntStateOf(0) }
+    val topModeTabs = remember { listOf("Basic (5-Band)", "Pro Studio (DSP)") }
     val proModes = remember { ProEqMode.values().toList() }
+    val proModeLabels = remember { proModes.map { it.label } }
+    val parametricBandLabels = remember { listOf("B1", "B2", "B3", "B4", "B5") }
     val filterTypes = remember { BiquadFilterType.values().toList() }
     val proPresetKeys = remember { AudioEffectsManager.pro10BandPresets.keys.toList() }
 
@@ -6285,9 +6485,9 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                 .fillMaxWidth()
                 .fillMaxHeight(0.90f)
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(PlayerSheetShape28)
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, PlayerSheetShape28)
                 .padding(20.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -6297,7 +6497,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(PlayerHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
 
@@ -6337,7 +6537,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
 
                         Button(
                             onClick = dismissSheet,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = PlayerCardShape10,
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                             modifier = Modifier.pressScale()
                         ) {
@@ -6349,7 +6549,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                 Spacer(modifier = Modifier.height(12.dp))
 
                 LiquidGlassSegmentedBar(
-                    items = listOf("Basic (5-Band)", "Pro Studio (DSP)"),
+                    items = topModeTabs,
                     selectedIndex = if (isProMode) 1 else 0,
                     onItemSelected = { idx -> manager.setProEqModeActive(idx == 1) },
                     manager = manager,
@@ -6396,9 +6596,9 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .clip(PlayerCardShape18)
                                             .background(cardBg)
-                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                            .border(1.2.dp, glassBorderBrush, PlayerCardShape18)
                                             .padding(14.dp)
                                     ) {
                                         Row(
@@ -6412,59 +6612,63 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
 
                                         Spacer(modifier = Modifier.height(10.dp))
 
-                                        Canvas(
+                                        Spacer(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(110.dp)
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .clip(PlayerCardShape12)
                                                 .background(if (isDark) Color(0x44000000) else Color(0x18000000))
-                                        ) {
-                                            val w = size.width
-                                            val h = size.height
-                                            val midY = h / 2f
-                                            val gridColor = if (isDark) Color(0x28FFFFFF) else Color(0x22000000)
+                                                .drawWithCache {
+                                                    val w = size.width
+                                                    val h = size.height
+                                                    val midY = h / 2f
+                                                    val gridColor = if (isDark) Color(0x28FFFFFF) else Color(0x22000000)
+                                                    val midStrokeW = 1.dp.toPx()
+                                                    val subStrokeW = 0.7.dp.toPx()
 
-                                            drawLine(gridColor, Offset(0f, midY), Offset(w, midY), 1.dp.toPx())
-                                            drawLine(gridColor, Offset(0f, h * 0.25f), Offset(w, h * 0.25f), 0.7.dp.toPx())
-                                            drawLine(gridColor, Offset(0f, h * 0.75f), Offset(w, h * 0.75f), 0.7.dp.toPx())
+                                                    val samples = sampledDb.size - 1
+                                                    val curvePath = Path()
+                                                    val fillPath = Path()
 
-                                            val samples = sampledDb.size - 1
-                                            val curvePath = Path()
-                                            val fillPath = Path()
+                                                    for (s in 0..samples) {
+                                                        val frac = s.toFloat() / samples.toFloat()
+                                                        val x = frac * w
+                                                        val y = (midY - (sampledDb[s] / 18f) * (h * 0.45f)).coerceIn(4f, h - 4f)
+                                                        if (s == 0) {
+                                                            curvePath.moveTo(x, y)
+                                                            fillPath.moveTo(x, midY)
+                                                            fillPath.lineTo(x, y)
+                                                        } else {
+                                                            curvePath.lineTo(x, y)
+                                                            fillPath.lineTo(x, y)
+                                                        }
+                                                    }
+                                                    fillPath.lineTo(w, midY)
+                                                    fillPath.close()
 
-                                            for (s in 0..samples) {
-                                                val frac = s.toFloat() / samples.toFloat()
-                                                val x = frac * w
-                                                val y = (midY - (sampledDb[s] / 18f) * (h * 0.45f)).coerceIn(4f, h - 4f)
-                                                if (s == 0) {
-                                                    curvePath.moveTo(x, y)
-                                                    fillPath.moveTo(x, midY)
-                                                    fillPath.lineTo(x, y)
-                                                } else {
-                                                    curvePath.lineTo(x, y)
-                                                    fillPath.lineTo(x, y)
+                                                    val activeCol = if (eqEnabled) accent else Color.Gray
+                                                    val fillBrush = Brush.verticalGradient(
+                                                        listOf(activeCol.copy(alpha = 0.30f), Color.Transparent)
+                                                    )
+                                                    val curveStroke = Stroke(
+                                                        width = 2.4.dp.toPx(),
+                                                        cap = StrokeCap.Round,
+                                                        join = StrokeJoin.Round
+                                                    )
+
+                                                    onDrawBehind {
+                                                        drawLine(gridColor, Offset(0f, midY), Offset(w, midY), midStrokeW)
+                                                        drawLine(gridColor, Offset(0f, h * 0.25f), Offset(w, h * 0.25f), subStrokeW)
+                                                        drawLine(gridColor, Offset(0f, h * 0.75f), Offset(w, h * 0.75f), subStrokeW)
+                                                        drawPath(path = fillPath, brush = fillBrush)
+                                                        drawPath(path = curvePath, color = activeCol, style = curveStroke)
+                                                    }
                                                 }
-                                            }
-                                            fillPath.lineTo(w, midY)
-                                            fillPath.close()
-
-                                            val activeCol = if (eqEnabled) accent else Color.Gray
-                                            drawPath(
-                                                path = fillPath,
-                                                brush = Brush.verticalGradient(
-                                                    listOf(activeCol.copy(alpha = 0.30f), Color.Transparent)
-                                                )
-                                            )
-                                            drawPath(
-                                                path = curvePath,
-                                                color = activeCol,
-                                                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                            )
-                                        }
+                                        )
                                     }
 
                                     LiquidGlassSegmentedBar(
-                                        items = proModes.map { it.label },
+                                        items = proModeLabels,
                                         selectedIndex = proModes.indexOf(AudioEffectsManager.proEqSubMode).coerceAtLeast(0),
                                         onItemSelected = { idx ->
                                             AudioEffectsManager.updateProEqSubMode(proModes[idx])
@@ -6489,12 +6693,12 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                         val isSel = AudioEffectsManager.selectedProPreset == preset && manager.isEqEnabled
                                                         Box(
                                                             modifier = Modifier
-                                                                .clip(RoundedCornerShape(12.dp))
+                                                                .clip(PlayerCardShape12)
                                                                 .background(if (isSel) accent else cardBg)
                                                                 .border(
                                                                     1.2.dp,
                                                                     if (isSel) accentBorderBrush else glassBorderBrush,
-                                                                    RoundedCornerShape(12.dp)
+                                                                    PlayerCardShape12
                                                                 )
                                                                 .clickable {
                                                                     manager.triggerHapticFeedback(false)
@@ -6512,9 +6716,9 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .height(210.dp)
-                                                        .clip(RoundedCornerShape(18.dp))
+                                                        .clip(PlayerCardShape18)
                                                         .background(cardBg)
-                                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                                        .border(1.2.dp, glassBorderBrush, PlayerCardShape18)
                                                         .padding(horizontal = 6.dp, vertical = 10.dp)
                                                 ) {
                                                     Row(
@@ -6552,9 +6756,9 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(18.dp))
+                                                    .clip(PlayerCardShape18)
                                                     .background(cardBg)
-                                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                                    .border(1.2.dp, glassBorderBrush, PlayerCardShape18)
                                                     .padding(14.dp),
                                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                                             ) {
@@ -6578,7 +6782,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                 }
 
                                                 LiquidGlassSegmentedBar(
-                                                    items = listOf("B1", "B2", "B3", "B4", "B5"),
+                                                    items = parametricBandLabels,
                                                     selectedIndex = safeBandIdx,
                                                     onItemSelected = { idx -> selectedParametricIdx = idx },
                                                     manager = manager,
@@ -6592,12 +6796,12 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                         val isSel = activeBand.type == fType
                                                         Box(
                                                             modifier = Modifier
-                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .clip(PlayerChipShape8)
                                                                 .background(if (isSel) accent.copy(alpha = 0.22f) else cardBg)
                                                                 .border(
                                                                     1.dp,
                                                                     if (isSel) accentBorderBrush else glassBorderBrush,
-                                                                    RoundedCornerShape(8.dp)
+                                                                    PlayerChipShape8
                                                                 )
                                                                 .clickable {
                                                                     manager.triggerHapticFeedback(false)
@@ -6692,9 +6896,9 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .clip(PlayerCardShape18)
                                             .background(cardBg)
-                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                            .border(1.2.dp, glassBorderBrush, PlayerCardShape18)
                                             .padding(16.dp),
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
@@ -6757,12 +6961,12 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                                 val isSel = manager.selectedEqPreset == preset && manager.isEqEnabled
                                                 Box(
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clip(PlayerCardShape12)
                                                         .background(if (isSel) accent else cardBg)
                                                         .border(
                                                             width = 1.2.dp,
                                                             brush = if (isSel) accentBorderBrush else glassBorderBrush,
-                                                            shape = RoundedCornerShape(12.dp)
+                                                            shape = PlayerCardShape12
                                                         )
                                                         .clickable {
                                                             manager.triggerHapticFeedback(false)
@@ -6789,9 +6993,9 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(210.dp)
-                                                .clip(RoundedCornerShape(18.dp))
+                                                .clip(PlayerCardShape18)
                                                 .background(cardBg)
-                                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                                .border(1.2.dp, glassBorderBrush, PlayerCardShape18)
                                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                                         ) {
                                             Row(
@@ -6831,9 +7035,9 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(PlayerCardShape18)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                .border(1.2.dp, glassBorderBrush, PlayerCardShape18)
                                 .padding(16.dp)
                         ) {
                             Text("Bass Boost: ${if (manager.isEqEnabled) manager.bassBoostPercent else 0}%", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -6880,9 +7084,9 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(PlayerCardShape18)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                .border(1.2.dp, glassBorderBrush, PlayerCardShape18)
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
@@ -6939,7 +7143,7 @@ fun EqualizerSheet(manager: MusicManager, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = PlayerCardShape12
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -7014,12 +7218,13 @@ fun VerticalBandFader(
                 val bottomY = size.height - 8.dp.toPx()
                 val trackHeight = bottomY - topY
                 val knobY = bottomY - (fraction * trackHeight)
+                val strokeW = 3.dp.toPx()
 
                 drawLine(
                     color = if (isDark) Color(0xFF334155) else Color(0xFFCBD5E1),
                     start = Offset(centerX, topY),
                     end = Offset(centerX, bottomY),
-                    strokeWidth = 3.dp.toPx(),
+                    strokeWidth = strokeW,
                     cap = StrokeCap.Round
                 )
 
@@ -7027,7 +7232,7 @@ fun VerticalBandFader(
                     color = accentColor,
                     start = Offset(centerX, bottomY),
                     end = Offset(centerX, knobY),
-                    strokeWidth = 3.dp.toPx(),
+                    strokeWidth = strokeW,
                     cap = StrokeCap.Round
                 )
 
@@ -7062,7 +7267,7 @@ fun MenuRow(icon: String, text: String, isDark: Boolean, isDanger: Boolean = fal
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(PlayerCardShape12)
             .clickable { onClick() }
             .padding(vertical = 10.dp, horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -7073,7 +7278,7 @@ fun MenuRow(icon: String, text: String, isDark: Boolean, isDanger: Boolean = fal
     }
 }
 
-// Leaf Thin Progress Line for MiniPlayerDock (Isolates 120ms currentPosition updates)
+// Leaf Thin Progress Line for MiniPlayerDock (Draw-phase 120Hz/165Hz animation — zero per-frame recompositions)
 @UnstableApi
 @Composable
 private fun MiniPlayerProgressLine(
@@ -7083,23 +7288,26 @@ private fun MiniPlayerProgressLine(
 ) {
     val dur = manager.duration.coerceAtLeast(1L)
     val fraction = (manager.currentPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-    val animatedFrac by animateFloatAsState(
+    val animatedFracState = animateFloatAsState(
         targetValue = fraction,
         animationSpec = tween(durationMillis = 120, easing = LinearEasing),
         label = "miniProgressFrac"
     )
-    Canvas(modifier = modifier.fillMaxWidth().height(2.5.dp)) {
-        drawRect(
-            color = accent.copy(alpha = 0.16f),
-            size = size
-        )
-        if (animatedFrac > 0.002f) {
-            drawRect(
-                color = accent,
-                size = Size(size.width * animatedFrac, size.height)
-            )
-        }
-    }
+    Spacer(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(2.5.dp)
+            .drawWithCache {
+                val trackColor = accent.copy(alpha = 0.16f)
+                onDrawBehind {
+                    drawRect(color = trackColor, size = size)
+                    val frac = animatedFracState.value
+                    if (frac > 0.002f) {
+                        drawRect(color = accent, size = Size(size.width * frac, size.height))
+                    }
+                }
+            }
+    )
 }
 
 // Option R1: Dead-Center Symmetric Custom Vector Undo Button with 4-Second Draining Liquid Countdown Ring & Tap Spin
@@ -7114,6 +7322,15 @@ private fun MiniPlayerUndoRestoreButton(
     val scope = rememberCoroutineScope()
     val countdown = remember(snapshotId) { Animatable(1f) }
     val tapSpin = remember(snapshotId) { Animatable(0f) }
+
+    val bgBrush = remember(accent, isDark) {
+        Brush.radialGradient(
+            listOf(
+                accent.copy(alpha = if (isDark) 0.28f else 0.18f),
+                accent.copy(alpha = if (isDark) 0.12f else 0.08f)
+            )
+        )
+    }
 
     LaunchedEffect(snapshotId) {
         countdown.snapTo(1f)
@@ -7133,84 +7350,90 @@ private fun MiniPlayerUndoRestoreButton(
                 onRestoreClick()
             }
             .clip(CircleShape)
-            .background(
-                Brush.radialGradient(
-                    listOf(
-                        accent.copy(alpha = if (isDark) 0.28f else 0.18f),
-                        accent.copy(alpha = if (isDark) 0.12f else 0.08f)
-                    )
-                )
-            ),
+            .background(bgBrush),
         contentAlignment = Alignment.Center
     ) {
-        // 4-Second Draining Countdown Rim Ring
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val ringStroke = 2.1.dp.toPx()
-            val inset = ringStroke / 2f + 0.5.dp.toPx()
-            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
-            val topLeft = Offset(inset, inset)
+        // 4-Second Draining Countdown Rim Ring (cached strokes & geometry)
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val ringStroke = 2.1.dp.toPx()
+                    val inset = ringStroke / 2f + 0.5.dp.toPx()
+                    val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                    val topLeft = Offset(inset, inset)
+                    val trackColor = accent.copy(alpha = if (isDark) 0.24f else 0.18f)
+                    val trackStroke = Stroke(width = ringStroke)
+                    val activeStroke = Stroke(width = ringStroke, cap = StrokeCap.Round)
 
-            drawArc(
-                color = accent.copy(alpha = if (isDark) 0.24f else 0.18f),
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = ringStroke)
-            )
+                    onDrawBehind {
+                        drawArc(
+                            color = trackColor,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = trackStroke
+                        )
 
-            val sweep = (360f * countdown.value).coerceIn(0f, 360f)
-            if (sweep > 1f) {
-                drawArc(
-                    color = accent,
-                    startAngle = -90f,
-                    sweepAngle = sweep,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = ringStroke, cap = StrokeCap.Round)
-                )
-            }
-        }
+                        val sweep = (360f * countdown.value).coerceIn(0f, 360f)
+                        if (sweep > 1f) {
+                            drawArc(
+                                color = accent,
+                                startAngle = -90f,
+                                sweepAngle = sweep,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = activeStroke
+                            )
+                        }
+                    }
+                }
+        )
 
-        // Crisp, Symmetric Counter-Clockwise Replay Vector (exact 12-o'clock horizontal arrowhead + 260° arc)
-        Canvas(
+        // Crisp, Symmetric Counter-Clockwise Replay Vector (cached Path & Stroke)
+        Spacer(
             modifier = Modifier
                 .size(18.dp)
                 .graphicsLayer { rotationZ = tapSpin.value }
-        ) {
-            val w = size.width
-            val h = size.height
-            val r = minOf(w, h) * 0.34f
-            val cx = w * 0.50f
-            val cy = h * 0.55f
-            val strokeW = 2.1.dp.toPx()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val r = minOf(w, h) * 0.34f
+                    val cx = w * 0.50f
+                    val cy = h * 0.55f
+                    val arcTopLeft = Offset(cx - r, cy - r)
+                    val arcSize = Size(r * 2f, r * 2f)
+                    val arcStroke = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
 
-            drawArc(
-                color = accent,
-                startAngle = -80f,
-                sweepAngle = 260f,
-                useCenter = false,
-                topLeft = Offset(cx - r, cy - r),
-                size = Size(r * 2f, r * 2f),
-                style = Stroke(width = strokeW, cap = StrokeCap.Round)
-            )
-
-            val tipY = cy - r
-            val arrowHead = Path().apply {
-                moveTo(cx - r * 0.34f, tipY)
-                lineTo(cx + r * 0.22f, tipY - r * 0.44f)
-                lineTo(cx + r * 0.22f, tipY + r * 0.44f)
-                close()
-            }
-            drawPath(path = arrowHead, color = accent, style = Fill)
-        }
+                    val tipY = cy - r
+                    val arrowHead = Path().apply {
+                        moveTo(cx - r * 0.34f, tipY)
+                        lineTo(cx + r * 0.22f, tipY - r * 0.44f)
+                        lineTo(cx + r * 0.22f, tipY + r * 0.44f)
+                        close()
+                    }
+                    onDrawBehind {
+                        drawArc(
+                            color = accent,
+                            startAngle = -80f,
+                            sweepAngle = 260f,
+                            useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
+                            style = arcStroke
+                        )
+                        drawPath(path = arrowHead, color = accent, style = Fill)
+                    }
+                }
+        )
     }
 }
 
-// Mini Player Dock with Frosted Specular Border, Directional Title Slide, Bottom Progress Line,
-// Swipe-to-Skip, Squircle Morph, Option R1 4-Second Countdown Undo Vector & Long-Press Quick Queues Trigger
+// Mini Player Dock with 1:1 Finger-Tracked Drag-Up into FullPlayer, Directional Title Slide,
+// Bottom Progress Line, Horizontal Swipe-to-Skip, Squircle Morph & 4-Second Undo Vector
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -7219,6 +7442,8 @@ fun MiniPlayerDock(
     onClick: () -> Unit,
     onDismiss: () -> Unit = {},
     onLongClick: () -> Unit = {},
+    onExpandDragDelta: (Float) -> Unit = {},
+    onExpandDragEnd: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -7231,9 +7456,19 @@ fun MiniPlayerDock(
         cachedUndoBanner = undoBanner
     }
 
+    val latestIsPlaying by rememberUpdatedState(manager.isPlaying)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestOnExpandDragDelta by rememberUpdatedState(onExpandDragDelta)
+    val latestOnExpandDragEnd by rememberUpdatedState(onExpandDragEnd)
+    val expandDragRangePx = remember(context) {
+        (context.resources.displayMetrics.heightPixels.toFloat() * 0.72f).coerceAtLeast(1000f)
+    }
+
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+        if (!manager.hasConfirmedNoAlbumArt(song.id) &&
+            (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)
+        ) {
             albumArtBitmap = manager.loadAlbumArtAsync(song)
         }
     }
@@ -7253,47 +7488,80 @@ fun MiniPlayerDock(
         modifier = modifier
             .shadow(
                 elevation = 16.dp,
-                shape = RoundedCornerShape(24.dp),
+                shape = PlayerCardShape24,
                 spotColor = accent.copy(alpha = 0.35f),
                 ambientColor = if (isDark) Color.Black.copy(alpha = 0.70f) else Color(0x44000000)
             )
-            .clip(RoundedCornerShape(24.dp))
+            .clip(PlayerCardShape24)
             .background(scrimColor)
             .background(dialogColor)
-            .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(24.dp))
-            .pointerInput(manager.isPlaying, song.id) {
-                var totalX = 0f
-                var totalY = 0f
-                var gestureHandled = false
-                detectDragGestures(
-                    onDragStart = {
-                        totalX = 0f
-                        totalY = 0f
-                        gestureHandled = false
-                    },
-                    onDrag = { change, dragAmount ->
-                        if (gestureHandled) return@detectDragGestures
-                        totalX += dragAmount.x
-                        totalY += dragAmount.y
-                        if (abs(totalX) > abs(totalY) && abs(totalX) > 75f) {
+            .border(1.2.dp, manager.getGlassBorderBrush(), PlayerCardShape24)
+            .pointerInput(song.id) {
+                val touchSlop = viewConfiguration.touchSlop
+                val horizontalSkipThresholdPx = 56.dp.toPx()
+                val dismissDownThresholdPx = 38.dp.toPx()
+
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    // 0 = undecided, 1 = horizontal skip, 2 = 1:1 vertical expand, 3 = swipe-down dismiss
+                    var dragMode = 0
+                    var skipOrDismissFired = false
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                        if (!change.pressed) {
+                            if (dragMode == 2) {
+                                val velY = velocityTracker.calculateVelocity().y
+                                latestOnExpandDragEnd(velY)
+                            }
+                            break
+                        }
+
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        val delta = change.position - change.previousPosition
+                        totalDx += delta.x
+                        totalDy += delta.y
+
+                        if (dragMode == 0) {
+                            if (change.isConsumed) break
+                            if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.15f) {
+                                dragMode = 1
+                                change.consume()
+                            } else if (totalDy < -touchSlop && abs(totalDy) > abs(totalDx) * 1.1f) {
+                                dragMode = 2
+                                change.consume()
+                                latestOnExpandDragDelta(-(totalDy + touchSlop) / expandDragRangePx)
+                            } else if (totalDy > touchSlop && abs(totalDy) > abs(totalDx) * 1.1f) {
+                                dragMode = 3
+                                change.consume()
+                            }
+                        } else {
                             change.consume()
-                            gestureHandled = true
-                            manager.triggerHapticFeedback(false)
-                            if (totalX < 0f) manager.playNext() else manager.playPrevious()
-                        } else if (abs(totalY) > abs(totalX)) {
-                            if (totalY < -35f) {
-                                change.consume()
-                                gestureHandled = true
-                                onClick()
-                            } else if (totalY > 45f && !manager.isPlaying) {
-                                change.consume()
-                                gestureHandled = true
-                                manager.triggerHapticFeedback(false)
-                                onDismiss()
+                            when (dragMode) {
+                                1 -> if (!skipOrDismissFired && abs(totalDx) >= horizontalSkipThresholdPx) {
+                                    skipOrDismissFired = true
+                                    manager.triggerHapticFeedback(false)
+                                    if (totalDx < 0f) manager.playNext() else manager.playPrevious()
+                                }
+                                2 -> {
+                                    latestOnExpandDragDelta(-delta.y / expandDragRangePx)
+                                }
+                                3 -> if (!skipOrDismissFired && !latestIsPlaying && totalDy >= dismissDownThresholdPx) {
+                                    skipOrDismissFired = true
+                                    manager.triggerHapticFeedback(false)
+                                    latestOnDismiss()
+                                }
                             }
                         }
                     }
-                )
+                }
             }
             .combinedClickable(
                 onClick = { onClick() },
@@ -7313,7 +7581,7 @@ fun MiniPlayerDock(
                 Box(
                     modifier = Modifier
                         .size(42.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .clip(PlayerCardShape11)
                         .background(Color(0xFF1E293B)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -7413,23 +7681,26 @@ fun MiniPlayerDock(
                     ) { playing ->
                         if (playing) {
                             Row(horizontalArrangement = Arrangement.spacedBy(3.5.dp)) {
-                                Box(modifier = Modifier.size(3.5.dp, 13.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
-                                Box(modifier = Modifier.size(3.5.dp, 13.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
+                                Box(modifier = Modifier.size(3.5.dp, 13.dp).clip(PlayerBarShape2).background(Color.White))
+                                Box(modifier = Modifier.size(3.5.dp, 13.dp).clip(PlayerBarShape2).background(Color.White))
                             }
                         } else {
-                            Canvas(
+                            Spacer(
                                 modifier = Modifier
                                     .size(15.dp)
                                     .offset(x = 1.2.dp)
-                            ) {
-                                val path = Path().apply {
-                                    moveTo(size.width * 0.18f, size.height * 0.12f)
-                                    lineTo(size.width * 0.88f, size.height * 0.50f)
-                                    lineTo(size.width * 0.18f, size.height * 0.88f)
-                                    close()
-                                }
-                                drawPath(path, color = Color.White)
-                            }
+                                    .drawWithCache {
+                                        val path = Path().apply {
+                                            moveTo(size.width * 0.18f, size.height * 0.12f)
+                                            lineTo(size.width * 0.88f, size.height * 0.50f)
+                                            lineTo(size.width * 0.18f, size.height * 0.88f)
+                                            close()
+                                        }
+                                        onDrawBehind {
+                                            drawPath(path, color = Color.White)
+                                        }
+                                    }
+                            )
                         }
                     }
                 }
@@ -7459,7 +7730,7 @@ private fun ActiveSleepTimerBanner(
     ) {
         Column {
             Spacer(modifier = Modifier.height(14.dp))
-            Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0x1AEF4444)).padding(14.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().clip(PlayerCardShape16).background(Color(0x1AEF4444)).padding(14.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
                         Text("⏳ Timer Active", color = Color(0xFFEF4444), fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -7468,7 +7739,7 @@ private fun ActiveSleepTimerBanner(
                     Button(
                         onClick = onEndClick,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = PlayerCardShape10,
                         modifier = Modifier.pressScale()
                     ) {
                         Text("End", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -7498,9 +7769,9 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(PlayerSheetShape28)
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, PlayerSheetShape28)
                 .padding(22.dp)
         ) {
             Column(
@@ -7514,7 +7785,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(PlayerHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
 
@@ -7545,9 +7816,9 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                             modifier = Modifier
                                 .weight(1f)
                                 .height(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(PlayerCardShape12)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                .border(1.2.dp, glassBorderBrush, PlayerCardShape12)
                                 .pressScale()
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
@@ -7566,9 +7837,9 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(PlayerCardShape12)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                        .border(1.2.dp, glassBorderBrush, PlayerCardShape12)
                         .pressScale()
                         .clickable {
                             manager.triggerHapticFeedback(false)
@@ -7627,7 +7898,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                             dismissSheet()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = PlayerCardShape12,
                         modifier = Modifier.height(48.dp).pressScale()
                     ) {
                         Text("Set", color = Color.White, fontWeight = FontWeight.Bold)
@@ -7638,9 +7909,9 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(PlayerCardShape16)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                        .border(1.2.dp, glassBorderBrush, PlayerCardShape16)
                         .padding(14.dp)
                 ) {
                     Row(
@@ -7673,12 +7944,12 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(34.dp)
-                                        .clip(RoundedCornerShape(9.dp))
+                                        .clip(PlayerChipShape9)
                                         .background(if (isSel) accent else Color.Transparent)
                                         .border(
                                             1.dp,
                                             if (isSel) accentBorderBrush else glassBorderBrush,
-                                            RoundedCornerShape(9.dp)
+                                            PlayerChipShape9
                                         )
                                         .clickable {
                                             manager.triggerHapticFeedback(false)
@@ -7699,7 +7970,7 @@ fun SleepTimerDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = PlayerCardShape12
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -7737,9 +8008,9 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                 .fillMaxWidth()
                 .imePadding()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(PlayerSheetShape28)
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, PlayerSheetShape28)
                 .padding(22.dp)
         ) {
             Column {
@@ -7749,7 +8020,7 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(PlayerHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
 
@@ -7765,7 +8036,7 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                             isCreatingNew = !isCreatingNew
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = PlayerCardShape10,
                         modifier = Modifier.pressScale()
                     ) {
                         Text(if (isCreatingNew) "Cancel" else "+ New", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -7786,7 +8057,7 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                                 placeholder = { Text("Playlist Name", color = Color(0xFF64748B)) },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = PlayerCardShape12,
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedTextColor = textColor,
                                     unfocusedTextColor = textColor,
@@ -7806,7 +8077,7 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = PlayerCardShape12,
                                 modifier = Modifier.height(54.dp).pressScale()
                             ) {
                                 Text("Create", color = Color.White, fontWeight = FontWeight.Bold)
@@ -7830,9 +8101,9 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(PlayerCardShape12)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                .border(1.2.dp, glassBorderBrush, PlayerCardShape12)
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     if (isAlreadyIn) {
@@ -7863,7 +8134,7 @@ fun AddToPlaylistDialog(manager: MusicManager, song: Song, onDismiss: () -> Unit
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = PlayerCardShape12
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -7896,9 +8167,9 @@ fun AddMultipleToPlaylistDialog(
                 .fillMaxWidth()
                 .imePadding()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(PlayerSheetShape28)
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, PlayerSheetShape28)
                 .padding(22.dp)
         ) {
             Column {
@@ -7908,7 +8179,7 @@ fun AddMultipleToPlaylistDialog(
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(PlayerHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
 
@@ -7924,7 +8195,7 @@ fun AddMultipleToPlaylistDialog(
                             isCreatingNew = !isCreatingNew
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = PlayerCardShape10,
                         modifier = Modifier.pressScale()
                     ) {
                         Text(if (isCreatingNew) "Cancel" else "+ New", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -7945,7 +8216,7 @@ fun AddMultipleToPlaylistDialog(
                                 placeholder = { Text("Playlist Name", color = Color(0xFF64748B)) },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = PlayerCardShape12,
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedTextColor = textColor,
                                     unfocusedTextColor = textColor,
@@ -7965,7 +8236,7 @@ fun AddMultipleToPlaylistDialog(
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = PlayerCardShape12,
                                 modifier = Modifier.height(54.dp).pressScale()
                             ) {
                                 Text("Create", color = Color.White, fontWeight = FontWeight.Bold)
@@ -7988,9 +8259,9 @@ fun AddMultipleToPlaylistDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(PlayerCardShape12)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                .border(1.2.dp, glassBorderBrush, PlayerCardShape12)
                                 .clickable {
                                     manager.triggerHapticFeedback(true)
                                     manager.addSongsToPlaylist(songIds, pl)
@@ -8015,7 +8286,7 @@ fun AddMultipleToPlaylistDialog(
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = PlayerCardShape12
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -8065,9 +8336,9 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(PlayerSheetShape28)
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, PlayerSheetShape28)
                 .padding(22.dp)
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -8075,7 +8346,7 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     modifier = Modifier
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(PlayerHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
                 Spacer(modifier = Modifier.height(14.dp))
@@ -8169,9 +8440,9 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(PlayerCardShape16)
                             .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                            .border(1.2.dp, glassBorderBrush, PlayerCardShape16)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -8242,7 +8513,7 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                                 speed = 1.0f
                             },
                             modifier = Modifier.weight(1f).height(48.dp).pressScale(),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = PlayerCardShape12,
                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                             border = BorderStroke(1.2.dp, glassBorderBrush)
                         ) {
@@ -8255,7 +8526,7 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
                             dismissSheet()
                         },
                         modifier = Modifier.weight(1f).height(48.dp).pressScale(),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = PlayerCardShape12,
                         colors = ButtonDefaults.buttonColors(containerColor = accent)
                     ) {
                         Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
@@ -8266,7 +8537,7 @@ fun MagneticSpeedDialog(manager: MusicManager, onDismiss: () -> Unit) {
     }
 }
 
-// Repeat Control Icon (Clean, No Extra Dot)
+// Repeat Control Icon (Cached Paths + Draw-Phase Alpha)
 @Composable
 fun RepeatControlIcon(
     repeatMode: Int,
@@ -8275,7 +8546,7 @@ fun RepeatControlIcon(
     modifier: Modifier = Modifier
 ) {
     val isActive = repeatMode != Player.REPEAT_MODE_OFF
-    val alpha by animateFloatAsState(
+    val alphaState = animateFloatAsState(
         targetValue = if (isActive) 1f else 0.38f,
         animationSpec = MelovishMotion.effectSpring(),
         label = "repeatAlpha"
@@ -8286,7 +8557,6 @@ fun RepeatControlIcon(
                 val stroke = Stroke(width = 2.4f.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 val w = size.width
                 val h = size.height
-                val color = tint.copy(alpha = alpha)
 
                 val p1 = Path().apply {
                     moveTo(w * 0.22f, h * 0.55f)
@@ -8309,6 +8579,7 @@ fun RepeatControlIcon(
                     lineTo(w * 0.34f, h * 0.82f)
                 }
                 onDrawBehind {
+                    val color = tint.copy(alpha = alphaState.value)
                     drawPath(p1, color, style = stroke)
                     drawPath(a1, color, style = stroke)
                     drawPath(p2, color, style = stroke)
@@ -8366,7 +8637,7 @@ fun NextControlIcon(tint: Color, modifier: Modifier = Modifier) {
     )
 }
 
-// Shuffle Control Icon (Clean, No Extra Dot)
+// Shuffle Control Icon (Cached Paths + Draw-Phase Alpha)
 @Composable
 fun ShuffleControlIcon(
     isShuffleOn: Boolean,
@@ -8374,7 +8645,7 @@ fun ShuffleControlIcon(
     activeDotColor: Color = tint,
     modifier: Modifier = Modifier
 ) {
-    val alpha by animateFloatAsState(
+    val alphaState = animateFloatAsState(
         targetValue = if (isShuffleOn) 1f else 0.38f,
         animationSpec = MelovishMotion.effectSpring(),
         label = "shuffleAlpha"
@@ -8384,7 +8655,6 @@ fun ShuffleControlIcon(
             val stroke = Stroke(width = 2.4f.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             val w = size.width
             val h = size.height
-            val color = tint.copy(alpha = alpha)
 
             val p1 = Path().apply {
                 moveTo(w * 0.18f, h * 0.28f)
@@ -8413,6 +8683,7 @@ fun ShuffleControlIcon(
                 lineTo(w * 0.68f, h * 0.40f)
             }
             onDrawBehind {
+                val color = tint.copy(alpha = alphaState.value)
                 drawPath(p1, color, style = stroke)
                 drawPath(a1, color, style = stroke)
                 drawPath(p2, color, style = stroke)

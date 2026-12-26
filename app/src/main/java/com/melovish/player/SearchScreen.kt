@@ -8,7 +8,6 @@ import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -19,7 +18,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -93,6 +91,18 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
+
+private val SearchBarShape = RoundedCornerShape(18.dp)
+private val SearchCardShape20 = RoundedCornerShape(20.dp)
+private val SearchCardShape18 = RoundedCornerShape(18.dp)
+private val SearchRowShape16 = RoundedCornerShape(16.dp)
+private val SearchPillShape14 = RoundedCornerShape(14.dp)
+private val SearchChipShape12 = RoundedCornerShape(12.dp)
+private val SearchThumbShape10 = RoundedCornerShape(10.dp)
+private val SearchBadgeShape9 = RoundedCornerShape(9.dp)
+private val QuickJumpScrimBrush = Brush.verticalGradient(
+    listOf(Color.Transparent, Color(0x99000000), Color(0xE0000000))
+)
 
 // =========================================================================
 // 📌 SMART COLLECTIONS & SEARCH MODELS
@@ -196,9 +206,45 @@ internal object MelovishSearchEngine {
         val metaWords: List<WordEntry>
     )
 
-    @Volatile private var cachedLibVersion: Int = -1
-    @Volatile private var cachedSongCount: Int = -1
-    @Volatile private var cachedIndex: List<IndexedSong> = emptyList()
+    private data class IndexedFolder(
+        val hit: FolderSearchHit,
+        val lower: String,
+        val words: List<WordEntry>
+    )
+
+    private data class IndexedAlbum(
+        val hit: AlbumSearchHit,
+        val lower: String,
+        val words: List<WordEntry>
+    )
+
+    private data class CachedSearchIndex(
+        val libraryVersion: Int,
+        val songCount: Int,
+        val songs: List<IndexedSong>,
+        val folders: List<IndexedFolder>,
+        val albums: List<IndexedAlbum>
+    )
+
+    private class DlScratch {
+        var row0 = IntArray(64)
+        var row1 = IntArray(64)
+        var row2 = IntArray(64)
+
+        fun ensureSize(size: Int) {
+            if (row0.size < size) {
+                val cap = maxOf(size, row0.size * 2)
+                row0 = IntArray(cap)
+                row1 = IntArray(cap)
+                row2 = IntArray(cap)
+            }
+        }
+    }
+
+    private val dlScratchLocal = ThreadLocal.withInitial { DlScratch() }
+
+    @Volatile
+    private var cachedSnapshot: CachedSearchIndex? = null
 
     private fun extractWords(text: String): List<WordEntry> {
         if (text.isBlank()) return emptyList()
@@ -269,7 +315,6 @@ internal object MelovishSearchEngine {
                 else -> { sb.append(c); i++ }
             }
         }
-        // Collapse repeated adjacent characters ("kamaal" -> "kamal", "mohabbat" -> "mohabat")
         val collapsed = StringBuilder(sb.length)
         var prev = '\u0000'
         for (idx in 0 until sb.length) {
@@ -283,9 +328,7 @@ internal object MelovishSearchEngine {
     }
 
     /**
-     * Bounded Optimal String Alignment (Damerau-Levenshtein) distance:
-     * Treats adjacent swaps ("karam" <-> "karma") as distance 1 and short-circuits
-     * immediately when no path can stay within maxDist.
+     * Zero-allocation Bounded Optimal String Alignment (Damerau-Levenshtein) distance.
      */
     fun damerauLevenshteinBounded(a: String, b: String, maxDist: Int): Int {
         val m = a.length
@@ -295,9 +338,15 @@ internal object MelovishSearchEngine {
         if (n == 0) return m
         if (a == b) return 0
 
-        var prevPrev = IntArray(n + 1)
-        var prev = IntArray(n + 1) { it }
-        var curr = IntArray(n + 1)
+        val scratch = dlScratchLocal.get() ?: DlScratch()
+        scratch.ensureSize(n + 1)
+        var prevPrev = scratch.row0
+        var prev = scratch.row1
+        var curr = scratch.row2
+
+        for (j in 0..n) {
+            prev[j] = j
+        }
 
         for (i in 1..m) {
             curr[0] = i
@@ -328,30 +377,41 @@ internal object MelovishSearchEngine {
 
     fun maxAllowedEdits(len: Int): Int = when {
         len <= 2 -> 0
-        len <= 3 -> 1
         len <= 6 -> 1
         else -> 2
     }
 
-    private fun getOrBuildIndex(songs: List<Song>, libraryVersion: Int): List<IndexedSong> {
-        if (cachedLibVersion == libraryVersion && cachedSongCount == songs.size && cachedIndex.size == songs.size) {
-            return cachedIndex
+    private fun getOrBuildSnapshot(songs: List<Song>, libraryVersion: Int): CachedSearchIndex {
+        val existing = cachedSnapshot
+        if (existing != null &&
+            existing.libraryVersion == libraryVersion &&
+            existing.songCount == songs.size &&
+            existing.songs.size == songs.size
+        ) {
+            return existing
         }
-        val built = ArrayList<IndexedSong>(songs.size)
+
+        val builtSongs = ArrayList<IndexedSong>(songs.size)
+        val folderAcc = HashMap<String, Pair<Int, Long>>(32)
+        val albumAcc = HashMap<String, Pair<Int, Long>>(64)
+
         for (song in songs) {
             val tLow = song.title.lowercase(Locale.ENGLISH)
             val aLow = song.artist.lowercase(Locale.ENGLISH)
             val alLow = song.album.lowercase(Locale.ENGLISH)
             val fLow = song.folderName.lowercase(Locale.ENGLISH)
             val tWords = extractWords(song.title)
+            val validAlbum = song.album.isNotBlank() &&
+                !song.album.equals("Unknown", ignoreCase = true) &&
+                !song.album.equals("<unknown>", ignoreCase = true)
+
             val mWords = ArrayList<WordEntry>(8).apply {
                 addAll(extractWords(song.artist))
-                if (song.album.isNotBlank() && !song.album.equals("Unknown", ignoreCase = true)) {
-                    addAll(extractWords(song.album))
-                }
+                if (validAlbum) addAll(extractWords(song.album))
                 addAll(extractWords(song.folderName))
             }
-            built.add(
+
+            builtSongs.add(
                 IndexedSong(
                     song = song,
                     titleLower = tLow,
@@ -364,11 +424,55 @@ internal object MelovishSearchEngine {
                     metaWords = mWords
                 )
             )
+
+            val prevF = folderAcc[song.folderName]
+            folderAcc[song.folderName] = if (prevF == null) {
+                1 to song.size
+            } else {
+                (prevF.first + 1) to (prevF.second + song.size)
+            }
+
+            if (validAlbum) {
+                val prevA = albumAcc[song.album]
+                albumAcc[song.album] = if (prevA == null) {
+                    1 to song.id
+                } else {
+                    (prevA.first + 1) to prevA.second
+                }
+            }
         }
-        cachedIndex = built
-        cachedLibVersion = libraryVersion
-        cachedSongCount = songs.size
-        return built
+
+        val builtFolders = ArrayList<IndexedFolder>(folderAcc.size)
+        folderAcc.forEach { (name, pair) ->
+            builtFolders.add(
+                IndexedFolder(
+                    hit = FolderSearchHit(name, pair.first, pair.second),
+                    lower = name.lowercase(Locale.ENGLISH),
+                    words = extractWords(name)
+                )
+            )
+        }
+
+        val builtAlbums = ArrayList<IndexedAlbum>(albumAcc.size)
+        albumAcc.forEach { (name, pair) ->
+            builtAlbums.add(
+                IndexedAlbum(
+                    hit = AlbumSearchHit(name, pair.first, pair.second),
+                    lower = name.lowercase(Locale.ENGLISH),
+                    words = extractWords(name)
+                )
+            )
+        }
+
+        val snapshot = CachedSearchIndex(
+            libraryVersion = libraryVersion,
+            songCount = songs.size,
+            songs = builtSongs,
+            folders = builtFolders,
+            albums = builtAlbums
+        )
+        cachedSnapshot = snapshot
+        return snapshot
     }
 
     private data class TokenMatch(
@@ -404,7 +508,6 @@ internal object MelovishSearchEngine {
                 val s = (52 + boost - (rawDist * 14)).coerceAtLeast(18)
                 return TokenMatch(s, true, word.original)
             }
-            // Prefix transposition/typo (e.g., "arjit" matching "arijit..." or "kishor" matching "kishore")
             if (word.lower.length > qt.length + 1) {
                 val prefLen = (qt.length + 1).coerceAtMost(word.lower.length)
                 val prefDist = damerauLevenshteinBounded(qt, word.lower.substring(0, prefLen), 1)
@@ -443,7 +546,6 @@ internal object MelovishSearchEngine {
 
         if (best != null) return best
 
-        // Fallback: merged-word substring (e.g., "karmakamal" containing "kamal")
         if (qt.length >= 3) {
             if (item.titleLower.contains(qt)) return TokenMatch(60, false, null)
             if (item.artistLower.contains(qt)) return TokenMatch(46, false, null)
@@ -456,13 +558,16 @@ internal object MelovishSearchEngine {
         return null
     }
 
-    private fun scoreLabelMatch(name: String, qLower: String, tokens: List<Pair<String, String>>): Pair<Int, Boolean>? {
-        val low = name.lowercase(Locale.ENGLISH)
+    private fun scorePreIndexedLabel(
+        low: String,
+        words: List<WordEntry>,
+        qLower: String,
+        tokens: List<Pair<String, String>>
+    ): Pair<Int, Boolean>? {
         if (low == qLower) return 220 to false
         if (low.startsWith(qLower)) return 180 to false
         if (low.contains(qLower)) return 140 to false
 
-        val words = extractWords(name)
         var total = 0
         var anyFuzzy = false
         for ((qt, qp) in tokens) {
@@ -482,6 +587,14 @@ internal object MelovishSearchEngine {
         return total to anyFuzzy
     }
 
+    private fun scoreLabelMatch(name: String, qLower: String, tokens: List<Pair<String, String>>): Pair<Int, Boolean>? {
+        val low = name.lowercase(Locale.ENGLISH)
+        if (low == qLower) return 220 to false
+        if (low.startsWith(qLower)) return 180 to false
+        if (low.contains(qLower)) return 140 to false
+        return scorePreIndexedLabel(low, extractWords(name), qLower, tokens)
+    }
+
     fun search(
         query: String,
         songs: List<Song>,
@@ -499,7 +612,7 @@ internal object MelovishSearchEngine {
         val tokenList = rawTokens.toImmutableList()
         if (tokenPairs.isEmpty()) return UnifiedSearchResults()
 
-        val indexedSongs = getOrBuildIndex(songs, libraryVersion)
+        val snapshot = getOrBuildSnapshot(songs, libraryVersion)
 
         data class ScoredSong(
             val song: Song,
@@ -512,7 +625,7 @@ internal object MelovishSearchEngine {
         val partialMatches = ArrayList<ScoredSong>(32)
         val minPartialTokens = (tokenPairs.size - 1).coerceAtLeast(1)
 
-        for (item in indexedSongs) {
+        for (item in snapshot.songs) {
             var totalScore = 0
             var matchedCount = 0
             var usedFuzzy = false
@@ -570,13 +683,10 @@ internal object MelovishSearchEngine {
                 .thenByDescending { it.first.songs.size }
         )
 
-        // Categorized Folders
-        val folderGroups = songs.groupBy { it.folderName }
-        val matchedFolders = folderGroups.mapNotNull { (folderName, fSongs) ->
-            val hit = scoreLabelMatch(folderName, qLower, tokenPairs)
-            if (hit != null) {
-                FolderSearchHit(folderName, fSongs.size, fSongs.sumOf { it.size }) to hit.first
-            } else null
+        // Categorized Folders (O(F) over pre-indexed snapshot, zero library re-grouping)
+        val matchedFolders = snapshot.folders.mapNotNull { f ->
+            val hit = scorePreIndexedLabel(f.lower, f.words, qLower, tokenPairs)
+            if (hit != null) f.hit to hit.first else null
         }.sortedByDescending { it.second }.map { it.first }.toImmutableList()
 
         // Categorized Playlists
@@ -585,18 +695,12 @@ internal object MelovishSearchEngine {
             if (hit != null) pl to hit.first else null
         }.sortedByDescending { it.second }.map { it.first }.toImmutableList()
 
-        // Categorized Albums
-        val albumGroups = songs
-            .filter { it.album.isNotBlank() && !it.album.equals("Unknown", ignoreCase = true) && !it.album.equals("<unknown>", ignoreCase = true) }
-            .groupBy { it.album }
-        val matchedAlbums = albumGroups.mapNotNull { (albumName, aSongs) ->
-            val hit = scoreLabelMatch(albumName, qLower, tokenPairs)
-            if (hit != null) {
-                AlbumSearchHit(albumName, aSongs.size, aSongs.first().id) to hit.first
-            } else null
+        // Categorized Albums (O(A) over pre-indexed snapshot, zero library re-grouping)
+        val matchedAlbums = snapshot.albums.mapNotNull { a ->
+            val hit = scorePreIndexedLabel(a.lower, a.words, qLower, tokenPairs)
+            if (hit != null) a.hit to hit.first else null
         }.sortedByDescending { it.second }.map { it.first }.toImmutableList()
 
-        // Feature #14: Build clean "Did You Mean...?" suggestion when fuzzy/phonetic matching triggered
         val didYouMean: String? = run {
             val topArtistFuzzy = matchedArtists.firstOrNull()?.takeIf { it.third }
             val candidate = when {
@@ -646,7 +750,6 @@ internal object MelovishSearchEngine {
         val lowerText = text.lowercase(Locale.ENGLISH)
         val ranges = ArrayList<IntRange>(4)
 
-        // 1. Direct case-insensitive substring spans
         for (qt in queryTokens) {
             if (qt.isEmpty()) continue
             var idx = lowerText.indexOf(qt)
@@ -656,7 +759,6 @@ internal object MelovishSearchEngine {
             }
         }
 
-        // 2. Phonetic & fuzzy word spans (e.g., highlights "Karma" & "Kamal" for "karam kamaal")
         val tokenPairs = queryTokens.map { it to phoneticNormalize(it) }
         var wordStart = -1
         for (i in 0..text.length) {
@@ -839,12 +941,10 @@ fun SearchScreen(
         }
     }
 
+    // O(1) lookup via MusicManager.getSongById (no main-thread HashMap build)
     val quickJumpSongs: ImmutableList<Song> = remember(quickJumpIds.size, quickJumpIds.firstOrNull(), manager.libraryVersion) {
         if (quickJumpIds.isEmpty()) persistentListOf()
-        else {
-            val byId = manager.allSongs.associateBy { it.id }
-            quickJumpIds.mapNotNull { byId[it] }.toImmutableList()
-        }
+        else quickJumpIds.mapNotNull { manager.getSongById(it) }.toImmutableList()
     }
 
     // Off-thread Discovery Hub counts + Top Artists & Folders
@@ -859,7 +959,7 @@ fun SearchScreen(
             var playedCount = 0
             var unplayedCount = 0
             var favCount = 0
-            val folderMap = HashMap<String, Pair<Int, Long>>()
+            val folderMap = HashMap<String, Pair<Int, Long>>(32)
 
             for (s in songsSnap) {
                 if (s.playCount > 0) playedCount++ else unplayedCount++
@@ -904,8 +1004,16 @@ fun SearchScreen(
     var savePlaylistDraft by remember { mutableStateOf("") }
 
     val focusRequester = remember { FocusRequester() }
+    val showingDiscoveryHub = query.isBlank()
 
-    // Feature 7: Hands-free RecognizerIntent Voice Search + "Play [song]" Auto-Play Phrase
+    // Keep shared listState cleanly positioned when switching between Hub and Results or scope tabs
+    LaunchedEffect(showingDiscoveryHub, selectedScopeTab) {
+        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+            try { listState.scrollToItem(0) } catch (_: Exception) {}
+        }
+    }
+
+    // Hands-free RecognizerIntent Voice Search + "Play [song]" Auto-Play Phrase
     val voiceSearchLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -1008,13 +1116,14 @@ fun SearchScreen(
         val songsSnap = manager.allSongs.toList()
         val artistsSnap = manager.parsedArtistsList.toList()
         val playlistsSnap = manager.customPlaylists.toList()
+        val libVer = manager.libraryVersion
         value = withContext(Dispatchers.Default) {
             MelovishSearchEngine.search(
                 query = trimmed,
                 songs = songsSnap,
                 artists = artistsSnap,
                 playlists = playlistsSnap,
-                libraryVersion = manager.libraryVersion,
+                libraryVersion = libVer,
                 sortOrder = resultSortOrder
             )
         }
@@ -1043,7 +1152,7 @@ fun SearchScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focusRequester),
-                shape = RoundedCornerShape(18.dp),
+                shape = SearchBarShape,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = textColor,
                     unfocusedTextColor = textColor,
@@ -1089,7 +1198,7 @@ fun SearchScreen(
 
             // Categorized Scope Bar (Visible smoothly while typing)
             AnimatedVisibility(
-                visible = query.isNotBlank(),
+                visible = !showingDiscoveryHub,
                 enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(140)),
                 exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(110))
             ) {
@@ -1107,9 +1216,9 @@ fun SearchScreen(
                 }
             }
 
-            // Feature #14: "Did You Mean...?" Smart Correction Pill
+            // "Did You Mean...?" Smart Correction Pill
             AnimatedVisibility(
-                visible = query.isNotBlank() && searchResults.didYouMean != null,
+                visible = !showingDiscoveryHub && searchResults.didYouMean != null,
                 enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(150)),
                 exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(110))
             ) {
@@ -1118,9 +1227,9 @@ fun SearchScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(SearchPillShape14)
                         .background(accent.copy(alpha = if (isDark) 0.16f else 0.12f))
-                        .border(1.1.dp, accent.copy(alpha = 0.50f), RoundedCornerShape(14.dp))
+                        .border(1.1.dp, accent.copy(alpha = 0.50f), SearchPillShape14)
                         .pressScale()
                         .clickable {
                             manager.triggerHapticFeedback(false)
@@ -1152,18 +1261,12 @@ fun SearchScreen(
                 }
             }
 
-            // Main Body: Discovery Hub <-> Categorized Live Results
-            AnimatedContent(
-                targetState = query.isBlank(),
-                transitionSpec = {
-                    fadeIn(tween(150)) togetherWith fadeOut(tween(110))
-                },
-                modifier = Modifier.weight(1f),
-                label = "searchHubVsResults"
-            ) { showingDiscoveryHub ->
+            // Single active LazyColumn binds listState cleanly for top-bar/nav hide & tap-to-top reset
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (showingDiscoveryHub) {
                     SearchDiscoveryHub(
                         manager = manager,
+                        listState = listState,
                         hub = discoveryHub,
                         searchHistory = searchHistory,
                         quickJumpSongs = quickJumpSongs,
@@ -1182,10 +1285,11 @@ fun SearchScreen(
                         onSmartCollectionClick = onSmartCollectionClick,
                         onRediscoverMixClick = {
                             val recentIds = manager.historySongs.map { it.id }.toHashSet()
-                            val unplayed = manager.allSongs.filter { it.playCount == 0 && it.id !in recentIds }
+                            val unplayedAll = manager.allSongs.filter { it.playCount == 0 }
+                            val unplayedFresh = unplayedAll.filter { it.id !in recentIds }
                             val pool = when {
-                                unplayed.size >= 15 -> unplayed
-                                manager.allSongs.any { it.playCount == 0 } -> manager.allSongs.filter { it.playCount == 0 }
+                                unplayedFresh.size >= 15 -> unplayedFresh
+                                unplayedAll.isNotEmpty() -> unplayedAll
                                 else -> manager.allSongs.sortedBy { it.playCount }
                             }
                             val mix = pool.shuffled().take(30)
@@ -1253,7 +1357,7 @@ fun SearchScreen(
         }
 
         // Slide-Only Fast Scroller for Search Songs (All & Songs tabs)
-        if (query.isNotBlank() && (selectedScopeTab == 0 || selectedScopeTab == 1) && searchResults.songs.isNotEmpty()) {
+        if (!showingDiscoveryHub && (selectedScopeTab == 0 || selectedScopeTab == 1) && searchResults.songs.isNotEmpty()) {
             val fastScrollSort = when (resultSortOrder) {
                 SearchResultSortOrder.MOST_PLAYED -> SongSortOrder.MOST_PLAYED
                 SearchResultSortOrder.DURATION -> SongSortOrder.DURATION
@@ -1261,14 +1365,14 @@ fun SearchScreen(
                 else -> SongSortOrder.A_TO_Z
             }
             val extraHeaderCount = if (selectedScopeTab == 0) {
-                var headers = 1 // result bar
+                var headers = 1
                 if (searchResults.artists.isNotEmpty()) headers++
                 if (searchResults.folders.isNotEmpty()) headers++
                 if (searchResults.playlists.isNotEmpty()) headers++
                 if (searchResults.albums.isNotEmpty()) headers++
                 headers
             } else {
-                1 // result bar
+                1
             }
 
             MelovishFastScroller(
@@ -1285,7 +1389,7 @@ fun SearchScreen(
             )
         }
 
-        // Feature #12: Save Search Results as Playlist Dialog
+        // Save Search Results as Playlist Dialog
         if (showSaveSearchPlaylistDialog && searchResults.songs.isNotEmpty()) {
             AnimatedCenterDialog(
                 manager = manager,
@@ -1311,7 +1415,7 @@ fun SearchScreen(
                         onValueChange = { savePlaylistDraft = it },
                         placeholder = { Text("Playlist Name", color = Color(0xFF64748B)) },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SearchPillShape14,
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = textColor,
@@ -1332,7 +1436,7 @@ fun SearchScreen(
                             modifier = Modifier.weight(1f).height(46.dp).pressScale(),
                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                             border = BorderStroke(1.2.dp, glassBorderBrush),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = SearchChipShape12
                         ) {
                             Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
                         }
@@ -1348,7 +1452,7 @@ fun SearchScreen(
                             },
                             modifier = Modifier.weight(1f).height(46.dp).pressScale(),
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = SearchChipShape12
                         ) {
                             Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
                         }
@@ -1368,6 +1472,7 @@ fun SearchScreen(
 @Composable
 private fun SearchDiscoveryHub(
     manager: MusicManager,
+    listState: LazyListState,
     hub: DiscoveryHubSnapshot,
     searchHistory: List<String>,
     quickJumpSongs: ImmutableList<Song>,
@@ -1388,11 +1493,11 @@ private fun SearchDiscoveryHub(
     val glassBorderBrush = manager.getGlassBorderBrush()
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 2.dp, bottom = 152.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Compact Recent Searches (Only shown when history exists)
         if (searchHistory.isNotEmpty()) {
             item(key = "disc_recent_searches", contentType = "recent_searches") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1426,9 +1531,9 @@ private fun SearchDiscoveryHub(
                             Row(
                                 modifier = Modifier
                                     .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(SearchChipShape12)
                                     .background(cardBg)
-                                    .border(1.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                    .border(1.dp, glassBorderBrush, SearchChipShape12)
                                     .pressScale()
                                     .clickable { onHistoryChipClick(historyQuery) }
                                     .padding(horizontal = 11.dp, vertical = 6.dp),
@@ -1464,7 +1569,6 @@ private fun SearchDiscoveryHub(
             }
         }
 
-        // 2. Feature #13: Quick Jump Recent Taps Strip
         if (quickJumpSongs.isNotEmpty()) {
             item(key = "disc_quick_jump", contentType = "quick_jump") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1510,7 +1614,6 @@ private fun SearchDiscoveryHub(
             }
         }
 
-        // 3. Rediscover Mix Action Card
         item(key = "disc_rediscover_mix", contentType = "rediscover_banner") {
             val bannerGradient = remember(accent, isDark) {
                 Brush.linearGradient(
@@ -1531,11 +1634,11 @@ private fun SearchDiscoveryHub(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .shadow(10.dp, RoundedCornerShape(20.dp), spotColor = accent.copy(alpha = 0.25f))
-                    .clip(RoundedCornerShape(20.dp))
+                    .shadow(10.dp, SearchCardShape20, spotColor = accent.copy(alpha = 0.25f))
+                    .clip(SearchCardShape20)
                     .background(cardBg)
                     .background(bannerGradient)
-                    .border(1.2.dp, bannerBorder, RoundedCornerShape(20.dp))
+                    .border(1.2.dp, bannerBorder, SearchCardShape20)
                     .pressScale()
                     .clickable { onRediscoverMixClick() }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -1549,9 +1652,9 @@ private fun SearchDiscoveryHub(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(SearchPillShape14)
                             .background(accent.copy(alpha = if (isDark) 0.28f else 0.18f))
-                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp)),
+                            .border(1.dp, accent.copy(alpha = 0.45f), SearchPillShape14),
                         contentAlignment = Alignment.Center
                     ) {
                         Text("🎲", fontSize = 22.sp)
@@ -1591,7 +1694,6 @@ private fun SearchDiscoveryHub(
             }
         }
 
-        // 4. 2×2 Frosted Smart-Collection Grid
         item(key = "disc_smart_collections", contentType = "smart_grid") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -1655,7 +1757,6 @@ private fun SearchDiscoveryHub(
             }
         }
 
-        // 5. Top Artists Strip
         if (hub.topArtists.isNotEmpty()) {
             item(key = "disc_top_artists", contentType = "top_artists") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1686,7 +1787,6 @@ private fun SearchDiscoveryHub(
             }
         }
 
-        // 6. Top Folders Strip (Colourful GlassmorphicFolderIcon Tiles)
         if (hub.topFolders.isNotEmpty()) {
             item(key = "disc_top_folders", contentType = "top_folders") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1756,457 +1856,448 @@ private fun SearchLiveResultsView(
     val textColor = manager.getCurrentTextColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
 
-    AnimatedContent(
-        targetState = selectedScopeTab,
-        transitionSpec = {
-            fadeIn(tween(130)) togetherWith fadeOut(tween(100))
-        },
-        modifier = Modifier.fillMaxSize(),
-        label = "searchScopeTabTransition"
-    ) { tab ->
-        when (tab) {
-            2 -> {
-                // Full Artists Tab
-                if (results.artists.isEmpty()) {
-                    SearchEmptyStateCard(
-                        query = query,
-                        scopeName = "artists",
-                        manager = manager,
-                        onClear = onClearSearch
-                    )
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 152.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        item(key = "artists_tab_count") {
-                            Text(
-                                text = "${results.artists.size} matching ${if (results.artists.size == 1) "artist" else "artists"}",
-                                color = Color(0xFF64748B),
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+    when (selectedScopeTab) {
+        2 -> {
+            if (results.artists.isEmpty()) {
+                SearchEmptyStateCard(
+                    query = query,
+                    scopeName = "artists",
+                    manager = manager,
+                    onClear = onClearSearch
+                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 152.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item(key = "artists_tab_count") {
+                        Text(
+                            text = "${results.artists.size} matching ${if (results.artists.size == 1) "artist" else "artists"}",
+                            color = Color(0xFF64748B),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    items(
+                        items = results.artists,
+                        key = { "full_art_${it.name}" },
+                        contentType = { "search_artist_full_row" }
+                    ) { artist ->
+                        val highlightedName = remember(artist.name, results.queryTokens, accent) {
+                            MelovishSearchEngine.buildHighlightedText(artist.name, results.queryTokens, accent)
                         }
-                        items(
-                            items = results.artists,
-                            key = { "full_art_${it.name}" },
-                            contentType = { "search_artist_full_row" }
-                        ) { artist ->
-                            val highlightedName = remember(artist.name, results.queryTokens, accent) {
-                                MelovishSearchEngine.buildHighlightedText(artist.name, results.queryTokens, accent)
-                            }
-                            val customImg = ArtistDataManager.customArtistImages[artist.name]
-                            val customFile = rememberExistingSearchArtistFile(customImg)
-                            val firstSong = artist.songs.firstOrNull()
-                            var bmp by remember(firstSong?.id, customImg) {
-                                mutableStateOf(if (customImg == null && firstSong != null) manager.getCachedAlbumArt(firstSong.id) else null)
-                            }
-                            LaunchedEffect(firstSong?.id, customImg) {
-                                if (customImg == null && firstSong != null && (bmp == null || bmp?.isRecycled == true)) {
-                                    bmp = manager.loadAlbumArtAsync(firstSong)
-                                }
-                            }
-                            val safeBmp = bmp?.takeIf { !it.isRecycled }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        onArtistClick(artist)
-                                    }
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        val customImg = ArtistDataManager.customArtistImages[artist.name]
+                        val customFile = rememberExistingSearchArtistFile(customImg)
+                        val firstSong = artist.songs.firstOrNull()
+                        var bmp by remember(firstSong?.id, customImg) {
+                            mutableStateOf(if (customImg == null && firstSong != null) manager.getCachedAlbumArt(firstSong.id) else null)
+                        }
+                        LaunchedEffect(firstSong?.id, customImg) {
+                            if (customImg == null && firstSong != null &&
+                                !manager.hasConfirmedNoAlbumArt(firstSong.id) &&
+                                (bmp == null || bmp?.isRecycled == true)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(accent.copy(alpha = 0.16f))
-                                        .border(1.4.dp, accent.copy(alpha = 0.50f), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (customFile != null) {
-                                        AsyncImage(
-                                            model = customFile,
-                                            contentDescription = artist.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else if (safeBmp != null) {
-                                        Image(
-                                            bitmap = safeBmp.asImageBitmap(),
-                                            contentDescription = artist.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text("🎙️", fontSize = 18.sp)
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = highlightedName,
-                                        color = textColor,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${artist.songs.size} ${if (artist.songs.size == 1) "track" else "tracks"}",
-                                        color = Color(0xFF64748B),
-                                        fontSize = 12.sp
-                                    )
-                                }
-                                Text("›", color = accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                bmp = manager.loadAlbumArtAsync(firstSong)
                             }
+                        }
+                        val safeBmp = bmp?.takeIf { !it.isRecycled }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(SearchCardShape18)
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, SearchCardShape18)
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    onArtistClick(artist)
+                                }
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(accent.copy(alpha = 0.16f))
+                                    .border(1.4.dp, accent.copy(alpha = 0.50f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (customFile != null) {
+                                    AsyncImage(
+                                        model = customFile,
+                                        contentDescription = artist.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else if (safeBmp != null) {
+                                    Image(
+                                        bitmap = safeBmp.asImageBitmap(),
+                                        contentDescription = artist.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text("🎙️", fontSize = 18.sp)
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = highlightedName,
+                                    color = textColor,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${artist.songs.size} ${if (artist.songs.size == 1) "track" else "tracks"}",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Text("›", color = accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
+        }
 
-            3 -> {
-                // Full Folders Tab
-                if (results.folders.isEmpty()) {
-                    SearchEmptyStateCard(
-                        query = query,
-                        scopeName = "folders",
-                        manager = manager,
-                        onClear = onClearSearch
-                    )
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 152.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        item(key = "folders_tab_count") {
-                            Text(
-                                text = "${results.folders.size} matching ${if (results.folders.size == 1) "folder" else "folders"}",
-                                color = Color(0xFF64748B),
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+        3 -> {
+            if (results.folders.isEmpty()) {
+                SearchEmptyStateCard(
+                    query = query,
+                    scopeName = "folders",
+                    manager = manager,
+                    onClear = onClearSearch
+                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 152.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item(key = "folders_tab_count") {
+                        Text(
+                            text = "${results.folders.size} matching ${if (results.folders.size == 1) "folder" else "folders"}",
+                            color = Color(0xFF64748B),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    items(
+                        items = results.folders,
+                        key = { "full_fold_${it.name}" },
+                        contentType = { "search_folder_full_row" }
+                    ) { folderHit ->
+                        val fColor = manager.getFolderColor(folderHit.name)
+                        val highlightedFolder = remember(folderHit.name, results.queryTokens, accent) {
+                            MelovishSearchEngine.buildHighlightedText(folderHit.name, results.queryTokens, accent)
                         }
-                        items(
-                            items = results.folders,
-                            key = { "full_fold_${it.name}" },
-                            contentType = { "search_folder_full_row" }
-                        ) { folderHit ->
-                            val fColor = manager.getFolderColor(folderHit.name)
-                            val highlightedFolder = remember(folderHit.name, results.queryTokens, accent) {
-                                MelovishSearchEngine.buildHighlightedText(folderHit.name, results.queryTokens, accent)
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
-                                    .clickable {
-                                        manager.triggerHapticFeedback(false)
-                                        onFolderClick(folderHit.name)
-                                    }
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                GlassmorphicFolderIcon(folderColor = fColor, modifier = Modifier.size(40.dp))
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = highlightedFolder,
-                                        color = textColor,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${formatFileSize(folderHit.totalSize)} • ${folderHit.songCount} songs",
-                                        color = Color(0xFF64748B),
-                                        fontSize = 12.sp
-                                    )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(SearchCardShape18)
+                                .background(cardBg)
+                                .border(1.2.dp, glassBorderBrush, SearchCardShape18)
+                                .clickable {
+                                    manager.triggerHapticFeedback(false)
+                                    onFolderClick(folderHit.name)
                                 }
-                                Text("›", color = fColor, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            GlassmorphicFolderIcon(folderColor = fColor, modifier = Modifier.size(40.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = highlightedFolder,
+                                    color = textColor,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${formatFileSize(folderHit.totalSize)} • ${folderHit.songCount} songs",
+                                    color = Color(0xFF64748B),
+                                    fontSize = 12.sp
+                                )
                             }
+                            Text("›", color = fColor, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
+        }
 
-            else -> {
-                // Tab 0 ("All" Unified) or Tab 1 ("Songs")
-                val hasAnyResult = if (tab == 0) {
-                    results.songs.isNotEmpty() || results.artists.isNotEmpty() ||
-                        results.folders.isNotEmpty() || results.playlists.isNotEmpty() ||
-                        results.albums.isNotEmpty()
-                } else {
-                    results.songs.isNotEmpty()
-                }
+        else -> {
+            val hasAnyResult = if (selectedScopeTab == 0) {
+                results.songs.isNotEmpty() || results.artists.isNotEmpty() ||
+                    results.folders.isNotEmpty() || results.playlists.isNotEmpty() ||
+                    results.albums.isNotEmpty()
+            } else {
+                results.songs.isNotEmpty()
+            }
 
-                if (!hasAnyResult) {
-                    SearchEmptyStateCard(
-                        query = query,
-                        scopeName = if (tab == 1) "songs" else "results",
-                        manager = manager,
-                        onClear = onClearSearch
-                    )
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 152.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        // Categorized horizontal strips on the "All" tab
-                        if (tab == 0 && results.artists.isNotEmpty()) {
-                            item(key = "cat_artists", contentType = "cat_strip") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Artists (${results.artists.size})", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        items(results.artists.take(15), key = { "c_art_${it.name}" }) { artist ->
-                                            SearchArtistPillCard(
-                                                artist = artist,
-                                                manager = manager,
-                                                queryTokens = results.queryTokens,
-                                                onClick = {
-                                                    manager.triggerHapticFeedback(false)
-                                                    onArtistClick(artist)
-                                                }
-                                            )
-                                        }
+            if (!hasAnyResult) {
+                SearchEmptyStateCard(
+                    query = query,
+                    scopeName = if (selectedScopeTab == 1) "songs" else "results",
+                    manager = manager,
+                    onClear = onClearSearch
+                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 152.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (selectedScopeTab == 0 && results.artists.isNotEmpty()) {
+                        item(key = "cat_artists", contentType = "cat_strip") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Artists (${results.artists.size})", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(results.artists.take(15), key = { "c_art_${it.name}" }) { artist ->
+                                        SearchArtistPillCard(
+                                            artist = artist,
+                                            manager = manager,
+                                            queryTokens = results.queryTokens,
+                                            onClick = {
+                                                manager.triggerHapticFeedback(false)
+                                                onArtistClick(artist)
+                                            }
+                                        )
                                     }
                                 }
                             }
                         }
+                    }
 
-                        if (tab == 0 && results.folders.isNotEmpty()) {
-                            item(key = "cat_folders", contentType = "cat_strip") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Folders (${results.folders.size})", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        items(results.folders.take(15), key = { "c_fold_${it.name}" }) { folderHit ->
-                                            SearchFolderPillCard(
-                                                folderHit = folderHit,
-                                                manager = manager,
-                                                queryTokens = results.queryTokens,
-                                                onClick = {
-                                                    manager.triggerHapticFeedback(false)
-                                                    onFolderClick(folderHit.name)
-                                                }
-                                            )
-                                        }
+                    if (selectedScopeTab == 0 && results.folders.isNotEmpty()) {
+                        item(key = "cat_folders", contentType = "cat_strip") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Folders (${results.folders.size})", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(results.folders.take(15), key = { "c_fold_${it.name}" }) { folderHit ->
+                                        SearchFolderPillCard(
+                                            folderHit = folderHit,
+                                            manager = manager,
+                                            queryTokens = results.queryTokens,
+                                            onClick = {
+                                                manager.triggerHapticFeedback(false)
+                                                onFolderClick(folderHit.name)
+                                            }
+                                        )
                                     }
                                 }
                             }
                         }
+                    }
 
-                        if (tab == 0 && results.playlists.isNotEmpty()) {
-                            item(key = "cat_playlists", contentType = "cat_strip") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Playlists (${results.playlists.size})", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        items(results.playlists.take(15), key = { "c_pl_${it.id}" }) { pl ->
-                                            SearchPlaylistPillCard(
-                                                playlist = pl,
-                                                manager = manager,
-                                                queryTokens = results.queryTokens,
-                                                onClick = {
-                                                    manager.triggerHapticFeedback(false)
-                                                    onPlaylistClick(pl)
-                                                }
-                                            )
-                                        }
+                    if (selectedScopeTab == 0 && results.playlists.isNotEmpty()) {
+                        item(key = "cat_playlists", contentType = "cat_strip") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Playlists (${results.playlists.size})", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(results.playlists.take(15), key = { "c_pl_${it.id}" }) { pl ->
+                                        SearchPlaylistPillCard(
+                                            playlist = pl,
+                                            manager = manager,
+                                            queryTokens = results.queryTokens,
+                                            onClick = {
+                                                manager.triggerHapticFeedback(false)
+                                                onPlaylistClick(pl)
+                                            }
+                                        )
                                     }
                                 }
                             }
                         }
+                    }
 
-                        if (tab == 0 && results.albums.isNotEmpty()) {
-                            item(key = "cat_albums", contentType = "cat_strip") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Albums (${results.albums.size})", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        items(results.albums.take(15), key = { "c_alb_${it.name}" }) { albumHit ->
-                                            SearchAlbumPillCard(
-                                                albumHit = albumHit,
-                                                manager = manager,
-                                                queryTokens = results.queryTokens,
-                                                onClick = {
-                                                    manager.triggerHapticFeedback(false)
-                                                    onAlbumClick(albumHit.name)
-                                                }
-                                            )
-                                        }
+                    if (selectedScopeTab == 0 && results.albums.isNotEmpty()) {
+                        item(key = "cat_albums", contentType = "cat_strip") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Albums (${results.albums.size})", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(results.albums.take(15), key = { "c_alb_${it.name}" }) { albumHit ->
+                                        SearchAlbumPillCard(
+                                            albumHit = albumHit,
+                                            manager = manager,
+                                            queryTokens = results.queryTokens,
+                                            onClick = {
+                                                manager.triggerHapticFeedback(false)
+                                                onAlbumClick(albumHit.name)
+                                            }
+                                        )
                                     }
                                 }
                             }
                         }
+                    }
 
-                        // Songs Result Header Bar: Count + Duration/Size (#16) + Sort (#11) + Shuffle (#8) + Bulk Actions (#12)
-                        if (results.songs.isNotEmpty()) {
-                            item(key = "songs_result_bar", contentType = "songs_result_bar") {
+                    if (results.songs.isNotEmpty()) {
+                        item(key = "songs_result_bar", contentType = "songs_result_bar") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = if (selectedScopeTab == 0) 4.dp else 0.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${results.songs.size} ${if (results.songs.size == 1) "track" else "tracks"} found",
+                                        color = textColor,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = "${formatSearchDurationSummary(results.totalDurationMs)} • ${formatFileSize(results.totalSizeBytes)}" +
+                                            if (results.hasFuzzyMatches) " • Close matches" else "",
+                                        color = Color(0xFF64748B),
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = if (tab == 0) 4.dp else 0.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "${results.songs.size} ${if (results.songs.size == 1) "track" else "tracks"} found",
-                                            color = textColor,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            text = "${formatSearchDurationSummary(results.totalDurationMs)} • ${formatFileSize(results.totalSizeBytes)}" +
-                                                if (results.hasFuzzyMatches) " • Close matches" else "",
-                                            color = Color(0xFF64748B),
-                                            fontSize = 11.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        // Feature #11: Sort Results Button
-                                        Box {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .bounceClick {
-                                                        manager.triggerHapticFeedback(false)
-                                                        onShowSortMenuChange(true)
-                                                    }
-                                                    .clip(CircleShape)
-                                                    .background(cardBg)
-                                                    .border(1.2.dp, glassBorderBrush, CircleShape),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                SortListVector(tint = accent, modifier = Modifier.size(18.dp))
-                                            }
-
-                                            GlassmorphicDropdownMenu(
-                                                expanded = showSortMenu,
-                                                onDismissRequest = { onShowSortMenuChange(false) },
-                                                manager = manager
-                                            ) {
-                                                SearchResultSortOrder.values().forEach { order ->
-                                                    GlassDropdownMenuItem(
-                                                        text = order.label,
-                                                        isSelected = resultSortOrder == order,
-                                                        manager = manager,
-                                                        onClick = {
-                                                            manager.triggerHapticFeedback(false)
-                                                            onSortOrderSelected(order)
-                                                            onShowSortMenuChange(false)
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        // Feature #8: Instant Shuffle Results Button
+                                    Box {
                                         Box(
                                             modifier = Modifier
                                                 .size(36.dp)
                                                 .bounceClick {
-                                                    manager.triggerHapticFeedback(true)
-                                                    manager.playShuffled(results.songs, "Search: ${query.trim()}")
+                                                    manager.triggerHapticFeedback(false)
+                                                    onShowSortMenuChange(true)
                                                 }
                                                 .clip(CircleShape)
                                                 .background(cardBg)
                                                 .border(1.2.dp, glassBorderBrush, CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            ShuffleActionVector(tint = accent, modifier = Modifier.size(19.dp))
+                                            SortListVector(tint = accent, modifier = Modifier.size(18.dp))
                                         }
 
-                                        // Feature #12: Save as Playlist / Play All Next / Add All to Queue
-                                        Box {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .bounceClick {
+                                        GlassmorphicDropdownMenu(
+                                            expanded = showSortMenu,
+                                            onDismissRequest = { onShowSortMenuChange(false) },
+                                            manager = manager
+                                        ) {
+                                            SearchResultSortOrder.values().forEach { order ->
+                                                GlassDropdownMenuItem(
+                                                    text = order.label,
+                                                    isSelected = resultSortOrder == order,
+                                                    manager = manager,
+                                                    onClick = {
                                                         manager.triggerHapticFeedback(false)
-                                                        onShowBulkMenuChange(true)
-                                                    }
-                                                    .clip(CircleShape)
-                                                    .background(cardBg)
-                                                    .border(1.2.dp, glassBorderBrush, CircleShape),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                AddTrackActionVector(tint = accent, modifier = Modifier.size(18.dp))
-                                            }
-
-                                            GlassmorphicDropdownMenu(
-                                                expanded = showBulkResultsMenu,
-                                                onDismissRequest = { onShowBulkMenuChange(false) },
-                                                manager = manager
-                                            ) {
-                                                GlassDropdownMenuItem(
-                                                    text = "💾 Save as Playlist (${results.songs.size})",
-                                                    isSelected = false,
-                                                    manager = manager,
-                                                    onClick = {
-                                                        onShowBulkMenuChange(false)
-                                                        onOpenSavePlaylistDialog()
-                                                    }
-                                                )
-                                                GlassDropdownMenuItem(
-                                                    text = "▶≡ Play All Next",
-                                                    isSelected = false,
-                                                    manager = manager,
-                                                    onClick = {
-                                                        onShowBulkMenuChange(false)
-                                                        manager.triggerHapticFeedback(true)
-                                                        manager.playSongsNextInQueue(results.songs)
-                                                        Toast.makeText(context, "Queued ${results.songs.size} tracks next", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                )
-                                                GlassDropdownMenuItem(
-                                                    text = "≡♪ Add All to Queue",
-                                                    isSelected = false,
-                                                    manager = manager,
-                                                    onClick = {
-                                                        onShowBulkMenuChange(false)
-                                                        manager.triggerHapticFeedback(true)
-                                                        manager.addSongsToQueue(results.songs)
-                                                        Toast.makeText(context, "Added ${results.songs.size} tracks to queue", Toast.LENGTH_SHORT).show()
+                                                        onSortOrderSelected(order)
+                                                        onShowSortMenuChange(false)
                                                     }
                                                 )
                                             }
                                         }
                                     }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .bounceClick {
+                                                manager.triggerHapticFeedback(true)
+                                                manager.playShuffled(results.songs, "Search: ${query.trim()}")
+                                            }
+                                            .clip(CircleShape)
+                                            .background(cardBg)
+                                            .border(1.2.dp, glassBorderBrush, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        ShuffleActionVector(tint = accent, modifier = Modifier.size(19.dp))
+                                    }
+
+                                    Box {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .bounceClick {
+                                                    manager.triggerHapticFeedback(false)
+                                                    onShowBulkMenuChange(true)
+                                                }
+                                                .clip(CircleShape)
+                                                .background(cardBg)
+                                                .border(1.2.dp, glassBorderBrush, CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            AddTrackActionVector(tint = accent, modifier = Modifier.size(18.dp))
+                                        }
+
+                                        GlassmorphicDropdownMenu(
+                                            expanded = showBulkResultsMenu,
+                                            onDismissRequest = { onShowBulkMenuChange(false) },
+                                            manager = manager
+                                        ) {
+                                            GlassDropdownMenuItem(
+                                                text = "💾 Save as Playlist (${results.songs.size})",
+                                                isSelected = false,
+                                                manager = manager,
+                                                onClick = {
+                                                    onShowBulkMenuChange(false)
+                                                    onOpenSavePlaylistDialog()
+                                                }
+                                            )
+                                            GlassDropdownMenuItem(
+                                                text = "▶≡ Play All Next",
+                                                isSelected = false,
+                                                manager = manager,
+                                                onClick = {
+                                                    onShowBulkMenuChange(false)
+                                                    manager.triggerHapticFeedback(true)
+                                                    manager.playSongsNextInQueue(results.songs)
+                                                    Toast.makeText(context, "Queued ${results.songs.size} tracks next", Toast.LENGTH_SHORT).show()
+                                                }
+                                            )
+                                            GlassDropdownMenuItem(
+                                                text = "≡♪ Add All to Queue",
+                                                isSelected = false,
+                                                manager = manager,
+                                                onClick = {
+                                                    onShowBulkMenuChange(false)
+                                                    manager.triggerHapticFeedback(true)
+                                                    manager.addSongsToQueue(results.songs)
+                                                    Toast.makeText(context, "Added ${results.songs.size} tracks to queue", Toast.LENGTH_SHORT).show()
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
+                        }
 
-                            items(
-                                items = results.songs,
-                                key = { it.id },
-                                contentType = { "search_highlighted_song_row" }
-                            ) { song ->
-                                SearchResultSongRow(
-                                    song = song,
-                                    manager = manager,
-                                    isDark = isDark,
-                                    queryTokens = results.queryTokens,
-                                    isSelected = song.id in selectedSongIds,
-                                    isSelectionMode = isSelectionMode,
-                                    onPlay = { onSongPlay(song) },
-                                    onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
-                                )
-                            }
+                        items(
+                            items = results.songs,
+                            key = { it.id },
+                            contentType = { "search_highlighted_song_row" }
+                        ) { song ->
+                            SearchResultSongRow(
+                                song = song,
+                                manager = manager,
+                                isDark = isDark,
+                                queryTokens = results.queryTokens,
+                                isSelected = song.id in selectedSongIds,
+                                isSelectionMode = isSelectionMode,
+                                onPlay = { onSongPlay(song) },
+                                onLongClick = { onSongLongClick(song) },
+                                onMenuClick = { onSongMenuClick(song) }
+                            )
                         }
                     }
                 }
@@ -2231,7 +2322,7 @@ private fun SmartCollectionGridCard(
     val isDark = manager.isDarkMode
     val cardBg = manager.getCurrentSurfaceColor()
     val textColor = manager.getCurrentTextColor()
-    val tint = Color(type.tintHex)
+    val tint = remember(type.tintHex) { Color(type.tintHex) }
 
     val washBrush = remember(tint, isDark) {
         Brush.linearGradient(
@@ -2253,10 +2344,10 @@ private fun SmartCollectionGridCard(
     Column(
         modifier = modifier
             .height(94.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .clip(SearchCardShape20)
             .background(cardBg)
             .background(washBrush)
-            .border(1.2.dp, borderBrush, RoundedCornerShape(20.dp))
+            .border(1.2.dp, borderBrush, SearchCardShape20)
             .pressScale()
             .clickable { onClick() }
             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -2270,7 +2361,7 @@ private fun SmartCollectionGridCard(
             Text(text = type.emoji, fontSize = 20.sp)
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(SearchBadgeShape9)
                     .background(tint.copy(alpha = if (isDark) 0.28f else 0.18f))
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
@@ -2316,7 +2407,7 @@ private fun SearchQuickJumpCard(
     var revealed by remember(song.id) { mutableStateOf(cachedArt != null) }
 
     LaunchedEffect(song.id) {
-        if (bmp == null || bmp?.isRecycled == true) {
+        if (!manager.hasConfirmedNoAlbumArt(song.id) && (bmp == null || bmp?.isRecycled == true)) {
             bmp = manager.loadAlbumArtAsync(song)
             revealed = true
         }
@@ -2331,9 +2422,9 @@ private fun SearchQuickJumpCard(
     Box(
         modifier = Modifier
             .size(92.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(SearchCardShape18)
             .background(Color(0xFF1E293B))
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+            .border(1.2.dp, glassBorderBrush, SearchCardShape18)
             .pressScale()
             .clickable { onClick() }
     ) {
@@ -2354,7 +2445,7 @@ private fun SearchQuickJumpCard(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000), Color(0xE0000000))))
+                .background(QuickJumpScrimBrush)
                 .padding(horizontal = 6.dp, vertical = 5.dp)
         ) {
             Text(
@@ -2391,7 +2482,10 @@ private fun SearchArtistPillCard(
         mutableStateOf(if (customImg == null && firstSong != null) manager.getCachedAlbumArt(firstSong.id) else null)
     }
     LaunchedEffect(firstSong?.id, customImg) {
-        if (customImg == null && firstSong != null && (bmp == null || bmp?.isRecycled == true)) {
+        if (customImg == null && firstSong != null &&
+            !manager.hasConfirmedNoAlbumArt(firstSong.id) &&
+            (bmp == null || bmp?.isRecycled == true)
+        ) {
             bmp = manager.loadAlbumArtAsync(firstSong)
         }
     }
@@ -2403,9 +2497,9 @@ private fun SearchArtistPillCard(
     Column(
         modifier = Modifier
             .width(88.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(SearchCardShape18)
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+            .border(1.2.dp, glassBorderBrush, SearchCardShape18)
             .pressScale()
             .clickable { onClick() }
             .padding(horizontal = 8.dp, vertical = 10.dp),
@@ -2476,9 +2570,9 @@ private fun SearchFolderPillCard(
     Column(
         modifier = Modifier
             .width(88.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(SearchCardShape18)
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+            .border(1.2.dp, glassBorderBrush, SearchCardShape18)
             .pressScale()
             .clickable { onClick() }
             .padding(horizontal = 8.dp, vertical = 10.dp),
@@ -2520,16 +2614,16 @@ private fun SearchPlaylistPillCard(
     val textColor = manager.getCurrentTextColor()
     val accent = manager.accentColor
     val glassBorderBrush = manager.getGlassBorderBrush()
-    val plColor = Color(playlist.iconColorHex)
+    val plColor = remember(playlist.iconColorHex) { Color(playlist.iconColorHex) }
     val displayName = remember(playlist.name, queryTokens, accent) {
         MelovishSearchEngine.buildHighlightedText(playlist.name, queryTokens, accent)
     }
 
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(SearchRowShape16)
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+            .border(1.2.dp, glassBorderBrush, SearchRowShape16)
             .pressScale()
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2573,9 +2667,9 @@ private fun SearchAlbumPillCard(
 
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(SearchRowShape16)
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+            .border(1.2.dp, glassBorderBrush, SearchRowShape16)
             .pressScale()
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2584,7 +2678,7 @@ private fun SearchAlbumPillCard(
         Box(
             modifier = Modifier
                 .size(32.dp)
-                .clip(RoundedCornerShape(9.dp))
+                .clip(SearchBadgeShape9)
                 .background(accent.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center
         ) {
@@ -2659,7 +2753,7 @@ private fun SearchEmptyStateCard(
                     onClear()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = accent),
-                shape = RoundedCornerShape(12.dp),
+                shape = SearchChipShape12,
                 modifier = Modifier.pressScale()
             ) {
                 Text("Clear Search", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
@@ -2668,7 +2762,7 @@ private fun SearchEmptyStateCard(
     }
 }
 
-// Feature #7: Match-Highlighted Song Row (Exact Melovish Glassmorphic Parity with UniversalSongRow)
+// Match-Highlighted Song Row (Exact Melovish Glassmorphic Parity with UniversalSongRow)
 @OptIn(ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
@@ -2685,6 +2779,7 @@ private fun SearchResultSongRow(
 ) {
     val isPlayingThis = manager.currentSong?.id == song.id
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
 
     val baseTitleColor = if (isSelected || isPlayingThis) accent else manager.getCurrentTextColor()
     val cardBg = when {
@@ -2692,14 +2787,16 @@ private fun SearchResultSongRow(
         isPlayingThis -> accent.copy(alpha = 0.12f)
         else -> manager.getCurrentSurfaceColor()
     }
-    val glassBorderBrush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush()
+    val glassBorderBrush = if (isSelected || isPlayingThis) accentBorderBrush else manager.getGlassBorderBrush()
 
     val highlightedTitle = remember(song.title, queryTokens, accent, isPlayingThis, isSelected) {
         if (isPlayingThis || isSelected) AnnotatedString(song.title)
         else MelovishSearchEngine.buildHighlightedText(song.title, queryTokens, accent)
     }
-    val artistDisplay = if (song.artist.isNotBlank()) song.artist else "Unknown"
-    val metaLine = "${formatFileSize(song.size)} • $artistDisplay"
+    val metaLine = remember(song.size, song.artist) {
+        val artistDisplay = if (song.artist.isNotBlank()) song.artist else "Unknown"
+        "${formatFileSize(song.size)} • $artistDisplay"
+    }
     val highlightedMeta = remember(metaLine, queryTokens, accent) {
         MelovishSearchEngine.buildHighlightedText(metaLine, queryTokens, accent)
     }
@@ -2709,7 +2806,9 @@ private fun SearchResultSongRow(
     var artRevealed by remember(song.id) { mutableStateOf(cachedArt != null) }
 
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+        if (!manager.hasConfirmedNoAlbumArt(song.id) &&
+            (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)
+        ) {
             albumArtBitmap = manager.loadAlbumArtAsync(song)
             artRevealed = true
         }
@@ -2724,9 +2823,9 @@ private fun SearchResultSongRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(SearchRowShape16)
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+            .border(1.2.dp, glassBorderBrush, SearchRowShape16)
             .combinedClickable(
                 onClick = { onPlay() },
                 onLongClick = { onLongClick() }
@@ -2737,7 +2836,7 @@ private fun SearchResultSongRow(
         Box(
             modifier = Modifier
                 .size(46.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(SearchThumbShape10)
                 .background(Color(0xFF1E293B)),
             contentAlignment = Alignment.Center
         ) {
@@ -2782,7 +2881,7 @@ private fun SearchResultSongRow(
                     .border(1.6.dp, if (isSelected) accent else Color(0xFF64748B), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                androidx.compose.animation.AnimatedVisibility(
+                AnimatedVisibility(
                     visible = isSelected,
                     enter = scaleIn(initialScale = 0.4f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(100)),
                     exit = scaleOut(targetScale = 0.4f) + fadeOut(tween(80))

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +33,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -61,6 +63,13 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+// Hoisted shapes (zero per-recomposition allocations at 120Hz/165Hz+)
+private val RenamerCardShape18 = RoundedCornerShape(18.dp)
+private val RenamerCardShape14 = RoundedCornerShape(14.dp)
+private val RenamerFieldShape12 = RoundedCornerShape(12.dp)
+private val RenamerPillShape10 = RoundedCornerShape(10.dp)
+private val RenamerChipShape8 = RoundedCornerShape(8.dp)
 
 enum class BulkRenameMode(val label: String, val desc: String) {
     TITLE_FILE_ID3("Title + File + ID3", "Renames song title, physical filename & ID3 tags"),
@@ -110,12 +119,13 @@ object BulkRenamerEngine {
     private val illegalFileCharRegex = Regex("""[\\/:*?"<>|]""")
     private val leadingNumberJunkRegex = Regex("""^\s*\d{1,3}\s*[-._)]\s*""")
 
-    // Hoisted separator cleanup regexes (zero per-track regex compilation)
+    // Hoisted separator & single-pass token regexes (zero per-track regex compilation)
     private val multiSpaceRegex = Regex("""\s{2,}""")
     private val leadingSepRegex = Regex("""^[\s\-–—_.,|]+""")
     private val trailingSepRegex = Regex("""[\s\-–—_.,|]+$""")
     private val multiDashRegex = Regex("""\s*[-–—]\s*[-–—]+\s*""")
     private val dashSplitRegex = Regex("""\s+[-–—]\s+""")
+    private val tokenRegex = Regex("""(?i)\{(title|artist|album|year|folder|trackno|counter)\}""")
 
     private val yearFormatter = ThreadLocal.withInitial {
         SimpleDateFormat("yyyy", Locale.ENGLISH)
@@ -232,8 +242,10 @@ object BulkRenamerEngine {
         caseStyle: RenameCaseStyle,
         customOverrides: Map<Long, String>
     ): List<BulkRenamePlan> {
-        val usedFileNames = HashMap<String, Int>(songs.size)
+        // Exact taken lowercase filename set per folder -> guarantees zero collisions even with existing "(2)" names
+        val takenNamesByFolder = HashMap<String, HashSet<String>>()
         val result = ArrayList<BulkRenamePlan>(songs.size)
+        val hasTokens = mode != BulkRenameMode.EXTRACT_FROM_FILENAME && tokenRegex.containsMatchIn(pattern)
 
         for (index in songs.indices) {
             val song = songs[index]
@@ -244,26 +256,34 @@ object BulkRenamerEngine {
             val computedTitle: String
             var computedArtist = song.artist
 
-            if (overrideVal != null) {
+            if (!overrideVal.isNullOrBlank()) {
                 computedTitle = sanitizeFileName(overrideVal)
             } else if (mode == BulkRenameMode.EXTRACT_FROM_FILENAME) {
                 val (extArtist, extTitle) = extractArtistAndTitleFromFileName(song, autoCleanJunk)
                 computedArtist = applyCase(extArtist, caseStyle)
                 computedTitle = applyCase(extTitle, caseStyle)
             } else {
-                val baseTitle = if (autoCleanJunk) cleanDownloadJunk(song.title) else song.title
-                val baseArtist = if (autoCleanJunk) cleanDownloadJunk(song.artist) else song.artist
-                val baseAlbum = if (autoCleanJunk) cleanDownloadJunk(song.album) else song.album
-                val year = extractYear(song)
+                // Lazy per-song token evaluation + single-pass replacement (skips unused fields & prevents chained token expansion)
+                var cachedTitle: String? = null
+                var cachedArtist: String? = null
+                var cachedAlbum: String? = null
+                var cachedYear: String? = null
 
-                var formatted = pattern
-                    .replace("{Title}", baseTitle, ignoreCase = true)
-                    .replace("{Artist}", baseArtist, ignoreCase = true)
-                    .replace("{Album}", baseAlbum, ignoreCase = true)
-                    .replace("{Year}", year, ignoreCase = true)
-                    .replace("{Folder}", song.folderName, ignoreCase = true)
-                    .replace("{TrackNo}", counterStr, ignoreCase = true)
-                    .replace("{Counter}", counterStr, ignoreCase = true)
+                var formatted = if (hasTokens) {
+                    tokenRegex.replace(pattern) { match ->
+                        when (match.groupValues[1].lowercase(Locale.ENGLISH)) {
+                            "title" -> cachedTitle ?: (if (autoCleanJunk) cleanDownloadJunk(song.title) else song.title).also { cachedTitle = it }
+                            "artist" -> cachedArtist ?: (if (autoCleanJunk) cleanDownloadJunk(song.artist) else song.artist).also { cachedArtist = it }
+                            "album" -> cachedAlbum ?: (if (autoCleanJunk) cleanDownloadJunk(song.album) else song.album).also { cachedAlbum = it }
+                            "year" -> cachedYear ?: extractYear(song).also { cachedYear = it }
+                            "folder" -> song.folderName
+                            "trackno", "counter" -> counterStr
+                            else -> match.value
+                        }
+                    }
+                } else {
+                    pattern
+                }
 
                 if (findText.isNotEmpty()) {
                     formatted = formatted.replace(findText, replaceText, ignoreCase = true)
@@ -274,18 +294,32 @@ object BulkRenamerEngine {
                 computedTitle = sanitizeFileName(formatted.ifBlank { song.title })
             }
 
-            // Duplicate filename safety guard per folder
-            val folderKey = "${song.folderName.lowercase(Locale.ENGLISH)}::${computedTitle.lowercase(Locale.ENGLISH)}"
-            val seenCount = (usedFileNames[folderKey] ?: 0) + 1
-            usedFileNames[folderKey] = seenCount
-            val safeFileName = if (seenCount > 1) "$computedTitle ($seenCount)" else computedTitle
+            // Collision-proof filename allocation per folder
+            val folderKey = song.folderName.lowercase(Locale.ENGLISH)
+            val takenSet = takenNamesByFolder.getOrPut(folderKey) { HashSet() }
+            var candidate = computedTitle
+            var candidateKey = candidate.lowercase(Locale.ENGLISH)
+            if (candidateKey in takenSet) {
+                var suffix = 2
+                while (true) {
+                    val numbered = "$computedTitle ($suffix)"
+                    val numberedKey = numbered.lowercase(Locale.ENGLISH)
+                    if (numberedKey !in takenSet) {
+                        candidate = numbered
+                        candidateKey = numberedKey
+                        break
+                    }
+                    suffix++
+                }
+            }
+            takenSet.add(candidateKey)
 
             result.add(
                 BulkRenamePlan(
                     song = song,
                     newTitle = computedTitle,
                     newArtist = computedArtist,
-                    newFileNameNoExt = safeFileName
+                    newFileNameNoExt = candidate
                 )
             )
         }
@@ -314,6 +348,16 @@ fun BulkRenamerStudioScreen(
         listOf("{Title}", "{Artist}", "{Album}", "{Year}", "{Folder}", "{TrackNo}", "{Counter}")
     }
 
+    val sharedFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = textColor,
+        unfocusedTextColor = textColor,
+        focusedContainerColor = cardBg,
+        unfocusedContainerColor = cardBg,
+        focusedBorderColor = accent,
+        unfocusedBorderColor = manager.getCurrentBorderColor(),
+        cursorColor = accent
+    )
+
     val folders: ImmutableList<String> by produceState<ImmutableList<String>>(
         initialValue = persistentListOf("All Songs"),
         manager.libraryVersion
@@ -337,6 +381,30 @@ fun BulkRenamerStudioScreen(
     val excludedIds = remember { mutableStateMapOf<Long, Boolean>() }
     var exclusionsVersion by remember { mutableIntStateOf(0) }
     var inlineEditingSongId by remember { mutableStateOf<Long?>(null) }
+
+    // Clear stale overrides/exclusions after a completed rename rescans the library
+    var lastSeenLibraryVersion by remember { mutableIntStateOf(manager.libraryVersion) }
+    LaunchedEffect(manager.libraryVersion) {
+        if (manager.libraryVersion != lastSeenLibraryVersion) {
+            lastSeenLibraryVersion = manager.libraryVersion
+            if (customOverrides.isNotEmpty()) {
+                customOverrides.clear()
+                overridesVersion++
+            }
+            if (excludedIds.isNotEmpty()) {
+                excludedIds.clear()
+                exclusionsVersion++
+            }
+            inlineEditingSongId = null
+        }
+    }
+
+    // Reset selectedFolder cleanly if a folder was renamed/removed
+    LaunchedEffect(folders) {
+        if (selectedFolder != "All Songs" && selectedFolder !in folders) {
+            selectedFolder = "All Songs"
+        }
+    }
 
     BackHandler(enabled = inlineEditingSongId != null) {
         inlineEditingSongId = null
@@ -443,8 +511,9 @@ fun BulkRenamerStudioScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0x22F59E0B)),
                     border = BorderStroke(1.dp, Color(0x88F59E0B)),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    shape = RenamerPillShape10,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.pressScale()
                 ) {
                     Text("↶ Undo", color = Color(0xFFF59E0B), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
@@ -460,9 +529,9 @@ fun BulkRenamerStudioScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RenamerCardShape18)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                        .border(1.2.dp, glassBorderBrush, RenamerCardShape18)
                         .padding(14.dp)
                 ) {
                     Text("1. Target Folder", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -472,12 +541,12 @@ fun BulkRenamerStudioScreen(
                             val isSel = selectedFolder == folder
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RenamerPillShape10)
                                     .background(if (isSel) accent else cardBg)
                                     .border(
                                         1.dp,
                                         if (isSel) accentBorderBrush else glassBorderBrush,
-                                        RoundedCornerShape(10.dp)
+                                        RenamerPillShape10
                                     )
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
@@ -496,9 +565,9 @@ fun BulkRenamerStudioScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RenamerCardShape18)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                        .border(1.2.dp, glassBorderBrush, RenamerCardShape18)
                         .padding(14.dp)
                 ) {
                     Text("2. Rename Scope", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -509,12 +578,12 @@ fun BulkRenamerStudioScreen(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RenamerPillShape10)
                                     .background(if (isSel) accent.copy(alpha = 0.18f) else cardBg)
                                     .border(
                                         1.2.dp,
                                         if (isSel) accentBorderBrush else glassBorderBrush,
-                                        RoundedCornerShape(10.dp)
+                                        RenamerPillShape10
                                     )
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
@@ -543,9 +612,9 @@ fun BulkRenamerStudioScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RenamerCardShape18)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                        .border(1.2.dp, glassBorderBrush, RenamerCardShape18)
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -576,25 +645,17 @@ fun BulkRenamerStudioScreen(
                             placeholder = { Text("e.g. {Title} - {Artist} or Mix {Counter}", color = Color(0xFF64748B)) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = textColor,
-                                unfocusedTextColor = textColor,
-                                focusedContainerColor = cardBg,
-                                unfocusedContainerColor = cardBg,
-                                focusedBorderColor = accent,
-                                unfocusedBorderColor = manager.getCurrentBorderColor(),
-                                cursorColor = accent
-                            )
+                            shape = RenamerFieldShape12,
+                            colors = sharedFieldColors
                         )
 
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(tokenChips, key = { it }) { token ->
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RenamerChipShape8)
                                         .background(accent.copy(alpha = 0.14f))
-                                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                        .border(1.dp, accent.copy(alpha = 0.45f), RenamerChipShape8)
                                         .clickable { insertTokenAtCursor(token) }
                                         .padding(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
@@ -610,16 +671,8 @@ fun BulkRenamerStudioScreen(
                                 placeholder = { Text("Find...", color = Color(0xFF64748B), fontSize = 12.sp) },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = textColor,
-                                    unfocusedTextColor = textColor,
-                                    focusedContainerColor = cardBg,
-                                    unfocusedContainerColor = cardBg,
-                                    focusedBorderColor = accent,
-                                    unfocusedBorderColor = manager.getCurrentBorderColor(),
-                                    cursorColor = accent
-                                )
+                                shape = RenamerFieldShape12,
+                                colors = sharedFieldColors
                             )
                             OutlinedTextField(
                                 value = replaceText,
@@ -627,16 +680,8 @@ fun BulkRenamerStudioScreen(
                                 placeholder = { Text("Replace...", color = Color(0xFF64748B), fontSize = 12.sp) },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = textColor,
-                                    unfocusedTextColor = textColor,
-                                    focusedContainerColor = cardBg,
-                                    unfocusedContainerColor = cardBg,
-                                    focusedBorderColor = accent,
-                                    unfocusedBorderColor = manager.getCurrentBorderColor(),
-                                    cursorColor = accent
-                                )
+                                shape = RenamerFieldShape12,
+                                colors = sharedFieldColors
                             )
                         }
                     }
@@ -647,12 +692,12 @@ fun BulkRenamerStudioScreen(
                             val isSel = caseStyle == style
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RenamerChipShape8)
                                     .background(if (isSel) accent else cardBg)
                                     .border(
                                         1.dp,
                                         if (isSel) accentBorderBrush else glassBorderBrush,
-                                        RoundedCornerShape(8.dp)
+                                        RenamerChipShape8
                                     )
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
@@ -683,18 +728,20 @@ fun BulkRenamerStudioScreen(
                 contentType = { "renamer_diff_row" }
             ) { plan ->
                 val isIncluded = excludedIds[plan.song.id] != true
-                val hasChange = BulkRenamerEngine.hasPlanChange(plan, renameMode)
+                val hasChange = remember(plan, renameMode) {
+                    BulkRenamerEngine.hasPlanChange(plan, renameMode)
+                }
                 val isEditingThis = inlineEditingSongId == plan.song.id
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RenamerCardShape14)
                         .background(if (hasChange && isIncluded) accent.copy(alpha = 0.08f) else cardBg)
                         .border(
                             1.1.dp,
                             if (hasChange && isIncluded) changedBorderBrush else glassBorderBrush,
-                            RoundedCornerShape(14.dp)
+                            RenamerCardShape14
                         )
                         .padding(12.dp)
                 ) {
@@ -765,41 +812,40 @@ fun BulkRenamerStudioScreen(
                         OutlinedTextField(
                             value = customOverrides[plan.song.id] ?: plan.newTitle,
                             onValueChange = {
-                                customOverrides[plan.song.id] = it
+                                if (it.isEmpty()) {
+                                    customOverrides.remove(plan.song.id)
+                                } else {
+                                    customOverrides[plan.song.id] = it
+                                }
                                 overridesVersion++
                             },
                             placeholder = { Text("Custom title for this track...") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = textColor,
-                                unfocusedTextColor = textColor,
-                                focusedContainerColor = cardBg,
-                                unfocusedContainerColor = cardBg,
-                                focusedBorderColor = accent,
-                                unfocusedBorderColor = manager.getCurrentBorderColor(),
-                                cursorColor = accent
-                            )
+                            shape = RenamerPillShape10,
+                            colors = sharedFieldColors
                         )
                     }
                 }
             }
         }
 
+        val canApply = changedPlans.isNotEmpty() && !manager.isBulkRenaming
         Button(
             onClick = {
-                if (changedPlans.isNotEmpty()) {
+                if (canApply) {
                     manager.triggerHapticFeedback(true)
                     manager.requestBatchRename(changedPlans, renameMode)
                 }
             },
-            enabled = changedPlans.isNotEmpty() && !manager.isBulkRenaming,
+            enabled = canApply,
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(bottom = 14.dp)
-                .height(50.dp),
-            shape = RoundedCornerShape(14.dp),
+                .height(50.dp)
+                .pressScale(enabled = canApply),
+            shape = RenamerCardShape14,
             colors = ButtonDefaults.buttonColors(containerColor = accent)
         ) {
             Text(

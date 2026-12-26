@@ -62,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -113,6 +114,21 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+private val SettingsCornerDp = 22.dp
+private val SettingsCardShapeSingle = RoundedCornerShape(22.dp)
+private val SettingsCardShapeTop = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+private val SettingsCardShapeBottom = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
+private val SettingsSheetShapeTop = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+private val SettingsDialogShape28 = RoundedCornerShape(28.dp)
+private val SettingsThemeOuterShape = RoundedCornerShape(25.dp)
+private val SettingsThemePillShape = RoundedCornerShape(21.dp)
+private val SettingsRowShape18 = RoundedCornerShape(18.dp)
+private val SettingsRowShape16 = RoundedCornerShape(16.dp)
+private val SettingsRowShape14 = RoundedCornerShape(14.dp)
+private val SettingsChipShape12 = RoundedCornerShape(12.dp)
+private val SettingsButtonShape10 = RoundedCornerShape(10.dp)
+private val SettingsHandleShape3 = RoundedCornerShape(3.dp)
+
 private enum class SettingsCardPosition {
     TOP, MIDDLE, BOTTOM, SINGLE
 }
@@ -125,32 +141,29 @@ private fun SettingsCardSlot(
     topGap: Dp = 14.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val cornerDp = 22.dp
     val outerTopPadding = if (position == SettingsCardPosition.TOP || position == SettingsCardPosition.SINGLE) topGap else 0.dp
     val innerTopPadding = if (position == SettingsCardPosition.TOP || position == SettingsCardPosition.SINGLE) 18.dp else 7.dp
     val innerBottomPadding = if (position == SettingsCardPosition.BOTTOM || position == SettingsCardPosition.SINGLE) 18.dp else 7.dp
 
     val cardModifier = when (position) {
         SettingsCardPosition.SINGLE -> {
-            val shape = RoundedCornerShape(cornerDp)
             Modifier
                 .fillMaxWidth()
                 .padding(top = outerTopPadding)
-                .clip(shape)
+                .clip(SettingsCardShapeSingle)
                 .background(cardBg)
-                .border(1.2.dp, glassBorderBrush, shape)
+                .border(1.2.dp, glassBorderBrush, SettingsCardShapeSingle)
         }
         SettingsCardPosition.TOP -> {
-            val shape = RoundedCornerShape(topStart = cornerDp, topEnd = cornerDp)
             Modifier
                 .fillMaxWidth()
                 .padding(top = outerTopPadding)
-                .clip(shape)
+                .clip(SettingsCardShapeTop)
                 .background(cardBg)
                 .drawWithCache {
                     val strokeW = 1.2.dp.toPx()
                     val half = strokeW / 2f
-                    val r = (cornerDp.toPx() - half).coerceAtLeast(1f)
+                    val r = (SettingsCornerDp.toPx() - half).coerceAtLeast(1f)
                     val w = size.width
                     val h = size.height
                     val path = Path().apply {
@@ -185,15 +198,14 @@ private fun SettingsCardSlot(
                 }
         }
         SettingsCardPosition.BOTTOM -> {
-            val shape = RoundedCornerShape(bottomStart = cornerDp, bottomEnd = cornerDp)
             Modifier
                 .fillMaxWidth()
-                .clip(shape)
+                .clip(SettingsCardShapeBottom)
                 .background(cardBg)
                 .drawWithCache {
                     val strokeW = 1.2.dp.toPx()
                     val half = strokeW / 2f
-                    val r = (cornerDp.toPx() - half).coerceAtLeast(1f)
+                    val r = (SettingsCornerDp.toPx() - half).coerceAtLeast(1f)
                     val w = size.width
                     val h = size.height
                     val path = Path().apply {
@@ -333,6 +345,7 @@ fun SettingsScreen(
             Pair("artists", "Artists")
         )
     }
+    val startupTabLabels = remember { startupTabs.map { it.second } }
     val audioOutputOptions = remember {
         listOf(
             Triple("Phone", "📱  Phone", "Built-in Speaker"),
@@ -340,11 +353,28 @@ fun SettingsScreen(
             Triple("Buds", "🎧  Buds", "Earphones / BT")
         )
     }
+    val audioOutputLabels = remember { audioOutputOptions.map { it.second } }
     val playerLayouts = remember { MusicPlayerLayout.values().toList() }
     val transitionEffects = remember { PagerTransitionEffect.values().toList() }
     val actionButtonModifier = remember { Modifier.width(92.dp).height(40.dp).pressScale() }
     val actionButtonPadding = remember { PaddingValues(horizontal = 0.dp, vertical = 0.dp) }
     val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val themePillFillBrush = remember(accent, isDark) {
+        Brush.verticalGradient(
+            listOf(
+                accent.copy(alpha = if (isDark) 0.34f else 0.22f),
+                accent.copy(alpha = if (isDark) 0.18f else 0.10f)
+            )
+        )
+    }
+    val themePillBorderBrush = remember(accent, isDark) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = if (isDark) 0.55f else 0.95f),
+                accent.copy(alpha = 0.45f)
+            )
+        )
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
@@ -418,9 +448,9 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 14.dp)
-                                    .clip(RoundedCornerShape(22.dp))
+                                    .clip(SettingsCardShapeSingle)
                                     .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(22.dp))
+                                    .border(1.2.dp, glassBorderBrush, SettingsCardShapeSingle)
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         onOpenProfile()
@@ -434,9 +464,9 @@ fun SettingsScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(SettingsRowShape16)
                                         .background(cardBg)
-                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                        .border(1.2.dp, glassBorderBrush, SettingsRowShape16)
                                         .padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -474,10 +504,10 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 2. Appearance Section (Clean Full-Capsule Liquid Glass Pills + Compact Morph Nav Toggle)
-                        item(key = "appearance_section", contentType = "appearance_card") {
+                        // 2. Appearance Section (Split into 4 lightweight 120Hz LazyColumn slots)
+                        item(key = "appearance_hdr_theme", contentType = "appearance_theme") {
                             SettingsCardSlot(
-                                position = SettingsCardPosition.SINGLE,
+                                position = SettingsCardPosition.TOP,
                                 cardBg = cardBg,
                                 glassBorderBrush = glassBorderBrush
                             ) {
@@ -507,16 +537,14 @@ fun SettingsScreen(
                                     animationSpec = MelovishMotion.pillSpring(),
                                     label = "themeGlassPillX"
                                 )
-                                val themeOuterShape = RoundedCornerShape(25.dp)
-                                val themePillShape = RoundedCornerShape(21.dp)
 
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(50.dp)
-                                        .clip(themeOuterShape)
+                                        .clip(SettingsThemeOuterShape)
                                         .background(cardBg)
-                                        .border(1.2.dp, glassBorderBrush, themeOuterShape)
+                                        .border(1.2.dp, glassBorderBrush, SettingsThemeOuterShape)
                                         .onSizeChanged { themeBarWidthPx = it.width }
                                         .padding(insetDp)
                                 ) {
@@ -527,25 +555,9 @@ fun SettingsScreen(
                                                 .offset { IntOffset(animatedThemePillX.roundToInt(), 0) }
                                                 .width(pillWidthDp)
                                                 .fillMaxHeight()
-                                                .clip(themePillShape)
-                                                .background(
-                                                    Brush.verticalGradient(
-                                                        listOf(
-                                                            accent.copy(alpha = if (isDark) 0.34f else 0.22f),
-                                                            accent.copy(alpha = if (isDark) 0.18f else 0.10f)
-                                                        )
-                                                    )
-                                                )
-                                                .border(
-                                                    1.1.dp,
-                                                    Brush.verticalGradient(
-                                                        listOf(
-                                                            Color.White.copy(alpha = if (isDark) 0.55f else 0.95f),
-                                                            accent.copy(alpha = 0.45f)
-                                                        )
-                                                    ),
-                                                    themePillShape
-                                                )
+                                                .clip(SettingsThemePillShape)
+                                                .background(themePillFillBrush)
+                                                .border(1.1.dp, themePillBorderBrush, SettingsThemePillShape)
                                         )
                                     }
 
@@ -561,7 +573,7 @@ fun SettingsScreen(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .fillMaxHeight()
-                                                    .clip(themePillShape)
+                                                    .clip(SettingsThemePillShape)
                                                     .combinedClickable(
                                                         onClick = {
                                                             manager.triggerHapticFeedback(false)
@@ -612,8 +624,16 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
 
-                                Spacer(modifier = Modifier.height(16.dp))
+                        item(key = "appearance_palette", contentType = "appearance_palette") {
+                            SettingsCardSlot(
+                                position = SettingsCardPosition.MIDDLE,
+                                cardBg = cardBg,
+                                glassBorderBrush = glassBorderBrush
+                            ) {
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Text("Color Palette", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -661,13 +681,21 @@ fun SettingsScreen(
                                         Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(Color.White))
                                     }
                                 }
+                            }
+                        }
 
-                                Spacer(modifier = Modifier.height(16.dp))
+                        item(key = "appearance_startup_tab", contentType = "appearance_startup") {
+                            SettingsCardSlot(
+                                position = SettingsCardPosition.MIDDLE,
+                                cardBg = cardBg,
+                                glassBorderBrush = glassBorderBrush
+                            ) {
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Text("Default Startup Tab", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 Spacer(modifier = Modifier.height(8.dp))
 
                                 LiquidGlassSegmentedBar(
-                                    items = startupTabs.map { it.second },
+                                    items = startupTabLabels,
                                     selectedIndex = startupTabs.indexOfFirst { it.first == manager.defaultStartupTab }.coerceAtLeast(0),
                                     onItemSelected = { idx -> manager.setStartupTab(startupTabs[idx].first) },
                                     manager = manager,
@@ -675,8 +703,16 @@ fun SettingsScreen(
                                     cornerRadius = 21.dp,
                                     fontSize = 12.5.sp
                                 )
+                            }
+                        }
 
-                                Spacer(modifier = Modifier.height(16.dp))
+                        item(key = "appearance_compact_nav", contentType = "section_bot_switch") {
+                            SettingsCardSlot(
+                                position = SettingsCardPosition.BOTTOM,
+                                cardBg = cardBg,
+                                glassBorderBrush = glassBorderBrush
+                            ) {
+                                Spacer(modifier = Modifier.height(2.dp))
                                 SettingSwitchRow(
                                     icon = "🧭",
                                     title = "Compact Morph Nav on Scroll",
@@ -722,13 +758,14 @@ fun SettingsScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text("Glass Visibility", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            val opacityNow = manager.frostedGlassOpacity
                                             val label = when {
-                                                manager.frostedGlassOpacity <= 0.25f -> "Clear"
-                                                manager.frostedGlassOpacity <= 0.70f -> "Frosted"
+                                                opacityNow <= 0.25f -> "Clear"
+                                                opacityNow <= 0.70f -> "Frosted"
                                                 else -> "Opaque"
                                             }
                                             Text(
-                                                "$label (${(manager.frostedGlassOpacity * 100).toInt()}%)",
+                                                "$label (${(opacityNow * 100).toInt()}%)",
                                                 color = accent,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold
@@ -836,6 +873,7 @@ fun SettingsScreen(
                                                         cornerRadius = CornerRadius(trackRadius, trackRadius)
                                                     )
 
+                                                    val dotSoftColor = accent.copy(alpha = 0.55f)
                                                     for (i in 0..20) {
                                                         val dotFraction = i / 20f
                                                         val dotX = trackPadding + (dotFraction * trackWidth)
@@ -843,10 +881,8 @@ fun SettingsScreen(
                                                         if (dotX >= inactiveStartX + 2.dp.toPx()) {
                                                             val isProminent = (i % 5 == 0)
                                                             val dotRadius = if (isProminent) 2.4.dp.toPx() else 1.4.dp.toPx()
-                                                            val dotColor = if (isProminent) accent else accent.copy(alpha = 0.55f)
-
                                                             drawCircle(
-                                                                color = dotColor,
+                                                                color = if (isProminent) accent else dotSoftColor,
                                                                 radius = dotRadius,
                                                                 center = Offset(dotX, centerY)
                                                             )
@@ -925,7 +961,7 @@ fun SettingsScreen(
                                         modifier = actionButtonModifier,
                                         contentPadding = actionButtonPadding,
                                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = SettingsButtonShape10
                                     ) {
                                         Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1201,12 +1237,12 @@ fun SettingsScreen(
                                                 val isSel = manager.musicPlayerLayout == layout
                                                 Box(
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clip(SettingsChipShape12)
                                                         .background(if (isSel) accent else cardBg)
                                                         .border(
                                                             width = 1.2.dp,
                                                             brush = if (isSel) accentBorderBrush else glassBorderBrush,
-                                                            shape = RoundedCornerShape(12.dp)
+                                                            shape = SettingsChipShape12
                                                         )
                                                         .clickable {
                                                             manager.triggerHapticFeedback(false)
@@ -1268,12 +1304,12 @@ fun SettingsScreen(
                                                 val isSel = manager.pagerTransitionEffect == effect
                                                 Box(
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clip(SettingsChipShape12)
                                                         .background(if (isSel) accent else cardBg)
                                                         .border(
                                                             width = 1.2.dp,
                                                             brush = if (isSel) accentBorderBrush else glassBorderBrush,
-                                                            shape = RoundedCornerShape(12.dp)
+                                                            shape = SettingsChipShape12
                                                         )
                                                         .clickable {
                                                             manager.triggerHapticFeedback(false)
@@ -1490,7 +1526,7 @@ fun SettingsScreen(
                                         modifier = actionButtonModifier,
                                         contentPadding = actionButtonPadding,
                                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = SettingsButtonShape10
                                     ) {
                                         Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1534,7 +1570,7 @@ fun SettingsScreen(
                                         modifier = actionButtonModifier,
                                         contentPadding = actionButtonPadding,
                                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = SettingsButtonShape10
                                     ) {
                                         Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1547,7 +1583,7 @@ fun SettingsScreen(
                                 Text("Audio Output", color = textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 Spacer(modifier = Modifier.height(8.dp))
                                 LiquidGlassSegmentedBar(
-                                    items = audioOutputOptions.map { it.second },
+                                    items = audioOutputLabels,
                                     selectedIndex = audioOutputOptions.indexOfFirst { it.first == manager.effectiveAudioOutput }.coerceAtLeast(0),
                                     onItemSelected = { idx ->
                                         val outputKey = audioOutputOptions[idx].first
@@ -1592,7 +1628,7 @@ fun SettingsScreen(
                                             },
                                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                             border = BorderStroke(1.2.dp, glassBorderBrush),
-                                            shape = RoundedCornerShape(10.dp),
+                                            shape = SettingsButtonShape10,
                                             modifier = Modifier.pressScale()
                                         ) {
                                             Text("Adjust", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1648,7 +1684,7 @@ fun SettingsScreen(
                                         contentPadding = actionButtonPadding,
                                         colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                         border = BorderStroke(1.2.dp, glassBorderBrush),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = SettingsButtonShape10
                                     ) {
                                         Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1676,7 +1712,7 @@ fun SettingsScreen(
                                         contentPadding = actionButtonPadding,
                                         colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                         border = BorderStroke(1.2.dp, glassBorderBrush),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = SettingsButtonShape10
                                     ) {
                                         Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1714,7 +1750,7 @@ fun SettingsScreen(
                                         contentPadding = actionButtonPadding,
                                         colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                         border = BorderStroke(1.2.dp, glassBorderBrush),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = SettingsButtonShape10
                                     ) {
                                         Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1746,7 +1782,7 @@ fun SettingsScreen(
                                         contentPadding = actionButtonPadding,
                                         colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                         border = BorderStroke(1.2.dp, glassBorderBrush),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = SettingsButtonShape10
                                     ) {
                                         Text("Manage", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1773,7 +1809,7 @@ fun SettingsScreen(
                                         modifier = actionButtonModifier,
                                         contentPadding = actionButtonPadding,
                                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = SettingsButtonShape10
                                     ) {
                                         Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1800,7 +1836,7 @@ fun SettingsScreen(
                                         modifier = actionButtonModifier,
                                         contentPadding = actionButtonPadding,
                                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = SettingsButtonShape10
                                     ) {
                                         Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1848,7 +1884,7 @@ fun SettingsScreen(
                                         enabled = !isBackupBusy,
                                         modifier = Modifier.weight(1f).height(46.dp).pressScale(enabled = !isBackupBusy),
                                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                        shape = RoundedCornerShape(12.dp)
+                                        shape = SettingsChipShape12
                                     ) {
                                         Text(
                                             text = if (isBackupBusy) "Working..." else "Export JSON",
@@ -1867,7 +1903,7 @@ fun SettingsScreen(
                                         modifier = Modifier.weight(1f).height(46.dp).pressScale(enabled = !isBackupBusy),
                                         colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                         border = BorderStroke(1.2.dp, glassBorderBrush),
-                                        shape = RoundedCornerShape(12.dp)
+                                        shape = SettingsChipShape12
                                     ) {
                                         Text("Restore JSON", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1924,9 +1960,9 @@ fun DarkThemeVariantDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(SettingsSheetShapeTop)
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, SettingsSheetShapeTop)
                 .padding(22.dp)
         ) {
             Column(
@@ -1939,7 +1975,7 @@ fun DarkThemeVariantDialog(
                         .padding(bottom = 6.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(SettingsHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
                 Text("Select Dark Mode Variant", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor)
@@ -1951,12 +1987,12 @@ fun DarkThemeVariantDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(SettingsRowShape14)
                             .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
                             .border(
                                 width = 1.2.dp,
                                 brush = if (isSel) accentBorderBrush else glassBorderBrush,
-                                shape = RoundedCornerShape(14.dp)
+                                shape = SettingsRowShape14
                             )
                             .clickable { onSelect(style) }
                             .padding(14.dp),
@@ -1984,12 +2020,12 @@ fun DarkThemeVariantDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(SettingsRowShape14)
                         .background(if (currentStyle == DarkThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg)
                         .border(
                             width = 1.2.dp,
                             brush = if (currentStyle == DarkThemeSubStyle.CUSTOM) accentBorderBrush else glassBorderBrush,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = SettingsRowShape14
                         )
                         .clickable { onOpenColorWheel() }
                         .padding(14.dp),
@@ -2018,7 +2054,7 @@ fun DarkThemeVariantDialog(
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = SettingsChipShape12
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -2060,9 +2096,9 @@ fun LightThemeVariantDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(SettingsSheetShapeTop)
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.2.dp, glassBorderBrush, SettingsSheetShapeTop)
                 .padding(22.dp)
         ) {
             Column(
@@ -2075,7 +2111,7 @@ fun LightThemeVariantDialog(
                         .padding(bottom = 6.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(SettingsHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
                 Text("Select Light Mode Variant", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor)
@@ -2087,12 +2123,12 @@ fun LightThemeVariantDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(SettingsRowShape14)
                             .background(if (isSel) accent.copy(alpha = 0.15f) else cardBg)
                             .border(
                                 width = 1.2.dp,
                                 brush = if (isSel) accentBorderBrush else glassBorderBrush,
-                                shape = RoundedCornerShape(14.dp)
+                                shape = SettingsRowShape14
                             )
                             .clickable { onSelect(style) }
                             .padding(14.dp),
@@ -2120,12 +2156,12 @@ fun LightThemeVariantDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(SettingsRowShape14)
                         .background(if (currentStyle == LightThemeSubStyle.CUSTOM) accent.copy(alpha = 0.15f) else cardBg)
                         .border(
                             width = 1.2.dp,
                             brush = if (currentStyle == LightThemeSubStyle.CUSTOM) accentBorderBrush else glassBorderBrush,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = SettingsRowShape14
                         )
                         .clickable { onOpenColorWheel() }
                         .padding(14.dp),
@@ -2154,7 +2190,7 @@ fun LightThemeVariantDialog(
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = SettingsChipShape12
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -2220,7 +2256,9 @@ fun ManageHiddenFoldersFullScreen(
         }
     }
 
-    val hiddenSet = HashSet(manager.hiddenFolders)
+    val hiddenSet by remember {
+        derivedStateOf { manager.hiddenFolders.toHashSet() }
+    }
     val hiddenList = remember(allFolders, hiddenSet) { allFolders.filter { it in hiddenSet } }
     val visibleList = remember(allFolders, hiddenSet) { allFolders.filter { it !in hiddenSet } }
 
@@ -2268,9 +2306,9 @@ fun ManageHiddenFoldersFullScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(SettingsRowShape18)
                             .background(if (isDark) Color(0x1AE53935) else Color.White)
-                            .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(18.dp))
+                            .border(1.2.dp, Color(0x66E53935), SettingsRowShape18)
                             .clickable {
                                 manager.triggerHapticFeedback(false)
                                 manager.toggleHideFolder(folder)
@@ -2308,9 +2346,9 @@ fun ManageHiddenFoldersFullScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(SettingsRowShape18)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                        .border(1.2.dp, glassBorderBrush, SettingsRowShape18)
                         .clickable {
                             manager.triggerHapticFeedback(false)
                             manager.toggleHideFolder(folder)
@@ -2397,7 +2435,9 @@ fun ManageHiddenAudioFullScreen(
         }
     }
 
-    val hiddenIdsSnapshot = manager.hiddenAudioIds.toHashSet()
+    val hiddenIdsSnapshot by remember {
+        derivedStateOf { manager.hiddenAudioIds.toHashSet() }
+    }
     val filteredHidden = remember(searchedSongs, hiddenIdsSnapshot) {
         searchedSongs.filter { it.id in hiddenIdsSnapshot }
     }
@@ -2432,7 +2472,7 @@ fun ManageHiddenAudioFullScreen(
             onValueChange = { query = it },
             placeholder = { Text("Search songs to hide or unhide...", color = Color(0xFF94A3B8)) },
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            shape = RoundedCornerShape(18.dp),
+            shape = SettingsRowShape18,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = textColor,
                 unfocusedTextColor = textColor,
@@ -2455,9 +2495,9 @@ fun ManageHiddenAudioFullScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(SettingsRowShape18)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                        .border(1.2.dp, glassBorderBrush, SettingsRowShape18)
                         .padding(14.dp)
                 ) {
                     Row(
@@ -2514,12 +2554,12 @@ fun ManageHiddenAudioFullScreen(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(38.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(SettingsButtonShape10)
                                             .background(if (isSel) accent.copy(alpha = 0.16f) else cardBg)
                                             .border(
                                                 width = if (isSel) 1.5.dp else 1.2.dp,
                                                 brush = if (isSel) accentBorderBrush else glassBorderBrush,
-                                                shape = RoundedCornerShape(10.dp)
+                                                shape = SettingsButtonShape10
                                             )
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
@@ -2544,12 +2584,12 @@ fun ManageHiddenAudioFullScreen(
                                     modifier = Modifier
                                         .weight(1.35f)
                                         .height(38.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(SettingsButtonShape10)
                                         .background(if (isCustomDurationSelected) accent.copy(alpha = 0.16f) else cardBg)
                                         .border(
                                             width = if (isCustomDurationSelected) 1.5.dp else 1.2.dp,
                                             brush = if (isCustomDurationSelected) accentBorderBrush else glassBorderBrush,
-                                            shape = RoundedCornerShape(10.dp)
+                                            shape = SettingsButtonShape10
                                         )
                                         .clickable {
                                             manager.triggerHapticFeedback(false)
@@ -2620,9 +2660,9 @@ fun ManageHiddenAudioFullScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(SettingsRowShape18)
                             .background(if (isDark) Color(0x1AE53935) else Color.White)
-                            .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(18.dp))
+                            .border(1.2.dp, Color(0x66E53935), SettingsRowShape18)
                             .clickable {
                                 manager.triggerHapticFeedback(false)
                                 manager.toggleHideAudio(song.id)
@@ -2659,9 +2699,9 @@ fun ManageHiddenAudioFullScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(SettingsRowShape18)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                        .border(1.2.dp, glassBorderBrush, SettingsRowShape18)
                         .clickable {
                             manager.triggerHapticFeedback(false)
                             manager.toggleHideAudio(song.id)
@@ -2714,11 +2754,15 @@ fun ManageShuffleBlacklistFullScreen(
         }
     }
 
-    val blFolderSet = HashSet(manager.shuffleBlacklistedFolders)
+    val blFolderSet by remember {
+        derivedStateOf { manager.shuffleBlacklistedFolders.toHashSet() }
+    }
     val blFolders = remember(allFolders, blFolderSet) { allFolders.filter { it in blFolderSet } }
     val activeFolders = remember(allFolders, blFolderSet) { allFolders.filter { it !in blFolderSet } }
 
-    val blSongSet = HashSet(manager.shuffleBlacklistedSongIds)
+    val blSongSet by remember {
+        derivedStateOf { manager.shuffleBlacklistedSongIds.toHashSet() }
+    }
     val songListsPair by produceState(
         initialValue = Pair(emptyList<Song>(), emptyList<Song>()),
         query,
@@ -2745,6 +2789,13 @@ fun ManageShuffleBlacklistFullScreen(
     val blSongs = songListsPair.first
     val activeSongs = songListsPair.second
 
+    val tabLabels = remember(blFolders.size, blSongSet.size) {
+        listOf(
+            "Folders (${blFolders.size})",
+            "Songs (${blSongSet.size})"
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
@@ -2765,10 +2816,7 @@ fun ManageShuffleBlacklistFullScreen(
         }
 
         LiquidGlassSegmentedBar(
-            items = listOf(
-                "Folders (${blFolders.size})",
-                "Songs (${manager.shuffleBlacklistedSongIds.size})"
-            ),
+            items = tabLabels,
             selectedIndex = selectedTab,
             onItemSelected = { selectedTab = it },
             manager = manager,
@@ -2788,7 +2836,7 @@ fun ManageShuffleBlacklistFullScreen(
                     onValueChange = { query = it },
                     placeholder = { Text("Search songs...", color = Color(0xFF94A3B8)) },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = SettingsRowShape16,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = textColor,
                         unfocusedTextColor = textColor,
@@ -2827,9 +2875,9 @@ fun ManageShuffleBlacklistFullScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(SettingsRowShape16)
                                     .background(if (isDark) Color(0x1AE53935) else Color.White)
-                                    .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(16.dp))
+                                    .border(1.2.dp, Color(0x66E53935), SettingsRowShape16)
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         manager.toggleShuffleBlacklistFolder(folder)
@@ -2859,9 +2907,9 @@ fun ManageShuffleBlacklistFullScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(SettingsRowShape16)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                .border(1.2.dp, glassBorderBrush, SettingsRowShape16)
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     manager.toggleShuffleBlacklistFolder(folder)
@@ -2895,9 +2943,9 @@ fun ManageShuffleBlacklistFullScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(SettingsRowShape16)
                                     .background(if (isDark) Color(0x1AE53935) else Color.White)
-                                    .border(1.2.dp, Color(0x66E53935), RoundedCornerShape(16.dp))
+                                    .border(1.2.dp, Color(0x66E53935), SettingsRowShape16)
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         manager.toggleShuffleBlacklistSong(song.id)
@@ -2923,9 +2971,9 @@ fun ManageShuffleBlacklistFullScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.88f))
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(SettingsRowShape16)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                .border(1.2.dp, glassBorderBrush, SettingsRowShape16)
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     manager.toggleShuffleBlacklistSong(song.id)
@@ -2962,11 +3010,31 @@ fun CircularColorPickerDialog(
     var hue by remember(currentColor) { mutableFloatStateOf(initialHsv[0]) }
     var sat by remember(currentColor) { mutableFloatStateOf(initialHsv[1].coerceIn(0f, 1f)) }
     var value by remember(currentColor) { mutableFloatStateOf(initialHsv[2].coerceIn(0f, 1f)) }
+
+    val hsvScratch = remember { FloatArray(3) }
     val selectedColor = remember(hue, sat, value) {
-        Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value)))
+        hsvScratch[0] = hue
+        hsvScratch[1] = sat
+        hsvScratch[2] = value
+        Color(android.graphics.Color.HSVToColor(hsvScratch))
     }
-    val sweepColors = remember {
-        (0..360 step 30).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f))) }
+    val pureHueColor = remember(hue) {
+        hsvScratch[0] = hue
+        hsvScratch[1] = 1f
+        hsvScratch[2] = 1f
+        Color(android.graphics.Color.HSVToColor(hsvScratch))
+    }
+    val sweepBrush = remember {
+        val sweepColors = (0..360 step 30).map {
+            Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f)))
+        }
+        Brush.sweepGradient(sweepColors)
+    }
+    val horizontalHueBrush = remember(pureHueColor) {
+        Brush.horizontalGradient(listOf(Color.White, pureHueColor))
+    }
+    val verticalDarkBrush = remember {
+        Brush.verticalGradient(listOf(Color.Transparent, Color.Black))
     }
 
     val textColor = manager.getCurrentTextColor()
@@ -2975,9 +3043,9 @@ fun CircularColorPickerDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .clip(RoundedCornerShape(28.dp))
+                .clip(SettingsDialogShape28)
                 .background(manager.getCurrentDialogColor())
-                .border(1.2.dp, manager.getGlassBorderBrush(), RoundedCornerShape(28.dp))
+                .border(1.2.dp, manager.getGlassBorderBrush(), SettingsDialogShape28)
                 .padding(20.dp)
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -3015,8 +3083,7 @@ fun CircularColorPickerDialog(
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val radius = size.width / 2f
                         val ringThickness = radius * 0.28f
-                        val pureHueColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f)))
-                        drawCircle(brush = Brush.sweepGradient(sweepColors, center), radius = radius - (ringThickness / 2f), style = Stroke(width = ringThickness))
+                        drawCircle(brush = sweepBrush, radius = radius - (ringThickness / 2f), style = Stroke(width = ringThickness))
 
                         val thumbRad = Math.toRadians(hue.toDouble())
                         val thumbDist = (radius - (ringThickness / 2f)).toDouble()
@@ -3027,8 +3094,8 @@ fun CircularColorPickerDialog(
                         val halfBox = (radius * 0.55f)
                         val boxTopLeft = Offset(center.x - halfBox, center.y - halfBox)
                         val boxSize = Size(halfBox * 2f, halfBox * 2f)
-                        drawRect(brush = Brush.horizontalGradient(listOf(Color.White, pureHueColor)), topLeft = boxTopLeft, size = boxSize)
-                        drawRect(brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black)), topLeft = boxTopLeft, size = boxSize)
+                        drawRect(brush = horizontalHueBrush, topLeft = boxTopLeft, size = boxSize)
+                        drawRect(brush = verticalDarkBrush, topLeft = boxTopLeft, size = boxSize)
                         val targetPos = Offset(boxTopLeft.x + (sat * boxSize.width), boxTopLeft.y + ((1f - value) * boxSize.height))
                         drawCircle(Color.White, radius = 8.dp.toPx(), center = targetPos, style = Stroke(2.5f.dp.toPx()))
                     }
@@ -3039,7 +3106,7 @@ fun CircularColorPickerDialog(
                         onColorSelected(selectedColor)
                     },
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = SettingsChipShape12,
                     colors = ButtonDefaults.buttonColors(containerColor = selectedColor)
                 ) {
                     Text("Save", color = Color.White, fontWeight = FontWeight.Bold)

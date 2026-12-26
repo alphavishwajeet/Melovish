@@ -7,7 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -85,6 +84,15 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+private val ProfileCardShape24 = RoundedCornerShape(24.dp)
+private val ProfileDialogShape28 = RoundedCornerShape(28.dp)
+private val ProfileTileShape16 = RoundedCornerShape(16.dp)
+private val ProfileRowShape14 = RoundedCornerShape(14.dp)
+private val ProfileChipShape12 = RoundedCornerShape(12.dp)
+private val ProfilePillShape11 = RoundedCornerShape(11.dp)
+private val ProfileThumbShape10 = RoundedCornerShape(10.dp)
+private val ProfileClearBtnShape8 = RoundedCornerShape(8.dp)
+
 @Immutable
 private data class TopArtistSummary(
     val name: String,
@@ -101,27 +109,31 @@ private data class TopFolderSummary(
 
 @Immutable
 private data class ProfileAnalyticsSnapshot(
-    val mostPlayed: ImmutableList<Song>,
-    val lessPlayed: ImmutableList<Song>,
-    val recentlyAdded: ImmutableList<Song>,
-    val topArtists: ImmutableList<TopArtistSummary>,
-    val topFolders: ImmutableList<TopFolderSummary>
+    val mostPlayed: ImmutableList<Song> = persistentListOf(),
+    val lessPlayed: ImmutableList<Song> = persistentListOf(),
+    val recentlyAdded: ImmutableList<Song> = persistentListOf(),
+    val topArtists: ImmutableList<TopArtistSummary> = persistentListOf(),
+    val topFolders: ImmutableList<TopFolderSummary> = persistentListOf()
 )
 
 private object ProfileAnalyticsCache {
     private var lastKey: Triple<Int, Int, Int>? = null
-    private var lastSnapshot: ProfileAnalyticsSnapshot? = null
+    private var lastSnapshot: ProfileAnalyticsSnapshot = ProfileAnalyticsSnapshot()
 
-    fun getOrCompute(
-        libraryVersion: Int,
-        historyVersion: Int,
-        artistsCount: Int,
+    @Synchronized
+    fun peekLast(): ProfileAnalyticsSnapshot = lastSnapshot
+
+    @Synchronized
+    fun getIfValid(key: Triple<Int, Int, Int>): ProfileAnalyticsSnapshot? {
+        return if (lastKey == key) lastSnapshot else null
+    }
+
+    fun computeSnapshot(
+        key: Triple<Int, Int, Int>,
         allSongs: List<Song>,
         parsedArtists: List<ArtistItem>
     ): ProfileAnalyticsSnapshot {
-        val key = Triple(libraryVersion, historyVersion, artistsCount)
-        val cached = lastSnapshot
-        if (lastKey == key && cached != null) return cached
+        getIfValid(key)?.let { return it }
 
         val liveSongsById = allSongs.associateBy { it.id }
 
@@ -187,16 +199,18 @@ private object ProfileAnalyticsCache {
             .take(5)
             .toImmutableList()
 
-        return ProfileAnalyticsSnapshot(
+        val computed = ProfileAnalyticsSnapshot(
             mostPlayed = mostPlayed,
             lessPlayed = lessPlayed,
             recentlyAdded = recentlyAdded,
             topArtists = topArtists,
             topFolders = topFolders
-        ).also {
+        )
+        synchronized(this) {
             lastKey = key
-            lastSnapshot = it
+            lastSnapshot = computed
         }
+        return computed
     }
 }
 
@@ -318,19 +332,26 @@ fun ProfileScreen(
     }
     val avatarModel: Any? = pickedImageUri ?: existingAvatarFile
 
-    val analytics = remember(
-        manager.libraryVersion,
-        manager.historyVersion,
-        manager.parsedArtistsList.size
+    val analyticsKey = Triple(manager.libraryVersion, manager.historyVersion, manager.parsedArtistsList.size)
+    val analytics by produceState(
+        initialValue = ProfileAnalyticsCache.getIfValid(analyticsKey) ?: ProfileAnalyticsCache.peekLast(),
+        key1 = analyticsKey
     ) {
-        ProfileAnalyticsCache.getOrCompute(
-            libraryVersion = manager.libraryVersion,
-            historyVersion = manager.historyVersion,
-            artistsCount = manager.parsedArtistsList.size,
-            allSongs = manager.allSongs.toList(),
-            parsedArtists = manager.parsedArtistsList.toList()
-        )
+        ProfileAnalyticsCache.getIfValid(analyticsKey)?.let { cached ->
+            value = cached
+            return@produceState
+        }
+        val songsSnap = manager.allSongs.toList()
+        val artistsSnap = manager.parsedArtistsList.toList()
+        value = withContext(Dispatchers.Default) {
+            ProfileAnalyticsCache.computeSnapshot(
+                key = analyticsKey,
+                allSongs = songsSnap,
+                parsedArtists = artistsSnap
+            )
+        }
     }
+
     val mostPlayed = analytics.mostPlayed
     val lessPlayed = analytics.lessPlayed
     val recentlyAdded = analytics.recentlyAdded
@@ -432,7 +453,7 @@ fun ProfileScreen(
                                     viewingAllType = null
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0x1AEF4444)),
-                                shape = RoundedCornerShape(8.dp),
+                                shape = ProfileClearBtnShape8,
                                 modifier = Modifier.pressScale()
                             ) {
                                 Text("Clear", color = Color(0xFFEF4444), fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -488,7 +509,7 @@ fun ProfileScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(animatedProfileBlur)
+                        .then(if (animatedProfileBlur > 0.5.dp) Modifier.blur(animatedProfileBlur) else Modifier)
                         .padding(horizontal = 16.dp),
                     contentPadding = PaddingValues(bottom = 120.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -515,9 +536,9 @@ fun ProfileScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(ProfileCardShape24)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .border(1.2.dp, glassBorderBrush, ProfileCardShape24)
                                 .animateContentSize(animationSpec = MelovishMotion.intSizeSpring())
                                 .padding(20.dp)
                         ) {
@@ -540,7 +561,7 @@ fun ProfileScreen(
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = ProfileChipShape12,
                                     modifier = Modifier.pressScale()
                                 ) {
                                     Text(if (isEditMode) "Save" else "Edit", color = Color.White, fontWeight = FontWeight.Bold)
@@ -647,14 +668,14 @@ fun ProfileScreen(
                         }
                     }
 
-                    // 2. Listening Stats & Streak Card (Opens Root Frosted Summary Dialog with Full-Screen Status-Bar Blur)
+                    // 2. Listening Stats & Streak Card (1-second state reads isolated in leaf composables)
                     item(key = "profile_listening_stats", contentType = "stats_card") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(ProfileCardShape24)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .border(1.2.dp, glassBorderBrush, ProfileCardShape24)
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
                                     onOpenStatsSummary(StatsTimePeriod.WEEKLY)
@@ -671,66 +692,17 @@ fun ProfileScreen(
                                     Text("Listening Stats", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                                     Text("Tap to open full summary & share card ›", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color(0x22F59E0B))
-                                        .border(1.dp, Color(0x66F59E0B), RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = "🔥 ${ListeningStatsManager.currentStreakDays}d Streak",
-                                        color = Color(0xFFF59E0B),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
+                                ProfileStreakBadgeLeaf()
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ProfileStatTile(
-                                    label = "Today",
-                                    value = ListeningStatsManager.formatDuration(ListeningStatsManager.todayListeningSec),
-                                    accent = accent,
-                                    textColor = textColor,
-                                    cardBg = cardBg,
-                                    borderBrush = glassBorderBrush,
-                                    onClick = {
-                                        manager.triggerHapticFeedback(false)
-                                        onOpenStatsSummary(StatsTimePeriod.WEEKLY)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                ProfileStatTile(
-                                    label = "This Week",
-                                    value = ListeningStatsManager.formatDuration(ListeningStatsManager.weekListeningSec),
-                                    accent = accent,
-                                    textColor = textColor,
-                                    cardBg = cardBg,
-                                    borderBrush = glassBorderBrush,
-                                    onClick = {
-                                        manager.triggerHapticFeedback(false)
-                                        onOpenStatsSummary(StatsTimePeriod.WEEKLY)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                ProfileStatTile(
-                                    label = "All-Time",
-                                    value = ListeningStatsManager.formatDuration(ListeningStatsManager.allTimeListeningSec),
-                                    accent = accent,
-                                    textColor = textColor,
-                                    cardBg = cardBg,
-                                    borderBrush = glassBorderBrush,
-                                    onClick = {
-                                        manager.triggerHapticFeedback(false)
-                                        onOpenStatsSummary(StatsTimePeriod.ALL_TIME)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
+                            ProfileLiveStatTilesRow(
+                                manager = manager,
+                                accent = accent,
+                                textColor = textColor,
+                                cardBg = cardBg,
+                                borderBrush = glassBorderBrush,
+                                onOpenStatsSummary = onOpenStatsSummary
+                            )
 
                             // Quick Timeframe Pills (Weekly • Monthly • Yearly • All-Time)
                             Row(
@@ -741,9 +713,9 @@ fun ProfileScreen(
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clip(RoundedCornerShape(11.dp))
+                                            .clip(ProfilePillShape11)
                                             .background(accent.copy(alpha = 0.13f))
-                                            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(11.dp))
+                                            .border(1.dp, accent.copy(alpha = 0.35f), ProfilePillShape11)
                                             .pressScale(scaleDown = 0.94f)
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
@@ -763,14 +735,7 @@ fun ProfileScreen(
                                 }
                             }
 
-                            if (ListeningStatsManager.bestStreakDays > 0) {
-                                Text(
-                                    text = "Best listening streak: ${ListeningStatsManager.bestStreakDays} ${if (ListeningStatsManager.bestStreakDays == 1) "day" else "days"}",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
+                            ProfileBestStreakFooterLeaf()
                         }
                     }
 
@@ -780,9 +745,9 @@ fun ProfileScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(24.dp))
+                                    .clip(ProfileCardShape24)
                                     .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                    .border(1.2.dp, glassBorderBrush, ProfileCardShape24)
                                     .padding(18.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
@@ -818,9 +783,9 @@ fun ProfileScreen(
                                                 val folderColor = manager.getFolderColor(folder.name)
                                                 Row(
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(16.dp))
+                                                        .clip(ProfileTileShape16)
                                                         .background(cardBg)
-                                                        .border(1.1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                                        .border(1.1.dp, glassBorderBrush, ProfileTileShape16)
                                                         .pressScale()
                                                         .clickable {
                                                             manager.triggerHapticFeedback(false)
@@ -863,9 +828,9 @@ fun ProfileScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(24.dp))
+                                    .clip(ProfileCardShape24)
                                     .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                    .border(1.2.dp, glassBorderBrush, ProfileCardShape24)
                                     .padding(18.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -887,9 +852,9 @@ fun ProfileScreen(
                                         )
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .clip(ProfileChipShape12)
                                                 .background(cardBg)
-                                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                                .border(1.2.dp, glassBorderBrush, ProfileChipShape12)
                                                 .pressScale()
                                                 .clickable {
                                                     manager.triggerHapticFeedback(false)
@@ -927,9 +892,9 @@ fun ProfileScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(ProfileCardShape24)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .border(1.2.dp, glassBorderBrush, ProfileCardShape24)
                                 .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -951,9 +916,9 @@ fun ProfileScreen(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(ProfileChipShape12)
                                             .background(cardBg)
-                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                            .border(1.2.dp, glassBorderBrush, ProfileChipShape12)
                                             .pressScale()
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
@@ -996,9 +961,9 @@ fun ProfileScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(ProfileCardShape24)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .border(1.2.dp, glassBorderBrush, ProfileCardShape24)
                                 .padding(20.dp)
                         ) {
                             Row(
@@ -1019,9 +984,9 @@ fun ProfileScreen(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(ProfileChipShape12)
                                             .background(cardBg)
-                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                            .border(1.2.dp, glassBorderBrush, ProfileChipShape12)
                                             .pressScale()
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
@@ -1075,9 +1040,9 @@ fun ProfileScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(ProfileCardShape24)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .border(1.2.dp, glassBorderBrush, ProfileCardShape24)
                                 .padding(20.dp)
                         ) {
                             Row(
@@ -1098,9 +1063,9 @@ fun ProfileScreen(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(ProfileChipShape12)
                                             .background(cardBg)
-                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                            .border(1.2.dp, glassBorderBrush, ProfileChipShape12)
                                             .pressScale()
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
@@ -1154,9 +1119,9 @@ fun ProfileScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(ProfileCardShape24)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                                .border(1.2.dp, glassBorderBrush, ProfileCardShape24)
                                 .padding(20.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -1180,7 +1145,7 @@ fun ProfileScreen(
                                     },
                                     enabled = !isBackupBusy,
                                     colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = ProfileRowShape14,
                                     modifier = Modifier.weight(1f).height(46.dp).pressScale()
                                 ) {
                                     Text(
@@ -1195,9 +1160,9 @@ fun ProfileScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(46.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(ProfileRowShape14)
                                         .background(cardBg)
-                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                        .border(1.2.dp, glassBorderBrush, ProfileRowShape14)
                                         .pressScale(enabled = !isBackupBusy)
                                         .clickable(enabled = !isBackupBusy) {
                                             manager.triggerHapticFeedback(true)
@@ -1236,10 +1201,10 @@ fun ProfileScreen(
                 Box(
                     modifier = Modifier
                         .size(320.dp)
-                        .shadow(16.dp, RoundedCornerShape(28.dp))
-                        .clip(RoundedCornerShape(28.dp))
+                        .shadow(16.dp, ProfileDialogShape28)
+                        .clip(ProfileDialogShape28)
                         .background(manager.getCurrentDialogColor())
-                        .border(1.5.dp, manager.getGlassBorderBrush(), RoundedCornerShape(28.dp)),
+                        .border(1.5.dp, manager.getGlassBorderBrush(), ProfileDialogShape28),
                     contentAlignment = Alignment.Center
                 ) {
                     if (avatarModel != null) {
@@ -1263,6 +1228,96 @@ fun ProfileScreen(
 
 @UnstableApi
 @Composable
+private fun ProfileStreakBadgeLeaf() {
+    val streak = ListeningStatsManager.currentStreakDays
+    Box(
+        modifier = Modifier
+            .clip(ProfileChipShape12)
+            .background(Color(0x22F59E0B))
+            .border(1.dp, Color(0x66F59E0B), ProfileChipShape12)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = "🔥 ${streak}d Streak",
+            color = Color(0xFFF59E0B),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+    }
+}
+
+@UnstableApi
+@Composable
+private fun ProfileLiveStatTilesRow(
+    manager: MusicManager,
+    accent: Color,
+    textColor: Color,
+    cardBg: Color,
+    borderBrush: Brush,
+    onOpenStatsSummary: (StatsTimePeriod) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ProfileStatTile(
+            label = "Today",
+            value = ListeningStatsManager.formatDuration(ListeningStatsManager.todayListeningSec),
+            accent = accent,
+            textColor = textColor,
+            cardBg = cardBg,
+            borderBrush = borderBrush,
+            onClick = {
+                manager.triggerHapticFeedback(false)
+                onOpenStatsSummary(StatsTimePeriod.WEEKLY)
+            },
+            modifier = Modifier.weight(1f)
+        )
+        ProfileStatTile(
+            label = "This Week",
+            value = ListeningStatsManager.formatDuration(ListeningStatsManager.weekListeningSec),
+            accent = accent,
+            textColor = textColor,
+            cardBg = cardBg,
+            borderBrush = borderBrush,
+            onClick = {
+                manager.triggerHapticFeedback(false)
+                onOpenStatsSummary(StatsTimePeriod.WEEKLY)
+            },
+            modifier = Modifier.weight(1f)
+        )
+        ProfileStatTile(
+            label = "All-Time",
+            value = ListeningStatsManager.formatDuration(ListeningStatsManager.allTimeListeningSec),
+            accent = accent,
+            textColor = textColor,
+            cardBg = cardBg,
+            borderBrush = borderBrush,
+            onClick = {
+                manager.triggerHapticFeedback(false)
+                onOpenStatsSummary(StatsTimePeriod.ALL_TIME)
+            },
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@UnstableApi
+@Composable
+private fun ProfileBestStreakFooterLeaf() {
+    val best = ListeningStatsManager.bestStreakDays
+    if (best > 0) {
+        Text(
+            text = "Best listening streak: $best ${if (best == 1) "day" else "days"}",
+            color = Color(0xFF64748B),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@UnstableApi
+@Composable
 private fun SectionPlayPauseButton(
     sectionName: String,
     songs: ImmutableList<Song>,
@@ -1270,14 +1325,16 @@ private fun SectionPlayPauseButton(
     accent: Color
 ) {
     if (songs.isEmpty()) return
-    val isThisSectionActive = manager.currentSectionName == sectionName &&
-        manager.currentSong != null &&
-        songs.any { it.id == manager.currentSong?.id }
+    val currentSongId = manager.currentSong?.id
+    val isSameSection = manager.currentSectionName == sectionName
+    val isThisSectionActive = remember(isSameSection, currentSongId, songs) {
+        isSameSection && currentSongId != null && songs.any { it.id == currentSongId }
+    }
     val isThisSectionPlaying = isThisSectionActive && manager.isPlaying
 
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(ProfileChipShape12)
             .background(accent)
             .bounceClick {
                 manager.triggerHapticFeedback(false)
@@ -1311,9 +1368,9 @@ private fun ProfileStatTile(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(ProfileTileShape16)
             .background(cardBg)
-            .border(1.dp, borderBrush, RoundedCornerShape(16.dp))
+            .border(1.dp, borderBrush, ProfileTileShape16)
             .pressScale(scaleDown = 0.96f)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(vertical = 12.dp, horizontal = 8.dp),
@@ -1358,7 +1415,10 @@ private fun ProfileTopArtistPill(
         mutableStateOf(if (customImgPath == null && firstSong != null) manager.getCachedAlbumArt(firstSong.id) else null)
     }
     LaunchedEffect(firstSong?.id, customImgPath) {
-        if (customImgPath == null && firstSong != null && (artBmp == null || artBmp?.isRecycled == true)) {
+        if (customImgPath == null && firstSong != null &&
+            !manager.hasConfirmedNoAlbumArt(firstSong.id) &&
+            (artBmp == null || artBmp?.isRecycled == true)
+        ) {
             artBmp = manager.loadAlbumArtAsync(firstSong)
         }
     }
@@ -1367,9 +1427,9 @@ private fun ProfileTopArtistPill(
     Column(
         modifier = Modifier
             .width(86.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(ProfileTileShape16)
             .background(cardBg)
-            .border(1.dp, borderBrush, RoundedCornerShape(16.dp))
+            .border(1.dp, borderBrush, ProfileTileShape16)
             .pressScale()
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 10.dp),
@@ -1434,24 +1494,20 @@ private fun ProfileCompactSongCard(
     val isPlayingThis = manager.currentSong?.id == song.id
     var artBmp by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
     LaunchedEffect(song.id) {
-        if (artBmp == null || artBmp?.isRecycled == true) {
+        if (!manager.hasConfirmedNoAlbumArt(song.id) && (artBmp == null || artBmp?.isRecycled == true)) {
             artBmp = manager.loadAlbumArtAsync(song)
         }
     }
     val safeBmp = artBmp?.takeIf { !it.isRecycled }
     val activeBorder = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
-    val animatedCardBg by animateColorAsState(
-        targetValue = if (isPlayingThis) accent.copy(alpha = 0.14f) else cardBg,
-        animationSpec = MelovishMotion.effectSpring(),
-        label = "compactSongBg_${song.id}"
-    )
+    val resolvedCardBg = if (isPlayingThis) accent.copy(alpha = 0.14f) else cardBg
 
     Column(
         modifier = Modifier
             .width(126.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(animatedCardBg)
-            .border(1.1.dp, if (isPlayingThis) activeBorder else borderBrush, RoundedCornerShape(16.dp))
+            .clip(ProfileTileShape16)
+            .background(resolvedCardBg)
+            .border(1.1.dp, if (isPlayingThis) activeBorder else borderBrush, ProfileTileShape16)
             .pressScale()
             .clickable(onClick = onClick)
             .padding(9.dp)
@@ -1460,7 +1516,7 @@ private fun ProfileCompactSongCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(94.dp)
-                .clip(RoundedCornerShape(11.dp))
+                .clip(ProfilePillShape11)
                 .background(Color(0xFF1E293B)),
             contentAlignment = Alignment.Center
         ) {
@@ -1513,26 +1569,20 @@ fun ProfileSongRow(
     onMenuClick: (() -> Unit)? = null
 ) {
     val isPlayingThis = manager.currentSong?.id == song.id
-    val textColor by animateColorAsState(
-        targetValue = if (isSelected || isPlayingThis) accent else manager.getCurrentTextColor(),
-        animationSpec = MelovishMotion.effectSpring(),
-        label = "profileRowText_${song.id}"
-    )
-    val cardBg by animateColorAsState(
-        targetValue = when {
-            isSelected -> accent.copy(alpha = 0.20f)
-            isPlayingThis -> accent.copy(alpha = 0.12f)
-            else -> manager.getCurrentSurfaceColor()
-        },
-        animationSpec = MelovishMotion.effectSpring(),
-        label = "profileRowBg_${song.id}"
-    )
+    val textColor = if (isSelected || isPlayingThis) accent else manager.getCurrentTextColor()
+    val cardBg = when {
+        isSelected -> accent.copy(alpha = 0.20f)
+        isPlayingThis -> accent.copy(alpha = 0.12f)
+        else -> manager.getCurrentSurfaceColor()
+    }
     val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val glassBorderBrush = if (isSelected || isPlayingThis) accentBorderBrush else manager.getGlassBorderBrush()
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
 
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+        if (!manager.hasConfirmedNoAlbumArt(song.id) &&
+            (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)
+        ) {
             albumArtBitmap = manager.loadAlbumArtAsync(song)
         }
     }
@@ -1541,9 +1591,9 @@ fun ProfileSongRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(ProfileRowShape14)
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+            .border(1.2.dp, glassBorderBrush, ProfileRowShape14)
             .pressScale()
             .combinedClickable(
                 onClick = {
@@ -1571,7 +1621,7 @@ fun ProfileSongRow(
         Box(
             modifier = Modifier
                 .size(46.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(ProfileThumbShape10)
                 .background(Color(0xFF1E293B)),
             contentAlignment = Alignment.Center
         ) {
@@ -1618,7 +1668,7 @@ fun ProfileSongRow(
                     .border(1.6.dp, if (isSelected) accent else Color(0xFF64748B), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                androidx.compose.animation.AnimatedVisibility(
+                AnimatedVisibility(
                     visible = isSelected,
                     enter = scaleIn(initialScale = 0.4f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(100)),
                     exit = scaleOut(targetScale = 0.4f) + fadeOut(tween(80))

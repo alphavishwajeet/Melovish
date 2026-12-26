@@ -108,6 +108,27 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 
+private val ArtistSheetShape28 = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+private val ArtistCardShape20 = RoundedCornerShape(20.dp)
+private val ArtistCardShape18 = RoundedCornerShape(18.dp)
+private val ArtistCardShape16 = RoundedCornerShape(16.dp)
+private val ArtistRowShape12 = RoundedCornerShape(12.dp)
+private val ArtistChipShape10 = RoundedCornerShape(10.dp)
+private val ArtistBtnShape8 = RoundedCornerShape(8.dp)
+
+internal data class ArtistRulesSnapshot(
+    val splitDelimiters: List<String>,
+    val protectedArtists: List<String>,
+    val minSongsForArtist: Int,
+    val groupSmallArtistsIntoOthers: Boolean,
+    val artistAliases: Map<String, String>,
+    val manuallyCreatedArtists: List<String>,
+    val hiddenArtists: Set<String>,
+    val pinnedArtists: Set<String>,
+    val removedSongMap: Map<String, Set<Long>>,
+    val movedSongMap: Map<String, List<Long>>
+)
+
 // =========================================================================
 // 📌 THREAD-SAFE ARTIST CUSTOMIZATION, RULES & PERSISTENCE ENGINE
 // =========================================================================
@@ -154,6 +175,37 @@ object ArtistDataManager {
     val protectedArtists = mutableStateListOf<String>()
 
     var refreshTrigger by mutableIntStateOf(0)
+
+    @Volatile
+    private var threadSafeSnapshot: ArtistRulesSnapshot = ArtistRulesSnapshot(
+        splitDelimiters = DEFAULT_DELIMITERS,
+        protectedArtists = DEFAULT_PROTECTED_ARTISTS,
+        minSongsForArtist = 1,
+        groupSmallArtistsIntoOthers = true,
+        artistAliases = emptyMap(),
+        manuallyCreatedArtists = emptyList(),
+        hiddenArtists = emptySet(),
+        pinnedArtists = emptySet(),
+        removedSongMap = emptyMap(),
+        movedSongMap = emptyMap()
+    )
+
+    internal fun getThreadSafeSnapshot(): ArtistRulesSnapshot = threadSafeSnapshot
+
+    private fun publishSnapshot() {
+        threadSafeSnapshot = ArtistRulesSnapshot(
+            splitDelimiters = splitDelimiters.toList(),
+            protectedArtists = protectedArtists.toList(),
+            minSongsForArtist = minSongsForArtist.coerceIn(1, 20),
+            groupSmallArtistsIntoOthers = groupSmallArtistsIntoOthers,
+            artistAliases = HashMap(artistAliases),
+            manuallyCreatedArtists = manuallyCreatedArtists.toList(),
+            hiddenArtists = hiddenArtists.toHashSet(),
+            pinnedArtists = pinnedArtists.toHashSet(),
+            removedSongMap = removedSongMap.mapValues { it.value.toHashSet() },
+            movedSongMap = movedSongMap.mapValues { it.value.toList() }
+        )
+    }
 
     @Synchronized
     fun init(context: Context) {
@@ -276,41 +328,35 @@ object ArtistDataManager {
         } else {
             protectedArtists.addAll(DEFAULT_PROTECTED_ARTISTS)
         }
+
+        publishSnapshot()
     }
 
     fun saveData() {
         val p = prefs ?: return
-        val hiddenSnap = hiddenArtists.toSet()
-        val pinnedSnap = pinnedArtists.toSet()
-        val aliasSnap = HashMap(artistAliases)
-        val customSnap = manuallyCreatedArtists.toList()
-        val remSnap = removedSongMap.mapValues { it.value.toList() }
-        val movSnap = movedSongMap.mapValues { it.value.toList() }
+        publishSnapshot()
+        val snap = threadSafeSnapshot
         val imgSnap = HashMap(customArtistImages)
-        val minSongsSnap = minSongsForArtist
-        val groupOthersSnap = groupSmallArtistsIntoOthers
-        val delimSnap = splitDelimiters.toList()
-        val protSnap = protectedArtists.toList()
 
         refreshTrigger++
 
         ioScope.launch {
             try {
                 val aliasObj = JSONObject()
-                aliasSnap.forEach { (k, v) -> aliasObj.put(k, v) }
+                snap.artistAliases.forEach { (k, v) -> aliasObj.put(k, v) }
 
                 val customArr = JSONArray()
-                customSnap.forEach { customArr.put(it) }
+                snap.manuallyCreatedArtists.forEach { customArr.put(it) }
 
                 val remObj = JSONObject()
-                remSnap.forEach { (k, v) ->
+                snap.removedSongMap.forEach { (k, v) ->
                     val arr = JSONArray()
                     v.forEach { arr.put(it) }
                     remObj.put(k, arr)
                 }
 
                 val movObj = JSONObject()
-                movSnap.forEach { (k, v) ->
+                snap.movedSongMap.forEach { (k, v) ->
                     val arr = JSONArray()
                     v.forEach { arr.put(it) }
                     movObj.put(k, arr)
@@ -320,21 +366,21 @@ object ArtistDataManager {
                 imgSnap.forEach { (k, v) -> imgObj.put(k, v) }
 
                 val delimArr = JSONArray()
-                delimSnap.forEach { delimArr.put(it) }
+                snap.splitDelimiters.forEach { delimArr.put(it) }
 
                 val protArr = JSONArray()
-                protSnap.forEach { protArr.put(it) }
+                snap.protectedArtists.forEach { protArr.put(it) }
 
                 p.edit()
-                    .putStringSet("hidden_artists", hiddenSnap)
-                    .putStringSet("pinned_artists", pinnedSnap)
+                    .putStringSet("hidden_artists", snap.hiddenArtists)
+                    .putStringSet("pinned_artists", snap.pinnedArtists)
                     .putString("artist_aliases", aliasObj.toString())
                     .putString("custom_artists", customArr.toString())
                     .putString("removed_songs_map", remObj.toString())
                     .putString("moved_songs_map", movObj.toString())
                     .putString("custom_artist_images", imgObj.toString())
-                    .putInt("rule_min_songs_for_artist", minSongsSnap)
-                    .putBoolean("rule_group_into_others", groupOthersSnap)
+                    .putInt("rule_min_songs_for_artist", snap.minSongsForArtist)
+                    .putBoolean("rule_group_into_others", snap.groupSmallArtistsIntoOthers)
                     .putString("rule_split_delimiters", delimArr.toString())
                     .putString("rule_protected_artists", protArr.toString())
                     .apply()
@@ -501,7 +547,7 @@ object ArtistDataManager {
 }
 
 // =========================================================================
-// 📌 REGEX-OPTIMIZED CANONICAL ARTIST PARSING ENGINE (With Phase 4 Rules)
+// 📌 REGEX-OPTIMIZED CANONICAL ARTIST PARSING ENGINE (Thread-Safe Snapshot)
 // =========================================================================
 
 object ArtistParsingEngine {
@@ -547,17 +593,18 @@ object ArtistParsingEngine {
     }
 
     fun parseAndGroupArtists(allSongs: List<Song>): List<ArtistItem> {
+        val snap = ArtistDataManager.getThreadSafeSnapshot()
         val intermediateMap = LinkedHashMap<String, ArrayList<Song>>()
-        val delimitersSnapshot = ArtistDataManager.splitDelimiters.toList()
-        val protectedSnapshot = ArtistDataManager.protectedArtists.toList()
-        val minThreshold = ArtistDataManager.minSongsForArtist.coerceIn(1, 20)
-        val groupOthers = ArtistDataManager.groupSmallArtistsIntoOthers
-        val aliasSnapshot = HashMap(ArtistDataManager.artistAliases)
-        val customArtistsSnapshot = ArtistDataManager.manuallyCreatedArtists.toList()
-        val hiddenSet = ArtistDataManager.hiddenArtists.toHashSet()
-        val pinnedSet = ArtistDataManager.pinnedArtists.toHashSet()
-        val removedSnapshot = ArtistDataManager.removedSongMap.mapValues { it.value.toHashSet() }
-        val movedSnapshot = ArtistDataManager.movedSongMap.mapValues { it.value.toList() }
+        val delimitersSnapshot = snap.splitDelimiters
+        val protectedSnapshot = snap.protectedArtists
+        val minThreshold = snap.minSongsForArtist
+        val groupOthers = snap.groupSmallArtistsIntoOthers
+        val aliasSnapshot = snap.artistAliases
+        val customArtistsSnapshot = snap.manuallyCreatedArtists
+        val hiddenSet = snap.hiddenArtists
+        val pinnedSet = snap.pinnedArtists
+        val removedSnapshot = snap.removedSongMap
+        val movedSnapshot = snap.movedSongMap
         val dynamicSplitRegex = buildDynamicSplitRegex(delimitersSnapshot)
 
         for (song in allSongs) {
@@ -720,27 +767,39 @@ object ArtistParsingEngine {
     }
 }
 
-// Synchronous Frame-1 Cache (Eliminates "No artists found." flash when switching tabs)
+// Off-Thread Friendly Cache with Synchronous Frame-1 Peek (Zero "No artists found." Flash)
 private object ArtistsTabCache {
     private var lastKey: List<Any>? = null
     private var lastResult: ImmutableList<ArtistItem> = persistentListOf()
 
-    fun get(
+    @Synchronized
+    fun peekLast(): ImmutableList<ArtistItem> = lastResult
+
+    @Synchronized
+    fun getIfValid(key: List<Any>, artistsEmpty: Boolean): ImmutableList<ArtistItem>? {
+        return if (lastKey == key && (lastResult.isNotEmpty() || artistsEmpty)) lastResult else null
+    }
+
+    fun compute(
+        key: List<Any>,
         artistsSnapshot: List<ArtistItem>,
         allSongs: List<Song>,
-        libraryVersion: Int,
-        refreshTrigger: Int,
         sortOrder: ArtistSortOrder,
         query: String
     ): ImmutableList<ArtistItem> {
-        val trimmed = query.trim()
-        val key = listOf(artistsSnapshot.size, libraryVersion, refreshTrigger, sortOrder, trimmed)
-        if (lastKey == key && (lastResult.isNotEmpty() || artistsSnapshot.isEmpty())) return lastResult
+        getIfValid(key, artistsSnapshot.isEmpty())?.let { return it }
 
-        val liveSongsById = allSongs.associateBy { it.id }
-        val liveArtists = artistsSnapshot.map { a ->
-            a.copy(songs = a.songs.map { liveSongsById[it.id] ?: it }.toImmutableList())
+        val trimmed = query.trim()
+        val needsPlayCounts = sortOrder == ArtistSortOrder.MOST_PLAYED || sortOrder == ArtistSortOrder.LEAST_PLAYED
+        val liveArtists = if (needsPlayCounts) {
+            val liveSongsById = allSongs.associateBy { it.id }
+            artistsSnapshot.map { a ->
+                a.copy(songs = a.songs.map { liveSongsById[it.id] ?: it }.toImmutableList())
+            }
+        } else {
+            artistsSnapshot
         }
+
         val filtered = if (trimmed.isEmpty()) liveArtists
         else liveArtists.filter { it.name.contains(trimmed, ignoreCase = true) }
 
@@ -774,8 +833,10 @@ private object ArtistsTabCache {
         val pinned = filtered.filter { it.isPinned }.sortedWith(comparator)
         val unpinned = filtered.filter { !it.isPinned }.sortedWith(comparator)
         val computed = (pinned + unpinned).toImmutableList()
-        lastKey = key
-        lastResult = computed
+        synchronized(this) {
+            lastKey = key
+            lastResult = computed
+        }
         return computed
     }
 }
@@ -841,7 +902,7 @@ fun ArtistRulesScreen(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                 border = BorderStroke(1.dp, glassBorderBrush),
-                shape = RoundedCornerShape(10.dp),
+                shape = ArtistChipShape10,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.pressScale()
             ) {
@@ -858,9 +919,9 @@ fun ArtistRulesScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(ArtistCardShape16)
                         .background(accent.copy(alpha = 0.14f))
-                        .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                        .border(1.2.dp, accent.copy(alpha = 0.55f), ArtistCardShape16)
                         .padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -886,9 +947,9 @@ fun ArtistRulesScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(ArtistCardShape20)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(20.dp))
+                        .border(1.2.dp, glassBorderBrush, ArtistCardShape20)
                         .padding(16.dp)
                 ) {
                     Text("Minimum Tracks per Artist", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -907,12 +968,12 @@ fun ArtistRulesScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(ArtistChipShape10)
                                     .background(pillBg)
                                     .border(
                                         1.2.dp,
                                         if (isSel) accentBorderBrush else glassBorderBrush,
-                                        RoundedCornerShape(10.dp)
+                                        ArtistChipShape10
                                     )
                                     .pressScale()
                                     .clickable {
@@ -964,9 +1025,9 @@ fun ArtistRulesScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(ArtistCardShape20)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(20.dp))
+                        .border(1.2.dp, glassBorderBrush, ArtistCardShape20)
                         .padding(16.dp)
                 ) {
                     Text("Artist Split Delimiters", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -978,9 +1039,9 @@ fun ArtistRulesScreen(
                             Row(
                                 modifier = Modifier
                                     .animateItemPlacement(spring(stiffness = 600f, dampingRatio = 0.85f))
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(ArtistChipShape10)
                                     .background(accent.copy(alpha = 0.14f))
-                                    .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .border(1.dp, accent.copy(alpha = 0.5f), ArtistChipShape10)
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1009,7 +1070,7 @@ fun ArtistRulesScreen(
                             placeholder = { Text("Add delimiter (e.g. ; or x)", color = Color(0xFF64748B), fontSize = 12.sp) },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = ArtistRowShape12,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = textColor,
                                 unfocusedTextColor = textColor,
@@ -1030,7 +1091,7 @@ fun ArtistRulesScreen(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = ArtistRowShape12,
                             modifier = Modifier.height(52.dp).pressScale()
                         ) {
                             Text("+ Add", color = Color.White, fontWeight = FontWeight.Bold)
@@ -1043,9 +1104,9 @@ fun ArtistRulesScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(ArtistCardShape20)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(20.dp))
+                        .border(1.2.dp, glassBorderBrush, ArtistCardShape20)
                         .padding(16.dp)
                 ) {
                     Text("Protected Artist Whitelist", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -1057,9 +1118,9 @@ fun ArtistRulesScreen(
                             Row(
                                 modifier = Modifier
                                     .animateItemPlacement(spring(stiffness = 600f, dampingRatio = 0.85f))
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(ArtistChipShape10)
                                     .background(cardBg)
-                                    .border(1.dp, glassBorderBrush, RoundedCornerShape(10.dp))
+                                    .border(1.dp, glassBorderBrush, ArtistChipShape10)
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1088,7 +1149,7 @@ fun ArtistRulesScreen(
                             placeholder = { Text("e.g. Vishal & Shekhar", color = Color(0xFF64748B), fontSize = 12.sp) },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = ArtistRowShape12,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = textColor,
                                 unfocusedTextColor = textColor,
@@ -1109,7 +1170,7 @@ fun ArtistRulesScreen(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = ArtistRowShape12,
                             modifier = Modifier.height(52.dp).pressScale()
                         ) {
                             Text("+ Add", color = Color.White, fontWeight = FontWeight.Bold)
@@ -1195,9 +1256,9 @@ fun RootArtistActionModal(
                     .fillMaxHeight(0.85f)
                     .imePadding()
                     .navigationBarsPadding()
-                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .clip(ArtistSheetShape28)
                     .background(dialogSurface)
-                    .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .border(1.5.dp, glassBorderBrush, ArtistSheetShape28)
                     .nestedScroll(modalScrollInterceptor)
                     .padding(20.dp)
             ) {
@@ -1231,9 +1292,9 @@ fun RootArtistActionModal(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(ArtistRowShape12)
                                     .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                    .border(1.2.dp, glassBorderBrush, ArtistRowShape12)
                                     .clickable {
                                         ArtistDataManager.mergeArtists(src.name, targetArtist.name)
                                         manager.refreshArtistsInBackground()
@@ -1256,7 +1317,7 @@ fun RootArtistActionModal(
                         modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                         colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                         border = BorderStroke(1.2.dp, glassBorderBrush),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = ArtistRowShape12
                     ) {
                         Text("Back", color = textColor, fontWeight = FontWeight.Bold)
                     }
@@ -1271,9 +1332,9 @@ fun RootArtistActionModal(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(ArtistSheetShape28)
                 .background(dialogSurface)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.5.dp, glassBorderBrush, ArtistSheetShape28)
                 .nestedScroll(modalScrollInterceptor)
                 .padding(22.dp)
         ) {
@@ -1293,7 +1354,7 @@ fun RootArtistActionModal(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(ArtistRowShape12)
                         .clickable {
                             ArtistDataManager.togglePinArtist(artist.name)
                             manager.refreshArtistsInBackground()
@@ -1310,7 +1371,7 @@ fun RootArtistActionModal(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(ArtistRowShape12)
                         .clickable {
                             artistForCustomImage = artist
                             imagePickerLauncher.launch("image/*")
@@ -1326,7 +1387,7 @@ fun RootArtistActionModal(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(ArtistRowShape12)
                         .clickable {
                             addArtistToFavouritePlaylists(context, manager, artist)
                             onDismiss()
@@ -1342,7 +1403,7 @@ fun RootArtistActionModal(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(ArtistRowShape12)
                         .clickable {
                             artistToMergeSource = artist
                         }
@@ -1357,7 +1418,7 @@ fun RootArtistActionModal(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(ArtistRowShape12)
                         .clickable {
                             ArtistDataManager.hideArtist(artist.name)
                             manager.refreshArtistsInBackground()
@@ -1377,7 +1438,7 @@ fun RootArtistActionModal(
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = ArtistRowShape12
                 ) {
                     Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -1430,7 +1491,10 @@ fun ArtistSquareCard(
     }
 
     LaunchedEffect(firstSong?.id, customImgPath) {
-        if (customImgPath == null && firstSong != null && (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)) {
+        if (customImgPath == null && firstSong != null &&
+            !manager.hasConfirmedNoAlbumArt(firstSong.id) &&
+            (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)
+        ) {
             albumArtBitmap = manager.loadAlbumArtAsync(firstSong)
         }
     }
@@ -1440,12 +1504,12 @@ fun ArtistSquareCard(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(ArtistCardShape18)
             .background(cardBg)
             .border(
                 width = if (artist.isPinned) 1.6.dp else 1.2.dp,
                 brush = if (artist.isPinned) accentBorderBrush else glassBorderBrush,
-                shape = RoundedCornerShape(18.dp)
+                shape = ArtistCardShape18
             )
             .combinedClickable(
                 onClick = onClick,
@@ -1564,7 +1628,7 @@ fun ArtistSquareCard(
 }
 
 // =========================================================================
-// 📌 ARTISTS SCREEN (Style A Slim Header Matching Library + Zero-Flash Cache)
+// 📌 ARTISTS SCREEN (Style A Slim Header + Off-Thread Zero-Flash Cache)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1599,21 +1663,45 @@ fun ArtistsScreen(
     var showSortMenu by remember { mutableStateOf(false) }
 
     val currentSort = manager.artistsSortOrder
-    val sortedArtists: ImmutableList<ArtistItem> = remember(
+    val needsPlayCountVersion = currentSort == ArtistSortOrder.MOST_PLAYED || currentSort == ArtistSortOrder.LEAST_PLAYED
+    val cacheKey = remember(
         manager.parsedArtistsList.size,
-        manager.libraryVersion,
+        if (needsPlayCountVersion) manager.libraryVersion else manager.allSongs.size,
         ArtistDataManager.refreshTrigger,
         currentSort,
-        query
+        query.trim()
     ) {
-        ArtistsTabCache.get(
-            artistsSnapshot = manager.parsedArtistsList,
-            allSongs = manager.allSongs,
-            libraryVersion = manager.libraryVersion,
-            refreshTrigger = ArtistDataManager.refreshTrigger,
-            sortOrder = currentSort,
-            query = query
+        listOf(
+            manager.parsedArtistsList.size,
+            if (needsPlayCountVersion) manager.libraryVersion else manager.allSongs.size,
+            ArtistDataManager.refreshTrigger,
+            currentSort,
+            query.trim()
         )
+    }
+
+    val sortedArtists: ImmutableList<ArtistItem> by produceState(
+        initialValue = ArtistsTabCache.getIfValid(cacheKey, manager.parsedArtistsList.isEmpty())
+            ?: ArtistsTabCache.peekLast(),
+        key1 = cacheKey
+    ) {
+        ArtistsTabCache.getIfValid(cacheKey, manager.parsedArtistsList.isEmpty())?.let { cached ->
+            value = cached
+            return@produceState
+        }
+        val artistsSnap = manager.parsedArtistsList.toList()
+        val songsSnap = if (needsPlayCountVersion) manager.allSongs.toList() else emptyList()
+        val trimmedQuery = query.trim()
+        if (trimmedQuery.isNotEmpty()) delay(50L)
+        value = withContext(Dispatchers.Default) {
+            ArtistsTabCache.compute(
+                key = cacheKey,
+                artistsSnapshot = artistsSnap,
+                allSongs = songsSnap,
+                sortOrder = currentSort,
+                query = trimmedQuery
+            )
+        }
     }
 
     var previousSortOrder by remember { mutableStateOf(manager.artistsSortOrder) }
@@ -1653,9 +1741,9 @@ fun ArtistsScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(ArtistChipShape10)
                             .background(cardBg)
-                            .border(1.1.dp, glassBorderBrush, RoundedCornerShape(10.dp))
+                            .border(1.1.dp, glassBorderBrush, ArtistChipShape10)
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     ) {
                         Text(
@@ -1785,7 +1873,7 @@ fun ArtistsScreen(
                         onValueChange = { query = it },
                         placeholder = { Text("Search artists...", color = Color(0xFF64748B)) },
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = ArtistCardShape16,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = textColor,
                             unfocusedTextColor = textColor,
@@ -1847,7 +1935,10 @@ fun ArtistsScreen(
                                     }
 
                                     LaunchedEffect(firstSong?.id, customImg) {
-                                        if (customImg == null && firstSong != null && (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)) {
+                                        if (customImg == null && firstSong != null &&
+                                            !manager.hasConfirmedNoAlbumArt(firstSong.id) &&
+                                            (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)
+                                        ) {
                                             albumArtBitmap = manager.loadAlbumArtAsync(firstSong)
                                         }
                                     }
@@ -1856,12 +1947,12 @@ fun ArtistsScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .clip(ArtistCardShape18)
                                             .background(cardBg)
                                             .border(
                                                 width = if (artist.isPinned) 1.6.dp else 1.2.dp,
                                                 brush = if (artist.isPinned) accentBorderBrush else glassBorderBrush,
-                                                shape = RoundedCornerShape(18.dp)
+                                                shape = ArtistCardShape18
                                             )
                                             .combinedClickable(
                                                 onClick = { onArtistClick(artist) },
@@ -2075,7 +2166,7 @@ fun ArtistsScreen(
 }
 
 // =========================================================================
-// 📌 ARTIST DETAIL SCREEN (Synchronous First-Frame Sort + In-Screen Search)
+// 📌 ARTIST DETAIL SCREEN (O(1) Live Song Sync + In-Screen Search)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2118,11 +2209,10 @@ fun ArtistDetailScreen(
         manager.libraryVersion,
         ArtistDataManager.refreshTrigger
     ) {
-        val liveById = manager.allSongs.associateBy { it.id }
         val base = manager.parsedArtistsList
             .find { it.name.equals(artistItem.name, ignoreCase = true) }
             ?.songs ?: artistItem.songs
-        base.map { liveById[it.id] ?: it }.toImmutableList()
+        base.map { manager.getSongById(it.id) ?: it }.toImmutableList()
     }
     val innerSortOrder = manager.artistInnerSortOrder
 
@@ -2329,7 +2419,7 @@ fun ArtistDetailScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = { Text("Search in ${artistItem.name}...", color = Color(0xFF64748B), fontSize = 13.5.sp) },
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = ArtistCardShape16,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = textColor,
                         unfocusedTextColor = textColor,
@@ -2618,9 +2708,9 @@ fun ArtistAddSongsDialog(
                 .fillMaxHeight(0.85f)
                 .imePadding()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(ArtistSheetShape28)
                 .background(dialogSurface)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.5.dp, glassBorderBrush, ArtistSheetShape28)
                 .padding(20.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -2632,7 +2722,7 @@ fun ArtistAddSongsDialog(
                     Text("Add Songs to $artistName", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = textColor)
                     Button(
                         onClick = dismissSheet,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = ArtistBtnShape8,
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
                         modifier = Modifier.pressScale()
                     ) {
@@ -2668,9 +2758,9 @@ fun ArtistAddSongsDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(ArtistRowShape12)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                .border(1.2.dp, glassBorderBrush, ArtistRowShape12)
                                 .clickable {
                                     justAddedIds[song.id] = true
                                     ArtistDataManager.addSongToArtist(artistName, song.id)
@@ -2739,9 +2829,9 @@ fun CreateArtistDialog(
                 .fillMaxHeight(0.85f)
                 .imePadding()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(ArtistSheetShape28)
                 .background(dialogSurface)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.5.dp, glassBorderBrush, ArtistSheetShape28)
                 .padding(22.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -2797,20 +2887,16 @@ fun CreateArtistDialog(
                         contentType = { "dialog_song_row" }
                     ) { song ->
                         val isPicked = song.id in selectedSongMap
-                        val rowBg by animateColorAsState(
-                            targetValue = if (isPicked) accentColor.copy(alpha = 0.15f) else cardBg,
-                            animationSpec = MelovishMotion.effectSpring(),
-                            label = "createArtistRowBg_${song.id}"
-                        )
+                        val rowBg = if (isPicked) accentColor.copy(alpha = 0.15f) else cardBg
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(ArtistRowShape12)
                                 .background(rowBg)
                                 .border(
                                     width = 1.2.dp,
                                     brush = if (isPicked) accentBorderBrush else glassBorderBrush,
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = ArtistRowShape12
                                 )
                                 .clickable {
                                     if (isPicked) selectedSongMap.remove(song.id)
@@ -2842,7 +2928,7 @@ fun CreateArtistDialog(
                         }
                     },
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = ArtistRowShape12,
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor)
                 ) {
                     Text("Save Artist", color = Color.White, fontWeight = FontWeight.Bold)

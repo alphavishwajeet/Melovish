@@ -12,7 +12,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -25,7 +25,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -99,8 +98,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -116,7 +118,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
@@ -159,8 +160,10 @@ import coil.compose.AsyncImage
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -175,139 +178,151 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+// Hoisted shapes & brushes (zero per-frame / per-recomposition allocations at 120Hz/165Hz+)
+private val MainSheetShapeTop28 = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+private val MainNavDeckShape30 = RoundedCornerShape(30.dp)
+private val MainDialogShape28 = RoundedCornerShape(28.dp)
+private val MainNavPillShape25 = RoundedCornerShape(25.dp)
+private val MainBarShape24 = RoundedCornerShape(24.dp)
+private val MainCardShape20 = RoundedCornerShape(20.dp)
+private val MainCardShape18 = RoundedCornerShape(18.dp)
+private val MainCardShape16 = RoundedCornerShape(16.dp)
+private val MainCardShape14 = RoundedCornerShape(14.dp)
+private val MainChipShape12 = RoundedCornerShape(12.dp)
+private val MainThumbShape10 = RoundedCornerShape(10.dp)
+private val MainBtnShape8 = RoundedCornerShape(8.dp)
+private val MainSkeletonBarShape4 = RoundedCornerShape(4.dp)
+private val MainHandleShape3 = RoundedCornerShape(3.dp)
+
+private val MainCardScrimBrush = Brush.verticalGradient(
+    listOf(Color.Transparent, Color(0x88000000), Color(0xDE000000))
+)
+private val MainHeroScrimBrush = Brush.verticalGradient(
+    listOf(Color.Transparent, Color(0xB3000000), Color(0xF2000000))
+)
+private val MainRainbowSweepBrush = Brush.sweepGradient(
+    listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
+)
+
 // =========================================================================
-// 📌 CUSTOM VECTOR ICONS
+// 📌 CUSTOM VECTOR ICONS (Cached Paths & Strokes via drawWithCache)
 // =========================================================================
 
 @Composable
 fun SortListVector(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
 
-        val stemLeft = w * 0.16f
-        val stemWidth = w * 0.14f
-        val stemTop = h * 0.16f
-        val stemBottom = h * 0.64f
-        val stemCorner = stemWidth / 2f
+            val stemLeft = w * 0.16f
+            val stemWidth = w * 0.14f
+            val stemTop = h * 0.16f
+            val stemBottom = h * 0.64f
+            val stemCorner = CornerRadius(stemWidth / 2f, stemWidth / 2f)
+            val stemTopLeft = Offset(stemLeft, stemTop)
+            val stemSize = Size(stemWidth, stemBottom - stemTop)
 
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(stemLeft, stemTop),
-            size = Size(stemWidth, stemBottom - stemTop),
-            cornerRadius = CornerRadius(stemCorner, stemCorner)
-        )
+            val arrowHead = Path().apply {
+                val centerX = stemLeft + (stemWidth / 2f)
+                moveTo(centerX, h * 0.86f)
+                lineTo(w * 0.05f, h * 0.65f)
+                quadraticBezierTo(w * 0.02f, h * 0.58f, w * 0.11f, h * 0.58f)
+                lineTo(centerX, h * 0.66f)
+                lineTo(w * 0.35f, h * 0.58f)
+                quadraticBezierTo(w * 0.44f, h * 0.58f, w * 0.41f, h * 0.65f)
+                close()
+            }
 
-        val arrowHead = Path().apply {
-            val centerX = stemLeft + (stemWidth / 2f)
-            moveTo(centerX, h * 0.86f)
-            lineTo(w * 0.05f, h * 0.65f)
-            quadraticBezierTo(w * 0.02f, h * 0.58f, w * 0.11f, h * 0.58f)
-            lineTo(centerX, h * 0.66f)
-            lineTo(w * 0.35f, h * 0.58f)
-            quadraticBezierTo(w * 0.44f, h * 0.58f, w * 0.41f, h * 0.65f)
-            close()
+            val startY = h * 0.19f
+            val gapY = h * 0.18f
+            val dotRadius = w * 0.055f
+            val dotCenterX = w * 0.47f + dotRadius
+            val barLeft = w * 0.62f
+            val barWidth = w * 0.32f
+            val barHeight = h * 0.11f
+            val barCorner = CornerRadius(barHeight / 2f, barHeight / 2f)
+            val barSize = Size(barWidth, barHeight)
+
+            onDrawBehind {
+                drawRoundRect(color = tint, topLeft = stemTopLeft, size = stemSize, cornerRadius = stemCorner)
+                drawPath(arrowHead, color = tint)
+                for (i in 0..3) {
+                    val cy = startY + (i * gapY)
+                    drawCircle(color = tint, radius = dotRadius, center = Offset(dotCenterX, cy))
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(barLeft, cy - (barHeight / 2f)),
+                        size = barSize,
+                        cornerRadius = barCorner
+                    )
+                }
+            }
         }
-        drawPath(arrowHead, color = tint)
-
-        val startY = h * 0.19f
-        val gapY = h * 0.18f
-        val dotLeft = w * 0.47f
-        val dotRadius = w * 0.055f
-
-        val barLeft = w * 0.62f
-        val barWidth = w * 0.32f
-        val barHeight = h * 0.11f
-        val barCorner = barHeight / 2f
-
-        for (i in 0..3) {
-            val cy = startY + (i * gapY)
-            drawCircle(
-                color = tint,
-                radius = dotRadius,
-                center = Offset(dotLeft + dotRadius, cy)
-            )
-            drawRoundRect(
-                color = tint,
-                topLeft = Offset(barLeft, cy - (barHeight / 2f)),
-                size = Size(barWidth, barHeight),
-                cornerRadius = CornerRadius(barCorner, barCorner)
-            )
-        }
-    }
+    )
 }
 
 @Composable
 fun ShuffleActionVector(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val strokeW = w * 0.14f
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val strokeStyle = Stroke(width = w * 0.14f, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
-        val path1 = Path().apply {
-            moveTo(w * 0.08f, h * 0.32f)
-            lineTo(w * 0.30f, h * 0.32f)
-            cubicTo(w * 0.46f, h * 0.32f, w * 0.54f, h * 0.68f, w * 0.70f, h * 0.68f)
-            lineTo(w * 0.82f, h * 0.68f)
-        }
-        drawPath(
-            path = path1,
-            color = tint,
-            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
+            val path1 = Path().apply {
+                moveTo(w * 0.08f, h * 0.32f)
+                lineTo(w * 0.30f, h * 0.32f)
+                cubicTo(w * 0.46f, h * 0.32f, w * 0.54f, h * 0.68f, w * 0.70f, h * 0.68f)
+                lineTo(w * 0.82f, h * 0.68f)
+            }
+            val path2 = Path().apply {
+                moveTo(w * 0.08f, h * 0.68f)
+                lineTo(w * 0.30f, h * 0.68f)
+                cubicTo(w * 0.46f, h * 0.68f, w * 0.54f, h * 0.32f, w * 0.70f, h * 0.32f)
+                lineTo(w * 0.82f, h * 0.32f)
+            }
+            val upperArrow = Path().apply {
+                moveTo(w * 0.94f, h * 0.32f)
+                lineTo(w * 0.70f, h * 0.12f)
+                lineTo(w * 0.70f, h * 0.52f)
+                close()
+            }
+            val lowerArrow = Path().apply {
+                moveTo(w * 0.94f, h * 0.68f)
+                lineTo(w * 0.70f, h * 0.48f)
+                lineTo(w * 0.70f, h * 0.88f)
+                close()
+            }
 
-        val path2 = Path().apply {
-            moveTo(w * 0.08f, h * 0.68f)
-            lineTo(w * 0.30f, h * 0.68f)
-            cubicTo(w * 0.46f, h * 0.68f, w * 0.54f, h * 0.32f, w * 0.70f, h * 0.32f)
-            lineTo(w * 0.82f, h * 0.32f)
+            onDrawBehind {
+                drawPath(path = path1, color = tint, style = strokeStyle)
+                drawPath(path = path2, color = tint, style = strokeStyle)
+                drawPath(upperArrow, color = tint)
+                drawPath(lowerArrow, color = tint)
+            }
         }
-        drawPath(
-            path = path2,
-            color = tint,
-            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-
-        val upperArrow = Path().apply {
-            moveTo(w * 0.94f, h * 0.32f)
-            lineTo(w * 0.70f, h * 0.12f)
-            lineTo(w * 0.70f, h * 0.52f)
-            close()
-        }
-        drawPath(upperArrow, color = tint)
-
-        val lowerArrow = Path().apply {
-            moveTo(w * 0.94f, h * 0.68f)
-            lineTo(w * 0.70f, h * 0.48f)
-            lineTo(w * 0.70f, h * 0.88f)
-            close()
-        }
-        drawPath(lowerArrow, color = tint)
-    }
+    )
 }
 
 @Composable
 fun AddTrackActionVector(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val strokeW = w * 0.16f
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val strokeW = w * 0.16f
+            val hStart = Offset(w * 0.20f, h * 0.50f)
+            val hEnd = Offset(w * 0.80f, h * 0.50f)
+            val vStart = Offset(w * 0.50f, h * 0.20f)
+            val vEnd = Offset(w * 0.50f, h * 0.80f)
 
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.20f, h * 0.50f),
-            end = Offset(w * 0.80f, h * 0.50f),
-            strokeWidth = strokeW,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.50f, h * 0.20f),
-            end = Offset(w * 0.50f, h * 0.80f),
-            strokeWidth = strokeW,
-            cap = StrokeCap.Round
-        )
-    }
+            onDrawBehind {
+                drawLine(color = tint, start = hStart, end = hEnd, strokeWidth = strokeW, cap = StrokeCap.Round)
+                drawLine(color = tint, start = vStart, end = vEnd, strokeWidth = strokeW, cap = StrokeCap.Round)
+            }
+        }
+    )
 }
 
 // =========================================================================
@@ -317,6 +332,13 @@ fun AddTrackActionVector(tint: Color, modifier: Modifier = Modifier) {
 @UnstableApi
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val manager: MusicManager = MusicManager.activeInstance ?: MusicManager(application.applicationContext)
+
+    override fun onCleared() {
+        super.onCleared()
+        if (!MediaPlaybackService.isServiceRunning && !manager.isPlaying && !manager.isAlwaysPlay) {
+            manager.release()
+        }
+    }
 }
 
 @UnstableApi
@@ -494,6 +516,7 @@ fun MelovishRootApp(manager: MusicManager) {
     val context = LocalContext.current
     val activity = context as? Activity
     val systemDark = isSystemInDarkTheme()
+    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         AudioEffectsManager.init(context)
@@ -511,25 +534,6 @@ fun MelovishRootApp(manager: MusicManager) {
         manager.isDarkMode = isDark
     }
 
-    val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Manifest.permission.READ_MEDIA_AUDIO
-    } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
-    }
-
-    var hasPermission by remember {
-        mutableStateOf(ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED)
-    }
-
-    val launcher = rememberLauncherForActivityResult(contract = ActivityResultContracts.RequestPermission()) { granted ->
-        hasPermission = granted
-        if (granted) manager.scanStorage()
-    }
-
-    LaunchedEffect(hasPermission) {
-        if (hasPermission) manager.scanStorage() else launcher.launch(permission)
-    }
-
     var activeScreen by remember { mutableStateOf(manager.defaultStartupTab) }
     var previousActiveScreen by remember { mutableStateOf(manager.defaultStartupTab) }
 
@@ -539,7 +543,39 @@ fun MelovishRootApp(manager: MusicManager) {
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
     var selectedSmartCollection by remember { mutableStateOf<SmartCollectionType?>(null) }
 
-    var isPlayerExpanded by remember { mutableStateOf(false) }
+    // Unified 1:1 continuous morph state: 0f = MiniPlayer, 1f = FullPlayer (zero jitter / zero flicker)
+    val playerExpandProgress = remember { Animatable(0f) }
+    val playerMorphSpring = remember { spring<Float>(dampingRatio = 0.82f, stiffness = 380f) }
+    val isPlayerSheetMounted by remember { derivedStateOf { playerExpandProgress.value > 0.001f } }
+    val isPlayerExpanded by remember { derivedStateOf { playerExpandProgress.value > 0.5f } }
+
+    val expandFullPlayer: () -> Unit = {
+        if (manager.currentSong != null) {
+            coroutineScope.launch {
+                playerExpandProgress.animateTo(1f, playerMorphSpring)
+            }
+        }
+    }
+
+    val collapseFullPlayer: () -> Unit = {
+        coroutineScope.launch {
+            playerExpandProgress.animateTo(0f, playerMorphSpring)
+        }
+    }
+
+    val settlePlayerExpand: (Float) -> Unit = { velocityY ->
+        coroutineScope.launch {
+            val cur = playerExpandProgress.value
+            val target = when {
+                velocityY < -900f -> 1f
+                velocityY > 900f -> 0f
+                cur >= 0.42f -> 1f
+                else -> 0f
+            }
+            playerExpandProgress.animateTo(target, playerMorphSpring)
+        }
+    }
+
     var isSettingsEqOpen by remember { mutableStateOf(false) }
     var isMiniPlayerDismissed by remember { mutableStateOf(false) }
 
@@ -547,12 +583,15 @@ fun MelovishRootApp(manager: MusicManager) {
         if (manager.isPlaying) {
             isMiniPlayerDismissed = false
         }
+        if (manager.currentSong == null && playerExpandProgress.value > 0f) {
+            playerExpandProgress.snapTo(0f)
+        }
     }
 
     var focusSearchTrigger by remember { mutableLongStateOf(0L) }
 
     // =========================================================================
-    // 📌 GLOBAL MULTI-SELECT STATE
+    // 📌 GLOBAL MULTI-SELECT STATE (O(S) Lookup via MusicManager.getSongById)
     // =========================================================================
     var selectedSongIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showBulkAddToPlaylistDialog by remember { mutableStateOf(false) }
@@ -580,7 +619,7 @@ fun MelovishRootApp(manager: MusicManager) {
 
     val selectedSongsList = remember(selectedSongIds, manager.libraryVersion) {
         if (selectedSongIds.isEmpty()) emptyList()
-        else manager.allSongs.filter { it.id in selectedSongIds }
+        else selectedSongIds.mapNotNull { manager.getSongById(it) }
     }
 
     val currentSelectablePool: List<Song> = remember(
@@ -600,8 +639,7 @@ fun MelovishRootApp(manager: MusicManager) {
             }
             selectedAlbum != null -> manager.allSongs.filter { it.album.equals(selectedAlbum!!, ignoreCase = true) }
             selectedPlaylist != null -> {
-                val idSet = selectedPlaylist!!.songIds.toHashSet()
-                manager.allSongs.filter { it.id in idSet }
+                selectedPlaylist!!.songIds.mapNotNull { manager.getSongById(it) }
             }
             selectedFolder != null -> manager.allSongs.filter { it.folderName == selectedFolder }
             selectedSmartCollection != null -> computeSmartCollectionSongs(selectedSmartCollection!!, manager.allSongs)
@@ -618,7 +656,7 @@ fun MelovishRootApp(manager: MusicManager) {
                 if (!manager.isPlaying) {
                     manager.togglePlayPause()
                 }
-                isPlayerExpanded = true
+                expandFullPlayer()
             } else {
                 manager.playSong(song, list, source)
             }
@@ -681,12 +719,10 @@ fun MelovishRootApp(manager: MusicManager) {
     val smartCollectionListStates = remember { mutableMapOf<SmartCollectionType, LazyListState>() }
     val smartCollectionGridStates = remember { mutableMapOf<SmartCollectionType, LazyGridState>() }
 
-    val coroutineScope = rememberCoroutineScope()
-
     var isTopBarVisible by remember { mutableStateOf(true) }
     var isNavMinimized by remember { mutableStateOf(false) }
 
-    val isMainTabScreen = activeScreen in listOf("home", "library", "artists", "search") &&
+    val isMainTabScreen = (activeScreen == "home" || activeScreen == "library" || activeScreen == "artists" || activeScreen == "search") &&
         selectedFolder == null && selectedPlaylist == null && selectedArtist == null &&
         selectedAlbum == null && selectedSmartCollection == null
 
@@ -704,8 +740,25 @@ fun MelovishRootApp(manager: MusicManager) {
         activePlaylistForAddSearch != null || isSettingsEqOpen || activeSongForMenu != null ||
         activeTagEditSong != null || activeAddToPlaylistSong != null || activeSongInfo != null
 
-    // Live 1:1 blur tracker synced with every root bottom sheet & center dialog (identical to QueueSheet)
+    // Live 1:1 blur tracker synced with every root bottom sheet, dialog AND the FullPlayer morph
     val rootBlurTracker = remember { ModalBlurTracker() }
+    val playerBlurToken = remember(rootBlurTracker) { rootBlurTracker.allocateId() }
+
+    DisposableEffect(rootBlurTracker, playerBlurToken) {
+        onDispose {
+            rootBlurTracker.remove(playerBlurToken)
+        }
+    }
+
+    LaunchedEffect(rootBlurTracker, playerBlurToken) {
+        snapshotFlow { playerExpandProgress.value.coerceIn(0f, 1f) }.collect { p ->
+            if (p <= 0.001f) {
+                rootBlurTracker.remove(playerBlurToken)
+            } else {
+                rootBlurTracker.update(playerBlurToken, p)
+            }
+        }
+    }
 
     val topBarNestedScrollConnection = remember(isMainTabScreen, isAnyRootModalOpen) {
         object : NestedScrollConnection {
@@ -724,7 +777,7 @@ fun MelovishRootApp(manager: MusicManager) {
         }
     }
 
-    // Feature 3: Auto-reset TopBar & BottomNav when reaching top on ANY main tab (Home, Library, Artists, Search)
+    // Auto-reset TopBar & BottomNav when reaching top on ANY main tab (Home, Library, Artists, Search)
     LaunchedEffect(activeScreen, isMainTabScreen, manager.libraryFoldersViewMode, manager.artistsViewMode) {
         if (!isMainTabScreen) return@LaunchedEffect
         snapshotFlow {
@@ -751,7 +804,7 @@ fun MelovishRootApp(manager: MusicManager) {
         }
     }
 
-    val canGoBack = isAnyRootModalOpen || showBulkMoreMenu || isPlayerExpanded || selectedSongIds.isNotEmpty() ||
+    val canGoBack = isAnyRootModalOpen || showBulkMoreMenu || isPlayerSheetMounted || selectedSongIds.isNotEmpty() ||
         activeScreen == "settings" || activeScreen == "profile" || selectedArtist != null ||
         selectedAlbum != null || selectedPlaylist != null || selectedFolder != null ||
         selectedSmartCollection != null || activeScreen != "home"
@@ -782,7 +835,7 @@ fun MelovishRootApp(manager: MusicManager) {
             showRootGridSizeDialog -> showRootGridSizeDialog = false
             showRootArtistAddSongsDialog -> showRootArtistAddSongsDialog = false
             isSettingsEqOpen -> isSettingsEqOpen = false
-            isPlayerExpanded -> isPlayerExpanded = false
+            isPlayerSheetMounted -> collapseFullPlayer()
             selectedSongIds.isNotEmpty() -> clearSongSelection()
             activeScreen == "settings" -> {
                 activeScreen = if (previousActiveScreen != "settings") previousActiveScreen else "home"
@@ -799,12 +852,34 @@ fun MelovishRootApp(manager: MusicManager) {
         }
     }
 
+    // Android 15/16 Predictive Back: live edge-swipe smoothly pulls FullPlayer down & unblurs background 1:1
+    PredictiveBackHandler(enabled = isPlayerSheetMounted && !isAnyRootModalOpen && !showBulkMoreMenu) { backFlow ->
+        try {
+            backFlow.collect { backEvent ->
+                val target = (1f - (backEvent.progress * 0.85f)).coerceIn(0.15f, 1f)
+                playerExpandProgress.snapTo(target)
+            }
+            playerExpandProgress.animateTo(0f, playerMorphSpring)
+        } catch (_: CancellationException) {
+            playerExpandProgress.animateTo(1f, playerMorphSpring)
+        }
+    }
+
     val dynamicBg by animateColorAsState(
         targetValue = manager.getCurrentBackgroundColor(),
         animationSpec = MelovishMotion.effectSpring(),
         label = "rootDynamicBg"
     )
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusBarScrimBrush = remember(dynamicBg) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to dynamicBg.copy(alpha = 0.94f),
+                0.65f to dynamicBg.copy(alpha = 0.60f),
+                1.0f to Color.Transparent
+            )
+        )
+    }
 
     val currentRoute: RootScreenRoute = when {
         activeScreen == "settings" -> RootScreenRoute.Settings
@@ -885,19 +960,18 @@ fun MelovishRootApp(manager: MusicManager) {
         }
     }
 
-    // Keep MiniPlayer & BottomNav mounted inside ModalBlurHostBox so they blur/unblur smoothly behind dialogs with zero pop-in
-    val showMiniPlayer = manager.currentSong != null && !isPlayerExpanded && !isMiniPlayerDismissed && selectedSongIds.isEmpty()
-    val showBottomNav = isMainTabScreen && !isPlayerExpanded && selectedSongIds.isEmpty()
+    // Keep MiniPlayer & BottomNav mounted during morph so they crossfade & blur smoothly with zero pop-in
+    val showMiniPlayer = manager.currentSong != null && !isMiniPlayerDismissed && selectedSongIds.isEmpty()
+    val showBottomNav = isMainTabScreen && selectedSongIds.isEmpty()
     val iosEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
 
-    // Single synchronized morph progress shared by BottomNavBar, CompactNavOrb, MiniPlayerDock, and Home Resume FAB
+    // Un-delegated State<Float> so 120Hz/165Hz+ nav morph NEVER recomposes MelovishRootApp or HomeScreen's LazyColumn
     val deckCollapsedTarget = if (!showBottomNav || isNavMinimized) 1f else 0f
-    val navMorphProgress by animateFloatAsState(
+    val navMorphProgressState = animateFloatAsState(
         targetValue = deckCollapsedTarget,
         animationSpec = tween(durationMillis = 260, easing = iosEase),
         label = "dualCapsuleMorph"
     )
-    val clampedMorph = navMorphProgress.coerceIn(0f, 1f)
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -920,7 +994,7 @@ fun MelovishRootApp(manager: MusicManager) {
                 }
                 .nestedScroll(topBarNestedScrollConnection)
         ) {
-            // Isolated live blur host: smoothly blurs/unblurs 1:1 as ANY root bottom sheet or dialog drags down
+            // Isolated live blur host: smoothly blurs/unblurs 1:1 as FullPlayer OR ANY root modal drags down
             ModalBlurHostBox(
                 tracker = rootBlurTracker,
                 hasFallbackModal = isAnyRootModalOpen,
@@ -965,25 +1039,21 @@ fun MelovishRootApp(manager: MusicManager) {
                                     (initialState.isDetail && !targetState.isDetail) || closingProfileToSettings
 
                                 when {
-                                    // Profile icon (top-left) -> slides IN cleanly from LEFT
                                     openingProfileFromLeft -> ContentTransform(
                                         targetContentEnter = slideInHorizontally(animationSpec = slideSpec) { -it },
                                         initialContentExit = slideOutHorizontally(animationSpec = slideSpec) { it / 4 } + fadeOut(fadeSpec),
                                         targetContentZIndex = 1f
                                     )
-                                    // Back from Profile -> slides OUT cleanly to LEFT
                                     closingProfileToLeft -> ContentTransform(
                                         targetContentEnter = slideInHorizontally(animationSpec = slideSpec) { it / 4 } + fadeIn(fadeSpec),
                                         initialContentExit = slideOutHorizontally(animationSpec = slideSpec) { -it },
                                         targetContentZIndex = 0f
                                     )
-                                    // Settings icon (top-right) & detail screens -> slide IN cleanly from RIGHT
                                     pushingFromRight -> ContentTransform(
                                         targetContentEnter = slideInHorizontally(animationSpec = slideSpec) { it },
                                         initialContentExit = slideOutHorizontally(animationSpec = slideSpec) { -it / 4 } + fadeOut(fadeSpec),
                                         targetContentZIndex = 1f
                                     )
-                                    // Back from Settings & detail screens -> slide OUT cleanly to RIGHT
                                     poppingToRight -> ContentTransform(
                                         targetContentEnter = slideInHorizontally(animationSpec = slideSpec) { -it / 4 } + fadeIn(fadeSpec),
                                         initialContentExit = slideOutHorizontally(animationSpec = slideSpec) { it },
@@ -1186,6 +1256,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                             ) {
                                                 TopBar(
                                                     manager = manager,
+                                                    isGearAnimating = !isPlayerExpanded && !isAnyRootModalOpen,
                                                     onProfileClick = {
                                                         clearSongSelection()
                                                         if (activeScreen != "profile") previousActiveScreen = activeScreen
@@ -1255,7 +1326,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                                         else -> HomeScreen(
                                                             manager = manager,
                                                             listState = homeListState,
-                                                            navMorphProgress = clampedMorph,
+                                                            navMorphProgressProvider = { navMorphProgressState.value.coerceIn(0f, 1f) },
                                                             onPlaylistClick = { pl: Playlist -> selectedPlaylist = pl },
                                                             onResumeClick = {
                                                                 isMiniPlayerDismissed = false
@@ -1286,105 +1357,32 @@ fun MelovishRootApp(manager: MusicManager) {
                     }
                 }
 
-                // =========================================================================
-                // 📌 DUAL FLOATING CAPSULES (UNIFIED 120Hz GLIDE — OPTION A & OPTION B)
-                // =========================================================================
+                // Isolated Dual Floating Capsules Overlay (1:1 finger-tracked MiniPlayer drag-up morphs into FullPlayer)
                 if (showMiniPlayer || showBottomNav) {
-                    val density = LocalDensity.current
-                    val isCompactEnabled = manager.isCompactNavMorphEnabled
-                    val p = clampedMorph
-                    val floatOffsetPx = with(density) { 68.dp.toPx() }
-
-                    Box(
+                    DualFloatingCapsulesOverlay(
+                        manager = manager,
+                        activeScreen = activeScreen,
+                        showMiniPlayer = showMiniPlayer,
+                        showBottomNav = showBottomNav,
+                        navMorphProgressState = navMorphProgressState,
+                        playerExpandProgressProvider = { playerExpandProgress.value.coerceIn(0f, 1f) },
+                        onPlayerExpandDrag = { deltaFrac ->
+                            coroutineScope.launch {
+                                playerExpandProgress.snapTo((playerExpandProgress.value + deltaFrac).coerceIn(0f, 1f))
+                            }
+                        },
+                        onPlayerExpandDragEnd = { velocityY ->
+                            settlePlayerExpand(velocityY)
+                        },
+                        onTabSelected = onBottomTabSelected,
+                        onExpandOrb = { isNavMinimized = false },
+                        onOpenFullPlayer = expandFullPlayer,
+                        onDismissMiniPlayer = { isMiniPlayerDismissed = true },
+                        onOpenQuickQueues = { showRootQuickQueuesSheet = true },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(bottom = 10.dp)
-                            .height(if (showBottomNav) 132.dp else 66.dp)
                             .zIndex(20f)
-                    ) {
-                        // 1. Lower Deck: Full BottomNavBar (slides down in Option A, morphs left into orb in Option B)
-                        if (showBottomNav && p < 0.99f) {
-                            BottomNavBar(
-                                manager = manager,
-                                activeTab = activeScreen,
-                                onTabSelected = { tab, focusSearch ->
-                                    if (p < 0.45f) onBottomTabSelected(tab, focusSearch)
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp)
-                                    .graphicsLayer {
-                                        if (isCompactEnabled) {
-                                            transformOrigin = TransformOrigin(0.08f, 0.5f)
-                                            scaleX = 1f - (0.65f * p)
-                                            scaleY = 1f - (0.12f * p)
-                                            alpha = (1f - (p * 1.55f)).coerceIn(0f, 1f)
-                                        } else {
-                                            translationY = with(density) { 82.dp.toPx() } * p
-                                            val s = 1f - (0.06f * p)
-                                            scaleX = s
-                                            scaleY = s
-                                            alpha = (1f - (p * 1.35f)).coerceIn(0f, 1f)
-                                        }
-                                    }
-                            )
-                        }
-
-                        // 2. Option B Left Glass Orb (blooms in smoothly as BottomNavBar collapses)
-                        if (showBottomNav && isCompactEnabled && p > 0.05f) {
-                            val orbProgress = ((p - 0.20f) / 0.80f).coerceIn(0f, 1f)
-                            CompactNavOrbButton(
-                                activeTab = activeScreen,
-                                manager = manager,
-                                onClick = {
-                                    if (orbProgress > 0.4f) {
-                                        manager.triggerHapticFeedback(false)
-                                        isNavMinimized = false
-                                    }
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(start = 10.dp, bottom = 2.dp)
-                                    .graphicsLayer {
-                                        val s = 0.68f + (0.32f * orbProgress)
-                                        scaleX = s
-                                        scaleY = s
-                                        alpha = orbProgress
-                                    }
-                            )
-                        }
-
-                        // 3. Single Persistent MiniPlayerDock (long-press opens Quick Queues & Last-6 Restore from anywhere)
-                        if (showMiniPlayer) {
-                            val startPad = when {
-                                !showBottomNav -> 14.dp
-                                isCompactEnabled -> (24f + (50f * p)).dp   // 24.dp -> 74.dp (makes room for left orb)
-                                else -> (24f - (12f * p)).dp               // 24.dp -> 12.dp (widens to match lower deck)
-                            }
-                            val endPad = when {
-                                !showBottomNav -> 14.dp
-                                isCompactEnabled -> (24f - (14f * p)).dp   // 24.dp -> 10.dp
-                                else -> (24f - (12f * p)).dp               // 24.dp -> 12.dp
-                            }
-
-                            MiniPlayerDock(
-                                manager = manager,
-                                onClick = { isPlayerExpanded = true },
-                                onDismiss = { isMiniPlayerDismissed = true },
-                                onLongClick = { showRootQuickQueuesSheet = true },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .padding(start = startPad, end = endPad)
-                                    .offset {
-                                        IntOffset(0, if (showBottomNav) (-floatOffsetPx * (1f - p)).roundToInt() else 0)
-                                    }
-                            )
-                        }
-                    }
+                    )
                 }
 
                 // Frosted Multi-Select Batch Action Bar (Blurs seamlessly behind Add-to-Playlist modal)
@@ -1403,6 +1401,7 @@ fun MelovishRootApp(manager: MusicManager) {
                     val barBorder = manager.getGlassBorderBrush()
                     val barText = manager.getCurrentTextColor()
                     val accent = manager.accentColor
+                    val accentBorder = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
                     val allSelected = currentSelectablePool.isNotEmpty() && currentSelectablePool.all { it.id in selectedSongIds }
 
                     val baseScrimAlpha = (0.62f + (manager.frostedGlassOpacity * 0.34f)).coerceIn(0.56f, 0.96f)
@@ -1415,11 +1414,11 @@ fun MelovishRootApp(manager: MusicManager) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .shadow(20.dp, RoundedCornerShape(24.dp), spotColor = if (isDark) Color.Black.copy(alpha = 0.85f) else accent.copy(alpha = 0.32f))
-                            .clip(RoundedCornerShape(24.dp))
+                            .shadow(20.dp, MainBarShape24, spotColor = if (isDark) Color.Black.copy(alpha = 0.85f) else accent.copy(alpha = 0.32f))
+                            .clip(MainBarShape24)
                             .background(barScrim)
                             .background(barDialogBg)
-                            .border(1.4.dp, barBorder, RoundedCornerShape(24.dp))
+                            .border(1.4.dp, barBorder, MainBarShape24)
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -1454,9 +1453,9 @@ fun MelovishRootApp(manager: MusicManager) {
 
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(MainThumbShape10)
                                     .background(if (allSelected) accent.copy(alpha = 0.2f) else barCardBg)
-                                    .border(1.dp, if (allSelected) Brush.linearGradient(listOf(accent, accent)) else barBorder, RoundedCornerShape(10.dp))
+                                    .border(1.dp, if (allSelected) accentBorder else barBorder, MainThumbShape10)
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
                                         selectedSongIds = if (allSelected) {
@@ -1485,7 +1484,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(42.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(MainChipShape12)
                                     .background(accent)
                                     .pressScale()
                                     .clickable {
@@ -1502,9 +1501,9 @@ fun MelovishRootApp(manager: MusicManager) {
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(42.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(MainChipShape12)
                                     .background(barCardBg)
-                                    .border(1.2.dp, barBorder, RoundedCornerShape(12.dp))
+                                    .border(1.2.dp, barBorder, MainChipShape12)
                                     .pressScale()
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
@@ -1520,9 +1519,9 @@ fun MelovishRootApp(manager: MusicManager) {
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(42.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(MainChipShape12)
                                     .background(barCardBg)
-                                    .border(1.2.dp, barBorder, RoundedCornerShape(12.dp))
+                                    .border(1.2.dp, barBorder, MainChipShape12)
                                     .pressScale()
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
@@ -1541,9 +1540,9 @@ fun MelovishRootApp(manager: MusicManager) {
                                             manager.triggerHapticFeedback(false)
                                             showBulkMoreMenu = true
                                         }
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(MainChipShape12)
                                         .background(barCardBg)
-                                        .border(1.2.dp, barBorder, RoundedCornerShape(12.dp)),
+                                        .border(1.2.dp, barBorder, MainChipShape12),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text("⋮", color = barText, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
@@ -1603,40 +1602,44 @@ fun MelovishRootApp(manager: MusicManager) {
                         .fillMaxWidth()
                         .height(statusBarTopPadding + 14.dp)
                         .align(Alignment.TopCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to dynamicBg.copy(alpha = 0.94f),
-                                    0.65f to dynamicBg.copy(alpha = 0.60f),
-                                    1.0f to Color.Transparent
-                                )
-                            )
-                        )
+                        .background(statusBarScrimBrush)
                 )
             }
 
-            AnimatedVisibility(
-                visible = isPlayerExpanded,
-                enter = slideInVertically(initialOffsetY = { it }, animationSpec = MelovishMotion.spatialSpring()) + fadeIn(tween(150)),
-                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(130)),
-                modifier = Modifier.zIndex(200f)
-            ) {
-                FullPlayerSheet(
-                    manager = manager,
-                    onDismiss = { isPlayerExpanded = false },
-                    onGoToArtist = { artistName ->
-                        val matchingArtist = manager.parsedArtistsList.find { it.name.equals(artistName, ignoreCase = true) }
-                            ?: ArtistItem(
-                                name = artistName,
-                                songs = manager.allSongs.filter { it.artist.contains(artistName, ignoreCase = true) }.toImmutableList()
-                            )
-                        selectedFolder = null
-                        selectedPlaylist = null
-                        selectedAlbum = null
-                        selectedSmartCollection = null
-                        selectedArtist = matchingArtist
-                    }
-                )
+            // Continuous 1:1 FullPlayer Sheet (Zero-recomposition GPU morph driven by playerExpandProgress)
+            if (manager.currentSong != null && isPlayerSheetMounted) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(200f)
+                ) {
+                    FullPlayerSheet(
+                        manager = manager,
+                        expandProgressProvider = { playerExpandProgress.value.coerceIn(0f, 1f) },
+                        onExpandDragDelta = { deltaFrac ->
+                            coroutineScope.launch {
+                                playerExpandProgress.snapTo((playerExpandProgress.value + deltaFrac).coerceIn(0f, 1f))
+                            }
+                        },
+                        onExpandDragEnd = { velocityY ->
+                            settlePlayerExpand(velocityY)
+                        },
+                        onDismiss = collapseFullPlayer,
+                        onGoToArtist = { artistName ->
+                            val matchingArtist = manager.parsedArtistsList.find { it.name.equals(artistName, ignoreCase = true) }
+                                ?: ArtistItem(
+                                    name = artistName,
+                                    songs = manager.allSongs.filter { it.artist.contains(artistName, ignoreCase = true) }.toImmutableList()
+                                )
+                            selectedFolder = null
+                            selectedPlaylist = null
+                            selectedAlbum = null
+                            selectedSmartCollection = null
+                            selectedArtist = matchingArtist
+                            collapseFullPlayer()
+                        }
+                    )
+                }
             }
 
             // All root modals stream live 1:1 drag/minimize blur progress into rootBlurTracker
@@ -1649,7 +1652,7 @@ fun MelovishRootApp(manager: MusicManager) {
                             onRestoreMiniPlayer = { isMiniPlayerDismissed = false },
                             onOpenFullPlayer = {
                                 isMiniPlayerDismissed = false
-                                isPlayerExpanded = true
+                                expandFullPlayer()
                             },
                             onDismiss = { showRootQuickQueuesSheet = false }
                         )
@@ -1967,9 +1970,9 @@ fun MelovishRootApp(manager: MusicManager) {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .navigationBarsPadding()
-                                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                                        .clip(MainSheetShapeTop28)
                                         .background(manager.getCurrentDialogColor())
-                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                                        .border(1.2.dp, glassBorderBrush, MainSheetShapeTop28)
                                         .padding(22.dp)
                                 ) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1979,7 +1982,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .clip(MainChipShape12)
                                                 .clickable { showMoveTargetDialog = true }
                                                 .padding(12.dp),
                                             verticalAlignment = Alignment.CenterVertically
@@ -1992,7 +1995,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .clip(MainChipShape12)
                                                 .clickable {
                                                     ArtistDataManager.removeSongFromArtist(artistName, song.id)
                                                     manager.refreshArtistsInBackground()
@@ -2009,7 +2012,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .clip(MainChipShape12)
                                                 .clickable {
                                                     rootSelectedArtistSongForAction = null
                                                     activeSongForMenu = song
@@ -2028,7 +2031,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                             modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                             border = BorderStroke(1.2.dp, glassBorderBrush),
-                                            shape = RoundedCornerShape(12.dp)
+                                            shape = MainChipShape12
                                         ) {
                                             Text("Cancel", color = manager.getCurrentTextColor(), fontWeight = FontWeight.Bold)
                                         }
@@ -2037,8 +2040,19 @@ fun MelovishRootApp(manager: MusicManager) {
                             }
                         } else {
                             var destSearch by remember { mutableStateOf("") }
-                            val allArtists = manager.parsedArtistsList
-                            val destCandidates = allArtists.filter { it.name != artistName && it.name.contains(destSearch, ignoreCase = true) }
+                            val destCandidates by produceState(
+                                initialValue = emptyList<ArtistItem>(),
+                                artistName,
+                                destSearch,
+                                manager.parsedArtistsList.size
+                            ) {
+                                val snap = manager.parsedArtistsList.toList()
+                                val q = destSearch.trim()
+                                if (q.isNotEmpty()) delay(50L)
+                                value = withContext(Dispatchers.Default) {
+                                    snap.filter { it.name != artistName && (q.isEmpty() || it.name.contains(q, ignoreCase = true)) }
+                                }
+                            }
 
                             AnimatedSheetContainer(
                                 manager = manager,
@@ -2050,9 +2064,9 @@ fun MelovishRootApp(manager: MusicManager) {
                                         .fillMaxHeight(0.85f)
                                         .imePadding()
                                         .navigationBarsPadding()
-                                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                                        .clip(MainSheetShapeTop28)
                                         .background(manager.getCurrentDialogColor())
-                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                                        .border(1.2.dp, glassBorderBrush, MainSheetShapeTop28)
                                         .padding(20.dp)
                                 ) {
                                     Column {
@@ -2083,9 +2097,9 @@ fun MelovishRootApp(manager: MusicManager) {
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clip(MainChipShape12)
                                                         .background(cardBg)
-                                                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                                        .border(1.2.dp, glassBorderBrush, MainChipShape12)
                                                         .clickable {
                                                             ArtistDataManager.moveSongToArtist(song, artistName, target.name)
                                                             manager.refreshArtistsInBackground()
@@ -2108,7 +2122,7 @@ fun MelovishRootApp(manager: MusicManager) {
                                             modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                             border = BorderStroke(1.2.dp, glassBorderBrush),
-                                            shape = RoundedCornerShape(12.dp)
+                                            shape = MainChipShape12
                                         ) {
                                             Text("Back", color = manager.getCurrentTextColor(), fontWeight = FontWeight.Bold)
                                         }
@@ -2206,8 +2220,145 @@ fun MelovishRootApp(manager: MusicManager) {
     }
 }
 
+// Isolated Overlay so 120Hz/165Hz+ nav-morph & player-morph progress never recompose MelovishRootApp or HomeScreen
+@UnstableApi
+@Composable
+private fun DualFloatingCapsulesOverlay(
+    manager: MusicManager,
+    activeScreen: String,
+    showMiniPlayer: Boolean,
+    showBottomNav: Boolean,
+    navMorphProgressState: State<Float>,
+    playerExpandProgressProvider: () -> Float,
+    onPlayerExpandDrag: (Float) -> Unit,
+    onPlayerExpandDragEnd: (Float) -> Unit,
+    onTabSelected: (String, Boolean) -> Unit,
+    onExpandOrb: () -> Unit,
+    onOpenFullPlayer: () -> Unit,
+    onDismissMiniPlayer: () -> Unit,
+    onOpenQuickQueues: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val isCompactEnabled = manager.isCompactNavMorphEnabled
+    val floatOffsetPx = with(density) { 68.dp.toPx() }
+    val slideOutPx = with(density) { 82.dp.toPx() }
+    val miniLiftPx = with(density) { 38.dp.toPx() }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(bottom = 10.dp)
+            .height(if (showBottomNav) 132.dp else 66.dp)
+    ) {
+        // 1. Lower Deck: Full BottomNavBar (draw-phase graphicsLayer reads both nav & player morph -> zero recomposition)
+        if (showBottomNav) {
+            BottomNavBar(
+                manager = manager,
+                activeTab = activeScreen,
+                onTabSelected = { tab, focusSearch ->
+                    if (navMorphProgressState.value < 0.45f && playerExpandProgressProvider() < 0.15f) {
+                        onTabSelected(tab, focusSearch)
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .graphicsLayer {
+                        val p = navMorphProgressState.value.coerceIn(0f, 1f)
+                        val ep = playerExpandProgressProvider().coerceIn(0f, 1f)
+                        val playerFade = (1f - (ep * 2.4f)).coerceIn(0f, 1f)
+                        if (isCompactEnabled) {
+                            transformOrigin = TransformOrigin(0.08f, 0.5f)
+                            scaleX = 1f - (0.65f * p)
+                            scaleY = 1f - (0.12f * p)
+                            translationY = slideOutPx * 0.45f * ep
+                            alpha = ((1f - (p * 1.55f)).coerceIn(0f, 1f)) * playerFade
+                        } else {
+                            translationY = (slideOutPx * p) + (slideOutPx * 0.45f * ep)
+                            val s = 1f - (0.06f * p)
+                            scaleX = s
+                            scaleY = s
+                            alpha = ((1f - (p * 1.35f)).coerceIn(0f, 1f)) * playerFade
+                        }
+                    }
+            )
+        }
+
+        // 2. Option B Left Glass Orb (draw-phase graphicsLayer reads state -> zero recomposition)
+        if (showBottomNav && isCompactEnabled) {
+            CompactNavOrbButton(
+                activeTab = activeScreen,
+                manager = manager,
+                onClick = {
+                    val orbProgress = ((navMorphProgressState.value.coerceIn(0f, 1f) - 0.20f) / 0.80f).coerceIn(0f, 1f)
+                    if (orbProgress > 0.4f && playerExpandProgressProvider() < 0.15f) {
+                        manager.triggerHapticFeedback(false)
+                        onExpandOrb()
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, bottom = 2.dp)
+                    .graphicsLayer {
+                        val p = navMorphProgressState.value.coerceIn(0f, 1f)
+                        val ep = playerExpandProgressProvider().coerceIn(0f, 1f)
+                        val orbProgress = ((p - 0.20f) / 0.80f).coerceIn(0f, 1f)
+                        val playerFade = (1f - (ep * 2.4f)).coerceIn(0f, 1f)
+                        val s = 0.68f + (0.32f * orbProgress)
+                        scaleX = s
+                        scaleY = s
+                        alpha = orbProgress * playerFade
+                    }
+            )
+        }
+
+        // 3. Single Persistent MiniPlayerDock (smoothly lifts & fades out 0f -> 0.35f as FullPlayer takes over)
+        if (showMiniPlayer) {
+            val p = navMorphProgressState.value.coerceIn(0f, 1f)
+            val startPad = when {
+                !showBottomNav -> 14.dp
+                isCompactEnabled -> (24f + (50f * p)).dp
+                else -> (24f - (12f * p)).dp
+            }
+            val endPad = when {
+                !showBottomNav -> 14.dp
+                isCompactEnabled -> (24f - (14f * p)).dp
+                else -> (24f - (12f * p)).dp
+            }
+
+            MiniPlayerDock(
+                manager = manager,
+                onClick = onOpenFullPlayer,
+                onDismiss = onDismissMiniPlayer,
+                onLongClick = onOpenQuickQueues,
+                onExpandDragDelta = onPlayerExpandDrag,
+                onExpandDragEnd = onPlayerExpandDragEnd,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(start = startPad, end = endPad)
+                    .offset {
+                        IntOffset(0, if (showBottomNav) (-floatOffsetPx * (1f - navMorphProgressState.value.coerceIn(0f, 1f))).roundToInt() else 0)
+                    }
+                    .graphicsLayer {
+                        val ep = playerExpandProgressProvider().coerceIn(0f, 1f)
+                        val miniFade = (1f - (ep * 2.8f)).coerceIn(0f, 1f)
+                        val s = 1f + (0.05f * ep)
+                        scaleX = s
+                        scaleY = s
+                        translationY = -miniLiftPx * ep
+                        alpha = miniFade
+                    }
+            )
+        }
+    }
+}
+
 // =========================================================================
-// 📌 HOME SCREEN (Synced Option 1 FAB + Full-Height Slide-Only Fast Scroller)
+// 📌 HOME SCREEN (Lazy Grid Chunking + Zero-Recomp Resume FAB + Fast Scroller)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2216,7 +2367,7 @@ fun MelovishRootApp(manager: MusicManager) {
 fun HomeScreen(
     manager: MusicManager,
     listState: LazyListState,
-    navMorphProgress: Float = 0f,
+    navMorphProgressProvider: () -> Float = { 0f },
     onPlaylistClick: (Playlist) -> Unit,
     onResumeClick: () -> Unit,
     onResumeLongClick: () -> Unit = {},
@@ -2249,17 +2400,23 @@ fun HomeScreen(
         manager.historySongs.take(30).toImmutableList()
     }
 
-    val chunkedGrid2 = remember(sortedSongs) { sortedSongs.chunked(2) }
-    val chunkedGrid3 = remember(sortedSongs) { sortedSongs.chunked(3) }
-    val chunkedGrid4 = remember(sortedSongs) { sortedSongs.chunked(4) }
+    // Lazily chunk ONLY for the currently active view mode (zero wasted sub-list allocations in LIST mode)
+    val homeMode = manager.homeViewMode
+    val activeGridRows = remember(sortedSongs, homeMode) {
+        when (homeMode) {
+            GridViewMode.LIST -> emptyList()
+            GridViewMode.GRID_2, GridViewMode.HERO_GRID -> sortedSongs.chunked(2)
+            GridViewMode.GRID_3 -> sortedSongs.chunked(3)
+            GridViewMode.GRID_4 -> sortedSongs.chunked(4)
+        }
+    }
 
     val configuration = LocalConfiguration.current
     val cardWidth = ((configuration.screenWidthDp - 32 - (3 * 8)) / 4).coerceAtLeast(76).dp
     val showSkeleton = (manager.isScanningStorage || manager.isInitialLoading) && manager.allSongs.isEmpty()
 
-    val p = navMorphProgress.coerceIn(0f, 1f)
-    val fabLiftPx = with(density) { 66.dp.toPx() }      // 12.dp (down) -> 78.dp (up, matches MiniPlayerDock)
-    val fabInsetEndPx = with(density) { 14.dp.toPx() }  // 10.dp (down, mirrors left orb) -> 24.dp (up, matches MiniPlayerDock)
+    val fabLiftPx = with(density) { 66.dp.toPx() }
+    val fabInsetEndPx = with(density) { 14.dp.toPx() }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -2282,7 +2439,7 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .width(116.dp)
                                     .height(116.dp)
-                                    .clip(RoundedCornerShape(20.dp))
+                                    .clip(MainCardShape20)
                                     .background(brush)
                             )
                         }
@@ -2292,9 +2449,9 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(110.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(MainCardShape18)
                             .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp)),
+                            .border(1.2.dp, glassBorderBrush, MainCardShape18),
                         contentAlignment = Alignment.Center
                     ) {
                         Text("No recently played tracks yet.", color = Color(0xFF64748B), fontSize = 13.sp)
@@ -2329,7 +2486,7 @@ fun HomeScreen(
                             onOpenManagePlaylists()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = manager.accentColor),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MainChipShape12,
                         modifier = Modifier.pressScale()
                     ) {
                         Text("Manage", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -2344,7 +2501,7 @@ fun HomeScreen(
                             Box(
                                 modifier = Modifier
                                     .size(cardWidth)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(MainCardShape16)
                                     .background(brush)
                             )
                         }
@@ -2354,9 +2511,9 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(90.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(MainCardShape18)
                             .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp)),
+                            .border(1.2.dp, glassBorderBrush, MainCardShape18),
                         contentAlignment = Alignment.Center
                     ) {
                         Text("No playlists yet. Tap 'Manage' to add.", color = Color(0xFF64748B), fontSize = 13.sp)
@@ -2371,9 +2528,9 @@ fun HomeScreen(
                             Box(
                                 modifier = Modifier
                                     .size(cardWidth)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(MainCardShape16)
                                     .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                    .border(1.2.dp, glassBorderBrush, MainCardShape16)
                                     .combinedClickable(
                                         onClick = {
                                             manager.triggerHapticFeedback(false)
@@ -2427,9 +2584,9 @@ fun HomeScreen(
                         val displayCount = if (manager.totalSongsCount > 0) manager.totalSongsCount else manager.allSongs.size
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(MainChipShape12)
                                 .background(cardBg)
-                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                .border(1.2.dp, glassBorderBrush, MainChipShape12)
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Text(if (showSkeleton) "Loading..." else "$displayCount Songs", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -2454,7 +2611,7 @@ fun HomeScreen(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            GridViewModeVectorIcon(mode = manager.homeViewMode, tint = accent, modifier = Modifier.size(16.dp))
+                            GridViewModeVectorIcon(mode = homeMode, tint = accent, modifier = Modifier.size(16.dp))
                         }
 
                         Spacer(modifier = Modifier.width(6.dp))
@@ -2526,7 +2683,7 @@ fun HomeScreen(
             }
 
             if (showSkeleton) {
-                when (manager.homeViewMode) {
+                when (homeMode) {
                     GridViewMode.LIST -> items(8) { ShimmerSkeletonRow(isDark = isDark) }
                     GridViewMode.GRID_2 -> items(4) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2561,9 +2718,9 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 32.dp)
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(MainCardShape20)
                             .background(cardBg)
-                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(20.dp))
+                            .border(1.2.dp, glassBorderBrush, MainCardShape20)
                             .padding(28.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -2590,7 +2747,7 @@ fun HomeScreen(
                     }
                 }
             } else {
-                when (manager.homeViewMode) {
+                when (homeMode) {
                     GridViewMode.LIST -> {
                         items(
                             items = sortedSongs,
@@ -2614,7 +2771,7 @@ fun HomeScreen(
                     }
                     GridViewMode.GRID_2 -> {
                         items(
-                            items = chunkedGrid2,
+                            items = activeGridRows,
                             key = { it.first().id },
                             contentType = { "home_grid_2" }
                         ) { rowSongs ->
@@ -2642,7 +2799,7 @@ fun HomeScreen(
                     }
                     GridViewMode.GRID_3 -> {
                         items(
-                            items = chunkedGrid3,
+                            items = activeGridRows,
                             key = { it.first().id },
                             contentType = { "home_grid_3" }
                         ) { rowSongs ->
@@ -2670,7 +2827,7 @@ fun HomeScreen(
                     }
                     GridViewMode.GRID_4 -> {
                         items(
-                            items = chunkedGrid4,
+                            items = activeGridRows,
                             key = { it.first().id },
                             contentType = { "home_grid_4" }
                         ) { rowSongs ->
@@ -2698,7 +2855,7 @@ fun HomeScreen(
                     }
                     GridViewMode.HERO_GRID -> {
                         items(
-                            items = chunkedGrid2,
+                            items = activeGridRows,
                             key = { it.first().id },
                             contentType = { "home_grid_hero" }
                         ) { rowSongs ->
@@ -2729,12 +2886,7 @@ fun HomeScreen(
         }
 
         if (!showSkeleton && sortedSongs.size >= 12) {
-            val fastScrollRowCount = when (manager.homeViewMode) {
-                GridViewMode.LIST -> sortedSongs.size
-                GridViewMode.GRID_2, GridViewMode.HERO_GRID -> chunkedGrid2.size
-                GridViewMode.GRID_3 -> chunkedGrid3.size
-                GridViewMode.GRID_4 -> chunkedGrid4.size
-            }
+            val fastScrollRowCount = if (homeMode == GridViewMode.LIST) sortedSongs.size else activeGridRows.size
             MelovishFastScroller(
                 listState = listState,
                 itemCount = fastScrollRowCount,
@@ -2744,18 +2896,13 @@ fun HomeScreen(
                 bottomPadding = 148.dp,
                 manager = manager,
                 labelForIndex = { rowIdx ->
-                    val song = when (manager.homeViewMode) {
-                        GridViewMode.LIST -> sortedSongs[rowIdx]
-                        GridViewMode.GRID_2, GridViewMode.HERO_GRID -> chunkedGrid2[rowIdx].first()
-                        GridViewMode.GRID_3 -> chunkedGrid3[rowIdx].first()
-                        GridViewMode.GRID_4 -> chunkedGrid4[rowIdx].first()
-                    }
+                    val song = if (homeMode == GridViewMode.LIST) sortedSongs[rowIdx] else activeGridRows[rowIdx].first()
                     songFastScrollLabel(song, manager.currentSortOrder)
                 }
             )
         }
 
-        // Option 1: 56dp Floating Play Button (long-press opens Quick Queues & Last-6 Restore)
+        // Option 1: 56dp Floating Play Button (layout-phase offset -> zero HomeScreen recompositions)
         AnimatedVisibility(
             visible = manager.currentSong == null && !showSkeleton && sortedSongs.isNotEmpty() && !isSelectionMode,
             enter = scaleIn(initialScale = 0.7f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(150)),
@@ -2765,6 +2912,7 @@ fun HomeScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 12.dp, end = 10.dp)
                 .offset {
+                    val p = navMorphProgressProvider().coerceIn(0f, 1f)
                     IntOffset(
                         x = (-fabInsetEndPx * (1f - p)).roundToInt(),
                         y = (-fabLiftPx * (1f - p)).roundToInt()
@@ -2795,19 +2943,22 @@ fun HomeScreen(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(
+                Spacer(
                     modifier = Modifier
                         .size(23.dp)
                         .offset(x = 1.5.dp)
-                ) {
-                    val path = Path().apply {
-                        moveTo(size.width * 0.18f, size.height * 0.12f)
-                        lineTo(size.width * 0.88f, size.height * 0.50f)
-                        lineTo(size.width * 0.18f, size.height * 0.88f)
-                        close()
-                    }
-                    drawPath(path, color = Color.White)
-                }
+                        .drawWithCache {
+                            val path = Path().apply {
+                                moveTo(size.width * 0.18f, size.height * 0.12f)
+                                lineTo(size.width * 0.88f, size.height * 0.50f)
+                                lineTo(size.width * 0.18f, size.height * 0.88f)
+                                close()
+                            }
+                            onDrawBehind {
+                                drawPath(path, color = Color.White)
+                            }
+                        }
+                )
             }
         }
     }
@@ -2979,9 +3130,9 @@ fun LibraryScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .clip(MainCardShape18)
                                             .background(cardBg)
-                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                            .border(1.2.dp, glassBorderBrush, MainCardShape18)
                                             .combinedClickable(
                                                 onClick = {
                                                     manager.triggerHapticFeedback(false)
@@ -3178,9 +3329,9 @@ fun LibraryScreen(
         }
     }
 }
-// --- END OF PART 1 (Keep your existing Part 2 directly below this line) ---
+// --- END OF PART 1 (Append Part 2 directly below this line) ---
 // =========================================================================
-// 📌 PLAYLIST DETAIL SCREEN (Synchronous Sort + In-Screen Search + View Morph)
+// 📌 PLAYLIST DETAIL SCREEN (O(P) Lookup + In-Screen Search + View Morph)
 // =========================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3219,8 +3370,7 @@ fun PlaylistDetailScreen(
 
     val innerSort = manager.playlistInnerSortOrder
     val sortedSongs: ImmutableList<Song> = remember(playlist.songIds, manager.libraryVersion, innerSort) {
-        val idSet = playlist.songIds.toHashSet()
-        val matched = manager.allSongs.filter { it.id in idSet }
+        val matched = playlist.songIds.mapNotNull { manager.getSongById(it) }
         when (innerSort) {
             SongSortOrder.A_TO_Z -> matched.sortedBy { it.title.lowercase(Locale.getDefault()) }
             SongSortOrder.Z_TO_A -> matched.sortedByDescending { it.title.lowercase(Locale.getDefault()) }
@@ -3432,7 +3582,7 @@ fun PlaylistDetailScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = { Text("Search in ${playlist.name}...", color = Color(0xFF64748B), fontSize = 13.5.sp) },
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MainCardShape16,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = textColor,
                         unfocusedTextColor = textColor,
@@ -3894,7 +4044,7 @@ fun FolderSongsScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = { Text("Search in $folderName...", color = Color(0xFF64748B), fontSize = 13.5.sp) },
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MainCardShape16,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = textColor,
                         unfocusedTextColor = textColor,
@@ -4144,6 +4294,7 @@ fun ManagePlaylistsDialog(
     val textColor = manager.getCurrentTextColor()
     val cardBg = manager.getCurrentSurfaceColor()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -4157,13 +4308,14 @@ fun ManagePlaylistsDialog(
     val maxSwipePx = with(density) { 126.dp.toPx() }
 
     val tempList = remember { mutableStateListOf<Playlist>() }
+    var draggingPlaylistId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(manager.customPlaylists.size) {
+        if (draggingPlaylistId != null) return@LaunchedEffect
         tempList.clear()
         tempList.addAll(manager.customPlaylists)
     }
 
-    var draggingPlaylistId by remember { mutableStateOf<String?>(null) }
     var containerHeightPx by remember { mutableFloatStateOf(0f) }
     var fingerYInList by remember { mutableFloatStateOf(0f) }
     var grabOffsetY by remember { mutableFloatStateOf(itemHeightPx / 2f) }
@@ -4203,7 +4355,7 @@ fun ManagePlaylistsDialog(
             var lastFrameTimeNanos = 0L
             val totalRampPx = (edgeZonePx + extraReachPx).coerceAtLeast(1f)
 
-            while (draggingPlaylistId != null) {
+            while (isActive && draggingPlaylistId != null) {
                 val dt = withFrameNanos { currentFrameTimeNanos ->
                     if (lastFrameTimeNanos == 0L) {
                         lastFrameTimeNanos = currentFrameTimeNanos
@@ -4291,9 +4443,9 @@ fun ManagePlaylistsDialog(
                 .imePadding()
                 .navigationBarsPadding()
                 .nestedScroll(dialogScrollInterceptor)
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(MainSheetShapeTop28)
                 .background(dialogSurface)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.5.dp, glassBorderBrush, MainSheetShapeTop28)
                 .padding(22.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -4303,7 +4455,7 @@ fun ManagePlaylistsDialog(
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(MainHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
 
@@ -4323,7 +4475,7 @@ fun ManagePlaylistsDialog(
                             onAddNew()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = MainThumbShape10,
                         modifier = Modifier.pressScale()
                     ) {
                         Text("+ New", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -4393,7 +4545,7 @@ fun ManagePlaylistsDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItemPlacement(spring(stiffness = 650f, dampingRatio = 0.90f))
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(MainCardShape14)
                             ) {
                                 if (abs(swipeOffsetX.value) > 4f) {
                                     val isRight = swipeOffsetX.value > 0f
@@ -4495,12 +4647,12 @@ fun ManagePlaylistsDialog(
                                                 }
                                             }
                                         }
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(MainCardShape14)
                                         .background(if (isBeingDragged) accent.copy(alpha = 0.12f) else cardBg)
                                         .border(
                                             width = if (isBeingDragged) 1.5.dp else 1.2.dp,
-                                            brush = if (isBeingDragged) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                                            shape = RoundedCornerShape(14.dp)
+                                            brush = if (isBeingDragged) accentBorderBrush else glassBorderBrush,
+                                            shape = MainCardShape14
                                         )
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -4570,11 +4722,11 @@ fun ManagePlaylistsDialog(
                                         scaleX = 1.04f
                                         scaleY = 1.04f
                                     }
-                                    .shadow(24.dp, RoundedCornerShape(14.dp), spotColor = accent)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .shadow(24.dp, MainCardShape14, spotColor = accent)
+                                    .clip(MainCardShape14)
                                     .background(accent.copy(alpha = 0.28f))
                                     .background(dialogSurface)
-                                    .border(1.5.dp, accent, RoundedCornerShape(14.dp))
+                                    .border(1.5.dp, accent, MainCardShape14)
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -4645,7 +4797,7 @@ fun ManagePlaylistsDialog(
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = MainChipShape12
                 ) {
                     Text("Done", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -4677,10 +4829,10 @@ private fun ManagePlaylistsStatusPills(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .shadow(12.dp, RoundedCornerShape(14.dp))
-                        .clip(RoundedCornerShape(14.dp))
+                        .shadow(12.dp, MainCardShape14)
+                        .clip(MainCardShape14)
                         .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                        .border(1.2.dp, glassBorderBrush, MainCardShape14)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -4715,10 +4867,10 @@ private fun ManagePlaylistsStatusPills(
         ) {
             Box(
                 modifier = Modifier
-                    .shadow(10.dp, RoundedCornerShape(14.dp))
-                    .clip(RoundedCornerShape(14.dp))
+                    .shadow(10.dp, MainCardShape14)
+                    .clip(MainCardShape14)
                     .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
-                    .border(1.2.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .border(1.2.dp, accent.copy(alpha = 0.6f), MainCardShape14)
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
@@ -4794,9 +4946,9 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                 .fillMaxHeight(0.84f)
                 .imePadding()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(MainSheetShapeTop28)
                 .background(dialogSurface)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.5.dp, glassBorderBrush, MainSheetShapeTop28)
                 .padding(horizontal = 22.dp, vertical = 18.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -4806,7 +4958,7 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(MainHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
 
@@ -4824,7 +4976,7 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     label = { Text("Custom Playlist Name") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MainCardShape14,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = textColor,
                         unfocusedTextColor = textColor,
@@ -4854,12 +5006,12 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     if (unpinnedFolders.isNotEmpty()) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(MainThumbShape10)
                                 .background(if (allUnpinnedSelected) accent.copy(alpha = 0.18f) else cardBg)
                                 .border(
                                     1.dp,
                                     if (allUnpinnedSelected) accentBorderBrush else glassBorderBrush,
-                                    RoundedCornerShape(10.dp)
+                                    MainThumbShape10
                                 )
                                 .clickable {
                                     manager.triggerHapticFeedback(false)
@@ -4889,7 +5041,7 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                     placeholder = { Text("Search folders...", color = Color(0xFF64748B), fontSize = 13.sp) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MainCardShape14,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = textColor,
                         unfocusedTextColor = textColor,
@@ -4939,12 +5091,12 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(MainCardShape14)
                                 .background(if (isSel) accent.copy(alpha = 0.16f) else cardBg)
                                 .border(
                                     width = if (isSel) 1.5.dp else 1.1.dp,
                                     brush = if (isSel) accentBorderBrush else glassBorderBrush,
-                                    shape = RoundedCornerShape(14.dp)
+                                    shape = MainCardShape14
                                 )
                                 .combinedClickable(
                                     onClick = {
@@ -4976,7 +5128,7 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                                     .border(1.5.dp, if (isSel) accent else Color(0xFF64748B), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                androidx.compose.animation.AnimatedVisibility(
+                                AnimatedVisibility(
                                     visible = isSel,
                                     enter = scaleIn(initialScale = 0.4f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(100)),
                                     exit = scaleOut(targetScale = 0.4f) + fadeOut(tween(80))
@@ -5004,9 +5156,9 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .graphicsLayer { alpha = 0.50f }
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(MainCardShape14)
                                     .background(cardBg)
-                                    .border(1.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                    .border(1.dp, glassBorderBrush, MainCardShape14)
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -5036,7 +5188,7 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         modifier = Modifier.weight(0.42f).height(48.dp).pressScale(),
                         colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                         border = BorderStroke(1.2.dp, glassBorderBrush),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = MainChipShape12
                     ) {
                         Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
                     }
@@ -5064,7 +5216,7 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                         },
                         enabled = canSubmit,
                         modifier = Modifier.weight(0.58f).height(48.dp).pressScale(enabled = canSubmit),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MainChipShape12,
                         colors = ButtonDefaults.buttonColors(containerColor = accent)
                     ) {
                         Text(ctaLabel, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -5088,18 +5240,20 @@ fun shimmerBrush(isDark: Boolean): Brush {
         ),
         label = "shimmerFloat"
     )
-    val shimmerColors = if (isDark) {
-        listOf(
-            Color(0xFF1E293B).copy(alpha = 0.6f),
-            Color(0xFF334155).copy(alpha = 0.25f),
-            Color(0xFF1E293B).copy(alpha = 0.6f)
-        )
-    } else {
-        listOf(
-            Color(0xFFE2E8F0).copy(alpha = 0.6f),
-            Color(0xFFF8FAFC).copy(alpha = 0.85f),
-            Color(0xFFE2E8F0).copy(alpha = 0.6f)
-        )
+    val shimmerColors = remember(isDark) {
+        if (isDark) {
+            listOf(
+                Color(0xFF1E293B).copy(alpha = 0.6f),
+                Color(0xFF334155).copy(alpha = 0.25f),
+                Color(0xFF1E293B).copy(alpha = 0.6f)
+            )
+        } else {
+            listOf(
+                Color(0xFFE2E8F0).copy(alpha = 0.6f),
+                Color(0xFFF8FAFC).copy(alpha = 0.85f),
+                Color(0xFFE2E8F0).copy(alpha = 0.6f)
+            )
+        }
     }
     return Brush.linearGradient(
         colors = shimmerColors,
@@ -5114,20 +5268,20 @@ fun ShimmerSkeletonRow(isDark: Boolean) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MainCardShape16)
             .background(if (isDark) Color(0xFF131B2E) else Color.White)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(modifier = Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)).background(brush))
+        Box(modifier = Modifier.size(46.dp).clip(MainThumbShape10).background(brush))
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Box(modifier = Modifier.fillMaxWidth(0.65f).height(14.dp).clip(RoundedCornerShape(4.dp)).background(brush))
+            Box(modifier = Modifier.fillMaxWidth(0.65f).height(14.dp).clip(MainSkeletonBarShape4).background(brush))
             Spacer(modifier = Modifier.height(6.dp))
-            Box(modifier = Modifier.fillMaxWidth(0.40f).height(10.dp).clip(RoundedCornerShape(4.dp)).background(brush))
+            Box(modifier = Modifier.fillMaxWidth(0.40f).height(10.dp).clip(MainSkeletonBarShape4).background(brush))
         }
         Spacer(modifier = Modifier.width(8.dp))
-        Box(modifier = Modifier.size(36.dp, 12.dp).clip(RoundedCornerShape(4.dp)).background(brush))
+        Box(modifier = Modifier.size(36.dp, 12.dp).clip(MainSkeletonBarShape4).background(brush))
     }
 }
 
@@ -5138,7 +5292,7 @@ fun ShimmerSkeletonGridItem(aspectRatio: Float = 1f, isDark: Boolean, isHero: Bo
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(aspectRatio)
-            .clip(RoundedCornerShape(if (isHero) 20.dp else 18.dp))
+            .clip(if (isHero) MainCardShape20 else MainCardShape18)
             .background(brush)
     )
 }
@@ -5158,6 +5312,7 @@ fun SquareAlbumOverlayCard(
 ) {
     val isPlayingThis = manager.currentSong?.id == song.id
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val glassBorderBrush = manager.getGlassBorderBrush()
 
     val cachedArt = remember(song.id) { manager.getCachedAlbumArt(song.id) }
@@ -5165,7 +5320,9 @@ fun SquareAlbumOverlayCard(
     var artRevealed by remember(song.id) { mutableStateOf(cachedArt != null) }
 
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+        if (!manager.hasConfirmedNoAlbumArt(song.id) &&
+            (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)
+        ) {
             albumArtBitmap = manager.loadAlbumArtAsync(song)
             artRevealed = true
         }
@@ -5181,12 +5338,12 @@ fun SquareAlbumOverlayCard(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(MainCardShape18)
             .background(Color(0xFF1E293B))
             .border(
                 width = if (isSelected || isPlayingThis) 2.2.dp else 1.2.dp,
-                brush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                shape = RoundedCornerShape(18.dp)
+                brush = if (isSelected || isPlayingThis) accentBorderBrush else glassBorderBrush,
+                shape = MainCardShape18
             )
             .combinedClickable(
                 onClick = { onPlay() },
@@ -5218,7 +5375,7 @@ fun SquareAlbumOverlayCard(
                     .border(1.5.dp, if (isSelected) Color.White else Color.White.copy(alpha = 0.7f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                androidx.compose.animation.AnimatedVisibility(
+                AnimatedVisibility(
                     visible = isSelected,
                     enter = scaleIn(initialScale = 0.4f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(100)),
                     exit = scaleOut(targetScale = 0.4f) + fadeOut(tween(80))
@@ -5232,11 +5389,7 @@ fun SquareAlbumOverlayCard(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color(0x88000000), Color(0xDE000000))
-                    )
-                )
+                .background(MainCardScrimBrush)
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             Row(
@@ -5286,6 +5439,7 @@ fun HeroAlbumCard(
 ) {
     val isPlayingThis = manager.currentSong?.id == song.id
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val glassBorderBrush = manager.getGlassBorderBrush()
 
     val cachedArt = remember(song.id) { manager.getCachedAlbumArt(song.id) }
@@ -5293,7 +5447,9 @@ fun HeroAlbumCard(
     var artRevealed by remember(song.id) { mutableStateOf(cachedArt != null) }
 
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+        if (!manager.hasConfirmedNoAlbumArt(song.id) &&
+            (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)
+        ) {
             albumArtBitmap = manager.loadAlbumArtAsync(song)
             artRevealed = true
         }
@@ -5309,12 +5465,12 @@ fun HeroAlbumCard(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(20.dp))
+            .clip(MainCardShape20)
             .background(Color(0xFF1E293B))
             .border(
                 width = if (isSelected || isPlayingThis) 2.5.dp else 1.2.dp,
-                brush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else glassBorderBrush,
-                shape = RoundedCornerShape(20.dp)
+                brush = if (isSelected || isPlayingThis) accentBorderBrush else glassBorderBrush,
+                shape = MainCardShape20
             )
             .combinedClickable(
                 onClick = { onPlay() },
@@ -5346,7 +5502,7 @@ fun HeroAlbumCard(
                     .border(1.5.dp, if (isSelected) Color.White else Color.White.copy(alpha = 0.7f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                androidx.compose.animation.AnimatedVisibility(
+                AnimatedVisibility(
                     visible = isSelected,
                     enter = scaleIn(initialScale = 0.4f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(100)),
                     exit = scaleOut(targetScale = 0.4f) + fadeOut(tween(80))
@@ -5360,11 +5516,7 @@ fun HeroAlbumCard(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color(0xB3000000), Color(0xF2000000))
-                    )
-                )
+                .background(MainHeroScrimBrush)
                 .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 12.dp)
         ) {
             Row(
@@ -5393,46 +5545,55 @@ fun HeroAlbumCard(
 
 @Composable
 fun GridViewModeVectorIcon(mode: GridViewMode, tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val s = 2.dp.toPx()
-        when (mode) {
-            GridViewMode.LIST -> {
-                drawLine(tint, Offset(0f, h * 0.20f), Offset(w, h * 0.20f), s)
-                drawLine(tint, Offset(0f, h * 0.50f), Offset(w, h * 0.50f), s)
-                drawLine(tint, Offset(0f, h * 0.80f), Offset(w, h * 0.80f), s)
-            }
-            GridViewMode.GRID_2 -> {
-                drawRoundRect(tint, Offset(0f, 0f), Size(w * 0.44f, h * 0.44f), CornerRadius(4f, 4f))
-                drawRoundRect(tint, Offset(w * 0.56f, 0f), Size(w * 0.44f, h * 0.44f), CornerRadius(4f, 4f))
-                drawRoundRect(tint, Offset(0f, h * 0.56f), Size(w * 0.44f, h * 0.44f), CornerRadius(4f, 4f))
-                drawRoundRect(tint, Offset(w * 0.56f, h * 0.56f), Size(w * 0.44f, h * 0.44f), CornerRadius(4f, 4f))
-            }
-            GridViewMode.GRID_3 -> {
-                val step = w / 3.4f
-                val radius = 2.5f.dp.toPx()
-                for (r in 0..2) {
-                    for (c in 0..2) {
-                        drawCircle(tint, radius, Offset(c * step + step * 0.5f, r * step + step * 0.5f))
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val s = 2.dp.toPx()
+            val c4 = CornerRadius(4f, 4f)
+            val c5 = CornerRadius(5f, 5f)
+            val r3 = 2.5f.dp.toPx()
+            val r4 = 1.8f.dp.toPx()
+
+            onDrawBehind {
+                when (mode) {
+                    GridViewMode.LIST -> {
+                        drawLine(tint, Offset(0f, h * 0.20f), Offset(w, h * 0.20f), s)
+                        drawLine(tint, Offset(0f, h * 0.50f), Offset(w, h * 0.50f), s)
+                        drawLine(tint, Offset(0f, h * 0.80f), Offset(w, h * 0.80f), s)
+                    }
+                    GridViewMode.GRID_2 -> {
+                        val sz = Size(w * 0.44f, h * 0.44f)
+                        drawRoundRect(tint, Offset(0f, 0f), sz, c4)
+                        drawRoundRect(tint, Offset(w * 0.56f, 0f), sz, c4)
+                        drawRoundRect(tint, Offset(0f, h * 0.56f), sz, c4)
+                        drawRoundRect(tint, Offset(w * 0.56f, h * 0.56f), sz, c4)
+                    }
+                    GridViewMode.GRID_3 -> {
+                        val step = w / 3.4f
+                        for (r in 0..2) {
+                            for (c in 0..2) {
+                                drawCircle(tint, r3, Offset(c * step + step * 0.5f, r * step + step * 0.5f))
+                            }
+                        }
+                    }
+                    GridViewMode.GRID_4 -> {
+                        val step = w / 4.4f
+                        for (r in 0..3) {
+                            for (c in 0..3) {
+                                drawCircle(tint, r4, Offset(c * step + step * 0.5f, r * step + step * 0.5f))
+                            }
+                        }
+                    }
+                    GridViewMode.HERO_GRID -> {
+                        val sz = Size(w * 0.46f, h)
+                        drawRoundRect(tint, Offset(0f, 0f), sz, c5)
+                        drawRoundRect(tint, Offset(w * 0.54f, 0f), sz, c5)
                     }
                 }
-            }
-            GridViewMode.GRID_4 -> {
-                val step = w / 4.4f
-                val radius = 1.8f.dp.toPx()
-                for (r in 0..3) {
-                    for (c in 0..3) {
-                        drawCircle(tint, radius, Offset(c * step + step * 0.5f, r * step + step * 0.5f))
-                    }
-                }
-            }
-            GridViewMode.HERO_GRID -> {
-                drawRoundRect(tint, Offset(0f, 0f), Size(w * 0.46f, h), CornerRadius(5f, 5f))
-                drawRoundRect(tint, Offset(w * 0.54f, 0f), Size(w * 0.46f, h), CornerRadius(5f, 5f))
             }
         }
-    }
+    )
 }
 
 // =========================================================================
@@ -5459,9 +5620,9 @@ fun GridSizeDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(MainSheetShapeTop28)
                 .background(dialogBg)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.5.dp, glassBorderBrush, MainSheetShapeTop28)
                 .padding(22.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -5471,7 +5632,7 @@ fun GridSizeDialog(
                         .padding(bottom = 6.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(MainHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
                 Text("Grid Size", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor)
@@ -5488,12 +5649,12 @@ fun GridSizeDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(MainCardShape14)
                             .background(if (isSel) accent.copy(alpha = 0.16f) else Color.Transparent)
                             .border(
                                 width = if (isSel) 1.2.dp else 0.dp,
                                 color = if (isSel) accent.copy(alpha = 0.5f) else Color.Transparent,
-                                shape = RoundedCornerShape(14.dp)
+                                shape = MainCardShape14
                             )
                             .clickable {
                                 manager.triggerHapticFeedback(false)
@@ -5521,7 +5682,7 @@ fun GridSizeDialog(
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = MainChipShape12
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -5574,9 +5735,9 @@ fun FolderColorDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(MainSheetShapeTop28)
                 .background(dialogBg)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.5.dp, glassBorderBrush, MainSheetShapeTop28)
                 .padding(22.dp)
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -5585,7 +5746,7 @@ fun FolderColorDialog(
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(MainHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
                 Text(
@@ -5600,9 +5761,9 @@ fun FolderColorDialog(
                 Box(
                     modifier = Modifier
                         .size(68.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(MainCardShape16)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp)),
+                        .border(1.2.dp, glassBorderBrush, MainCardShape16),
                     contentAlignment = Alignment.Center
                 ) {
                     GlassmorphicFolderIcon(folderColor = currentColor, modifier = Modifier.size(52.dp))
@@ -5655,7 +5816,7 @@ fun FolderColorDialog(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)))
+                                .background(MainRainbowSweepBrush)
                                 .border(2.dp, Color.White, CircleShape)
                                 .clickable { onOpenRainbowPicker() },
                             contentAlignment = Alignment.Center
@@ -5676,7 +5837,7 @@ fun FolderColorDialog(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isFolderBlacklisted) Color(0x2210B981) else Color(0x22EF4444)
                     ),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MainChipShape12,
                     modifier = Modifier.fillMaxWidth().height(46.dp).pressScale()
                 ) {
                     Text(
@@ -5692,7 +5853,7 @@ fun FolderColorDialog(
                     onClick = dismissSheet,
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MainChipShape12,
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale()
                 ) {
                     Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
@@ -5728,9 +5889,9 @@ fun FavouritePlaylistLongPressDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(MainSheetShapeTop28)
                 .background(dialogBg)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.5.dp, glassBorderBrush, MainSheetShapeTop28)
                 .padding(22.dp)
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -5739,7 +5900,7 @@ fun FavouritePlaylistLongPressDialog(
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(MainHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
                 Text(
@@ -5754,9 +5915,9 @@ fun FavouritePlaylistLongPressDialog(
                 Box(
                     modifier = Modifier
                         .size(68.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(MainCardShape16)
                         .background(cardBg)
-                        .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp)),
+                        .border(1.2.dp, glassBorderBrush, MainCardShape16),
                     contentAlignment = Alignment.Center
                 ) {
                     GlassmorphicFolderIcon(folderColor = Color(playlist.iconColorHex), modifier = Modifier.size(52.dp))
@@ -5805,7 +5966,7 @@ fun FavouritePlaylistLongPressDialog(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)))
+                                .background(MainRainbowSweepBrush)
                                 .border(2.dp, Color.White, CircleShape)
                                 .clickable { onOpenRainbowPicker() },
                             contentAlignment = Alignment.Center
@@ -5824,7 +5985,7 @@ fun FavouritePlaylistLongPressDialog(
                         dismissSheet()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0x22EF4444)),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MainChipShape12,
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale()
                 ) {
                     Text("🗑 Remove from Favourites", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
@@ -5835,7 +5996,7 @@ fun FavouritePlaylistLongPressDialog(
                     onClick = dismissSheet,
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MainChipShape12,
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale()
                 ) {
                     Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
@@ -5854,14 +6015,37 @@ fun FolderColourPickerDialog(
     onColorSelected: (Color) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val hsv = FloatArray(3)
-    android.graphics.Color.colorToHSV(initialColor.toArgb(), hsv)
-    var hue by remember { mutableFloatStateOf(hsv[0]) }
-    var sat by remember { mutableFloatStateOf(if (hsv[1] == 0f) 1f else hsv[1]) }
-    var value by remember { mutableFloatStateOf(if (hsv[2] == 0f) 1f else hsv[2]) }
-    val currentColor = remember(hue, sat, value) { Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))) }
-    val sweepColors = remember {
-        (0..360 step 30).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f))) }
+    val initialHsv = remember(initialColor) {
+        FloatArray(3).also { android.graphics.Color.colorToHSV(initialColor.toArgb(), it) }
+    }
+    var hue by remember(initialColor) { mutableFloatStateOf(initialHsv[0]) }
+    var sat by remember(initialColor) { mutableFloatStateOf(if (initialHsv[1] == 0f) 1f else initialHsv[1]) }
+    var value by remember(initialColor) { mutableFloatStateOf(if (initialHsv[2] == 0f) 1f else initialHsv[2]) }
+
+    val hsvScratch = remember { FloatArray(3) }
+    val currentColor = remember(hue, sat, value) {
+        hsvScratch[0] = hue
+        hsvScratch[1] = sat
+        hsvScratch[2] = value
+        Color(android.graphics.Color.HSVToColor(hsvScratch))
+    }
+    val pureHueColor = remember(hue) {
+        hsvScratch[0] = hue
+        hsvScratch[1] = 1f
+        hsvScratch[2] = 1f
+        Color(android.graphics.Color.HSVToColor(hsvScratch))
+    }
+    val sweepBrush = remember {
+        val sweepColors = (0..360 step 30).map {
+            Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f)))
+        }
+        Brush.sweepGradient(sweepColors)
+    }
+    val horizontalHueBrush = remember(pureHueColor) {
+        Brush.horizontalGradient(listOf(Color.White, pureHueColor))
+    }
+    val verticalDarkBrush = remember {
+        Brush.verticalGradient(listOf(Color.Transparent, Color.Black))
     }
 
     val textColor = manager.getCurrentTextColor()
@@ -5872,9 +6056,9 @@ fun FolderColourPickerDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .clip(RoundedCornerShape(28.dp))
+                .clip(MainDialogShape28)
                 .background(dialogBg)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(28.dp))
+                .border(1.5.dp, glassBorderBrush, MainDialogShape28)
                 .padding(20.dp)
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -5912,19 +6096,19 @@ fun FolderColourPickerDialog(
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val radius = size.width / 2f
                         val ringThickness = radius * 0.28f
-                        drawCircle(brush = Brush.sweepGradient(sweepColors, center), radius = radius - (ringThickness / 2f), style = Stroke(width = ringThickness))
+                        drawCircle(brush = sweepBrush, radius = radius - (ringThickness / 2f), style = Stroke(width = ringThickness))
 
                         val thumbRad = Math.toRadians(hue.toDouble())
                         val thumbDist = (radius - (ringThickness / 2f)).toDouble()
                         val thumbPos = Offset((center.x.toDouble() + (thumbDist * cos(thumbRad))).toFloat(), (center.y.toDouble() + (thumbDist * sin(thumbRad))).toFloat())
                         drawCircle(Color.White, radius = 12.dp.toPx(), center = thumbPos, style = Stroke(3.dp.toPx()))
-                        drawCircle(Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f))), radius = 9.dp.toPx(), center = thumbPos)
+                        drawCircle(pureHueColor, radius = 9.dp.toPx(), center = thumbPos)
 
                         val halfBox = (radius * 0.55f)
                         val boxTopLeft = Offset(center.x - halfBox, center.y - halfBox)
                         val boxSize = Size(halfBox * 2f, halfBox * 2f)
-                        drawRect(brush = Brush.horizontalGradient(listOf(Color.White, Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f))))), topLeft = boxTopLeft, size = boxSize)
-                        drawRect(brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black)), topLeft = boxTopLeft, size = boxSize)
+                        drawRect(brush = horizontalHueBrush, topLeft = boxTopLeft, size = boxSize)
+                        drawRect(brush = verticalDarkBrush, topLeft = boxTopLeft, size = boxSize)
                         val targetPos = Offset(boxTopLeft.x + (sat * boxSize.width), boxTopLeft.y + ((1f - value) * boxSize.height))
                         drawCircle(Color.White, radius = 8.dp.toPx(), center = targetPos, style = Stroke(2.5f.dp.toPx()))
                     }
@@ -5936,7 +6120,7 @@ fun FolderColourPickerDialog(
                         dismissDialog()
                     },
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MainChipShape12,
                     colors = ButtonDefaults.buttonColors(containerColor = currentColor)
                 ) {
                     Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
@@ -5966,9 +6150,9 @@ fun LibraryFolderSquareCard(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(MainCardShape18)
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+            .border(1.2.dp, glassBorderBrush, MainCardShape18)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -6045,7 +6229,7 @@ fun LibraryFolderSquareCard(
 }
 
 // =========================================================================
-// 📌 PLAYLIST ADD SEARCH DIALOG (Tap-Origin Sheet + LiquidGlassSegmentedBar)
+// 📌 PLAYLIST ADD SEARCH DIALOG (Live Reactive Playlist + O(1) Membership Set)
 // =========================================================================
 
 @UnstableApi
@@ -6061,6 +6245,11 @@ fun PlaylistAddSearchDialog(
     val accent = manager.accentColor
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
+    val tabLabels = remember { listOf("Search All", "By Folder", "Playlists") }
+
+    // Always resolve the live playlist so checkmarks update instantaneously on tap
+    val livePlaylist = manager.customPlaylists.find { it.id == playlist.id } ?: playlist
+    val liveSongIdSet = remember(livePlaylist.songIds) { livePlaylist.songIds.toHashSet() }
 
     val filteredSongs: ImmutableList<Song> by produceState<ImmutableList<Song>>(
         initialValue = persistentListOf(),
@@ -6105,9 +6294,9 @@ fun PlaylistAddSearchDialog(
                 .fillMaxHeight(0.85f)
                 .imePadding()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(MainSheetShapeTop28)
                 .background(dialogSurface)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.5.dp, glassBorderBrush, MainSheetShapeTop28)
                 .padding(20.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -6117,16 +6306,16 @@ fun PlaylistAddSearchDialog(
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(MainHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Add Songs to ${playlist.name}", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text("Add Songs to ${livePlaylist.name}", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = dismissSheet,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = MainBtnShape8,
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
                         modifier = Modifier.pressScale()
                     ) {
@@ -6137,7 +6326,7 @@ fun PlaylistAddSearchDialog(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 LiquidGlassSegmentedBar(
-                    items = listOf("Search All", "By Folder", "Playlists"),
+                    items = tabLabels,
                     selectedIndex = selectedTab,
                     onItemSelected = { selectedTab = it },
                     manager = manager,
@@ -6181,16 +6370,17 @@ fun PlaylistAddSearchDialog(
                                         key = { it.id },
                                         contentType = { "dialog_search_row" }
                                     ) { s ->
-                                        val isAdded = s.id in playlist.songIds
+                                        val isAdded = s.id in liveSongIdSet
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .clip(MainChipShape12)
                                                 .background(cardBg)
-                                                .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                                .border(1.2.dp, glassBorderBrush, MainChipShape12)
                                                 .clickable {
                                                     manager.triggerHapticFeedback(false)
-                                                    if (isAdded) manager.removeSongFromPlaylist(s.id, playlist) else manager.addSongToPlaylist(s.id, playlist)
+                                                    if (isAdded) manager.removeSongFromPlaylist(s.id, livePlaylist)
+                                                    else manager.addSongToPlaylist(s.id, livePlaylist)
                                                 }
                                                 .padding(12.dp),
                                             verticalAlignment = Alignment.CenterVertically
@@ -6217,9 +6407,9 @@ fun PlaylistAddSearchDialog(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(MainChipShape12)
                                             .background(cardBg)
-                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                            .border(1.2.dp, glassBorderBrush, MainChipShape12)
                                             .padding(12.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
@@ -6239,9 +6429,9 @@ fun PlaylistAddSearchDialog(
                                             onClick = {
                                                 manager.triggerHapticFeedback(true)
                                                 val folderSongIds = manager.allSongs.filter { it.folderName == folder }.map { it.id }
-                                                manager.addSongsToPlaylist(folderSongIds, playlist)
+                                                manager.addSongsToPlaylist(folderSongIds, livePlaylist)
                                             },
-                                            shape = RoundedCornerShape(8.dp),
+                                            shape = MainBtnShape8,
                                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                                             modifier = Modifier.pressScale()
                                         ) {
@@ -6252,9 +6442,9 @@ fun PlaylistAddSearchDialog(
                             }
                         }
                         else -> {
-                            val otherPlaylists: ImmutableList<Playlist> = remember(manager.customPlaylists.size, playlist.id) {
+                            val otherPlaylists: ImmutableList<Playlist> = remember(manager.customPlaylists.size, livePlaylist.id) {
                                 manager.customPlaylists
-                                    .filter { it.id != playlist.id }
+                                    .filter { it.id != livePlaylist.id }
                                     .sortedBy { it.name.lowercase(Locale.getDefault()) }
                                     .toImmutableList()
                             }
@@ -6267,9 +6457,9 @@ fun PlaylistAddSearchDialog(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(MainChipShape12)
                                             .background(cardBg)
-                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(12.dp))
+                                            .border(1.2.dp, glassBorderBrush, MainChipShape12)
                                             .padding(12.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
@@ -6282,9 +6472,9 @@ fun PlaylistAddSearchDialog(
                                         Button(
                                             onClick = {
                                                 manager.triggerHapticFeedback(true)
-                                                manager.addSongsToPlaylist(pl.songIds, playlist)
+                                                manager.addSongsToPlaylist(pl.songIds, livePlaylist)
                                             },
-                                            shape = RoundedCornerShape(8.dp),
+                                            shape = MainBtnShape8,
                                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                                             modifier = Modifier.pressScale()
                                         ) {
@@ -6567,7 +6757,7 @@ fun FilteredSongsScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = { Text("Search in $title...", color = Color(0xFF64748B), fontSize = 13.5.sp) },
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MainCardShape16,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = textColor,
                         unfocusedTextColor = textColor,
@@ -6836,9 +7026,9 @@ fun SongItemActionModal(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(MainSheetShapeTop28)
                 .background(dialogSurface)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.5.dp, glassBorderBrush, MainSheetShapeTop28)
                 .padding(22.dp)
         ) {
             Column(
@@ -6851,7 +7041,7 @@ fun SongItemActionModal(
                         .padding(bottom = 8.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(MainHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
                 Text(
@@ -6886,7 +7076,7 @@ fun SongItemActionModal(
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = MainChipShape12
                 ) {
                     Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -6900,7 +7090,7 @@ fun ModalActionRow(icon: String, title: String, color: Color, onClick: () -> Uni
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(MainChipShape12)
             .clickable { onClick() }
             .padding(vertical = 10.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -6924,9 +7114,9 @@ fun SongInfoDialog(manager: MusicManager, song: Song, isDark: Boolean, onDismiss
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(MainSheetShapeTop28)
                 .background(dialogSurface)
-                .border(1.5.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.5.dp, glassBorderBrush, MainSheetShapeTop28)
                 .padding(22.dp)
         ) {
             Column {
@@ -6936,7 +7126,7 @@ fun SongInfoDialog(manager: MusicManager, song: Song, isDark: Boolean, onDismiss
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(MainHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
                 Text("Details", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -6953,7 +7143,7 @@ fun SongInfoDialog(manager: MusicManager, song: Song, isDark: Boolean, onDismiss
                     modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = MainChipShape12
                 ) {
                     Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -6994,7 +7184,8 @@ fun BottomNavBar(
     val insetPx = with(density) { insetDp.toPx() }
     val tabWidthPx = ((deckWidthPx - (insetPx * 2f)).coerceAtLeast(1f)) / MELOVISH_NAV_TABS.size.toFloat()
 
-    val animatedPillX by animateFloatAsState(
+    // Un-delegated State<Float> read inside .offset { } so sliding the pill never recomposes the 4 tabs
+    val animatedPillXState = animateFloatAsState(
         targetValue = selectedIndex * tabWidthPx,
         animationSpec = MelovishMotion.pillSpring(),
         label = "floatingNavGlassPillX"
@@ -7003,8 +7194,6 @@ fun BottomNavBar(
     val baseScrimAlpha = (0.62f + (manager.frostedGlassOpacity * 0.34f)).coerceIn(0.56f, 0.96f)
     val deckScrim = if (isDark) Color(0xFF060913).copy(alpha = baseScrimAlpha) else Color(0xFFEFF3F8).copy(alpha = baseScrimAlpha)
     val deckDialogBg = manager.getCurrentDialogColor()
-    val deckShape = RoundedCornerShape(30.dp)
-    val pillShape = RoundedCornerShape(25.dp)
 
     val pillGradient = remember(isDark, accent) {
         Brush.verticalGradient(
@@ -7028,13 +7217,13 @@ fun BottomNavBar(
             .height(60.dp)
             .shadow(
                 elevation = 20.dp,
-                shape = deckShape,
+                shape = MainNavDeckShape30,
                 spotColor = if (isDark) Color.Black.copy(alpha = 0.85f) else accent.copy(alpha = 0.28f)
             )
-            .clip(deckShape)
+            .clip(MainNavDeckShape30)
             .background(deckScrim)
             .background(deckDialogBg)
-            .border(1.3.dp, glassBorderBrush, deckShape)
+            .border(1.3.dp, glassBorderBrush, MainNavDeckShape30)
             .onSizeChanged { deckWidthPx = it.width }
             .padding(insetDp)
     ) {
@@ -7042,12 +7231,12 @@ fun BottomNavBar(
             val pillWidthDp = with(density) { tabWidthPx.toDp() }
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(animatedPillX.roundToInt(), 0) }
+                    .offset { IntOffset(animatedPillXState.value.roundToInt(), 0) }
                     .width(pillWidthDp)
                     .fillMaxHeight()
-                    .clip(pillShape)
+                    .clip(MainNavPillShape25)
                     .background(pillGradient)
-                    .border(1.2.dp, pillRim, pillShape)
+                    .border(1.2.dp, pillRim, MainNavPillShape25)
             )
         }
 
@@ -7062,7 +7251,7 @@ fun BottomNavBar(
                     animationSpec = MelovishMotion.effectSpring(),
                     label = "navLabelColor_$key"
                 )
-                val iconScale by animateFloatAsState(
+                val iconScaleState = animateFloatAsState(
                     targetValue = if (isSel) 1.14f else 0.96f,
                     animationSpec = MelovishMotion.snappySpring(),
                     label = "navIconPop_$key"
@@ -7074,7 +7263,7 @@ fun BottomNavBar(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(pillShape)
+                        .clip(MainNavPillShape25)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -7097,8 +7286,9 @@ fun BottomNavBar(
                         text = icon,
                         fontSize = 18.sp,
                         modifier = Modifier.graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
+                            val s = iconScaleState.value
+                            scaleX = s
+                            scaleY = s
                         }
                     )
                     Text(
@@ -7127,6 +7317,9 @@ private fun CompactNavOrbButton(
     val currentIcon = MELOVISH_NAV_TABS.find { it.first == activeTab }?.third ?: "🏠"
     val baseScrimAlpha = (0.64f + (manager.frostedGlassOpacity * 0.32f)).coerceIn(0.58f, 0.96f)
     val orbScrim = if (isDark) Color(0xFF060913).copy(alpha = baseScrimAlpha) else Color(0xFFEFF3F8).copy(alpha = baseScrimAlpha)
+    val orbRimBrush = remember(isDark, accent) {
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = if (isDark) 0.55f else 0.95f), accent.copy(alpha = 0.55f)))
+    }
 
     Box(
         modifier = modifier
@@ -7136,11 +7329,7 @@ private fun CompactNavOrbButton(
             .clip(CircleShape)
             .background(orbScrim)
             .background(manager.getCurrentDialogColor())
-            .border(
-                1.4.dp,
-                Brush.verticalGradient(listOf(Color.White.copy(alpha = if (isDark) 0.55f else 0.95f), accent.copy(alpha = 0.55f))),
-                CircleShape
-            ),
+            .border(1.4.dp, orbRimBrush, CircleShape),
         contentAlignment = Alignment.Center
     ) {
         Text(text = currentIcon, fontSize = 21.sp)
@@ -7156,7 +7345,9 @@ fun RecentlyPlayedCard(song: Song, manager: MusicManager, onClick: () -> Unit) {
     var artRevealed by remember(song.id) { mutableStateOf(cachedArt != null) }
 
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+        if (!manager.hasConfirmedNoAlbumArt(song.id) &&
+            (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)
+        ) {
             albumArtBitmap = manager.loadAlbumArtAsync(song)
             artRevealed = true
         }
@@ -7172,9 +7363,9 @@ fun RecentlyPlayedCard(song: Song, manager: MusicManager, onClick: () -> Unit) {
         modifier = Modifier
             .width(116.dp)
             .height(116.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .clip(MainCardShape20)
             .background(Color(0xFF1E293B))
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(20.dp))
+            .border(1.2.dp, glassBorderBrush, MainCardShape20)
             .clickable { onClick() }
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -7195,7 +7386,7 @@ fun RecentlyPlayedCard(song: Song, manager: MusicManager, onClick: () -> Unit) {
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x88000000), Color(0xDE000000))))
+                .background(MainCardScrimBrush)
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -7205,17 +7396,25 @@ fun RecentlyPlayedCard(song: Song, manager: MusicManager, onClick: () -> Unit) {
 }
 
 @Composable
-fun LiveMechanicalGearIcon(isDark: Boolean, modifier: Modifier = Modifier) {
-    val infiniteTransition = rememberInfiniteTransition(label = "gearRotation")
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "gearAngle"
-    )
+fun LiveMechanicalGearIcon(
+    isDark: Boolean,
+    isAnimating: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val rotationState: State<Float>? = if (isAnimating) {
+        val infiniteTransition = rememberInfiniteTransition(label = "gearRotation")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 12000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "gearAngle"
+        )
+    } else {
+        null
+    }
 
     Box(
         modifier = modifier
@@ -7228,7 +7427,7 @@ fun LiveMechanicalGearIcon(isDark: Boolean, modifier: Modifier = Modifier) {
         Spacer(
             modifier = Modifier
                 .size(34.dp)
-                .graphicsLayer { rotationZ = rotation }
+                .graphicsLayer { rotationZ = rotationState?.value ?: 0f }
                 .drawWithCache {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val outerRadius = size.width / 2f
@@ -7262,15 +7461,20 @@ fun LiveMechanicalGearIcon(isDark: Boolean, modifier: Modifier = Modifier) {
                     val hubRadius = innerRingRadius * 0.32f
                     val spokeStrokeWidth = 2.5f.dp.toPx()
                     val bgColor = if (isDark) Color(0xFF0F172A) else Color(0xFFE2E8F0)
+                    val spokeEnds = Array(3) { s ->
+                        val spAngle = (s * 2.0 * Math.PI / 3.0)
+                        Offset(
+                            (center.x + cavityRadius * cos(spAngle)).toFloat(),
+                            (center.y + cavityRadius * sin(spAngle)).toFloat()
+                        )
+                    }
 
                     onDrawBehind {
                         drawPath(path, gearColor)
                         drawCircle(color = bgColor, radius = cavityRadius, center = center)
                         drawCircle(color = gearColor, radius = hubRadius, center = center)
                         for (s in 0 until 3) {
-                            val spAngle = (s * 2.0 * Math.PI / 3.0).toFloat()
-                            val spokeEnd = Offset((center.x.toDouble() + (cavityRadius * cos(spAngle.toDouble()))).toFloat(), (center.y.toDouble() + (cavityRadius * sin(spAngle.toDouble()))).toFloat())
-                            drawLine(color = gearColor, start = center, end = spokeEnd, strokeWidth = spokeStrokeWidth)
+                            drawLine(color = gearColor, start = center, end = spokeEnds[s], strokeWidth = spokeStrokeWidth)
                         }
                     }
                 }
@@ -7283,6 +7487,7 @@ fun LiveMechanicalGearIcon(isDark: Boolean, modifier: Modifier = Modifier) {
 @Composable
 fun TopBar(
     manager: MusicManager,
+    isGearAnimating: Boolean = true,
     onProfileClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onTitleClick: () -> Unit = {},
@@ -7349,6 +7554,7 @@ fun TopBar(
 
         LiveMechanicalGearIcon(
             isDark = manager.isDarkMode,
+            isAnimating = isGearAnimating,
             modifier = Modifier.bounceClick(scaleDown = 0.90f) {
                 manager.triggerHapticFeedback(false)
                 onSettingsClick()
@@ -7372,6 +7578,7 @@ fun UniversalSongRow(
 ) {
     val isPlayingThis = manager.currentSong?.id == song.id
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
 
     val textColor = if (isSelected || isPlayingThis) accent else manager.getCurrentTextColor()
     val cardBg = when {
@@ -7379,14 +7586,16 @@ fun UniversalSongRow(
         isPlayingThis -> accent.copy(alpha = 0.12f)
         else -> manager.getCurrentSurfaceColor()
     }
-    val glassBorderBrush = if (isSelected || isPlayingThis) Brush.linearGradient(listOf(accent, accent)) else manager.getGlassBorderBrush()
+    val glassBorderBrush = if (isSelected || isPlayingThis) accentBorderBrush else manager.getGlassBorderBrush()
 
     val cachedArt = remember(song.id) { manager.getCachedAlbumArt(song.id) }
     var albumArtBitmap by remember(song.id) { mutableStateOf(cachedArt) }
     var artRevealed by remember(song.id) { mutableStateOf(cachedArt != null) }
 
     LaunchedEffect(song.id) {
-        if (albumArtBitmap == null || albumArtBitmap?.isRecycled == true) {
+        if (!manager.hasConfirmedNoAlbumArt(song.id) &&
+            (albumArtBitmap == null || albumArtBitmap?.isRecycled == true)
+        ) {
             albumArtBitmap = manager.loadAlbumArtAsync(song)
             artRevealed = true
         }
@@ -7401,9 +7610,9 @@ fun UniversalSongRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MainCardShape16)
             .background(cardBg)
-            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+            .border(1.2.dp, glassBorderBrush, MainCardShape16)
             .combinedClickable(
                 onClick = { onPlay() },
                 onLongClick = { onLongClick() }
@@ -7414,7 +7623,7 @@ fun UniversalSongRow(
         Box(
             modifier = Modifier
                 .size(46.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(MainThumbShape10)
                 .background(Color(0xFF1E293B)),
             contentAlignment = Alignment.Center
         ) {
@@ -7446,7 +7655,7 @@ fun UniversalSongRow(
                     .border(1.6.dp, if (isSelected) accent else Color(0xFF64748B), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                androidx.compose.animation.AnimatedVisibility(
+                AnimatedVisibility(
                     visible = isSelected,
                     enter = scaleIn(initialScale = 0.4f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(100)),
                     exit = scaleOut(targetScale = 0.4f) + fadeOut(tween(80))

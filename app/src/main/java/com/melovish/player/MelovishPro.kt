@@ -8,7 +8,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -22,8 +21,7 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -35,7 +33,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,7 +55,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,6 +81,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -101,7 +98,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
-import coil.compose.AsyncImage
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -116,12 +112,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+// Hoisted shapes (shared across Part 1 & Part 2 — zero per-recomposition allocations)
+private val ProSheetShapeTop28 = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+private val ProDialogShape24 = RoundedCornerShape(24.dp)
+private val ProCardShape20 = RoundedCornerShape(20.dp)
+private val ProCardShape18 = RoundedCornerShape(18.dp)
+private val ProCardShape16 = RoundedCornerShape(16.dp)
+private val ProCardShape14 = RoundedCornerShape(14.dp)
+private val ProChipShape12 = RoundedCornerShape(12.dp)
+private val ProPillShape10 = RoundedCornerShape(10.dp)
+private val ProBadgeShape6 = RoundedCornerShape(6.dp)
+private val ProHandleShape3 = RoundedCornerShape(3.dp)
 
 // =========================================================================
 // 📌 1. PER-DEVICE AUTO-EQ PROFILES (MASTER + MERGED AUTO-LEARN & PER-DEVICE TOGGLE)
@@ -157,6 +163,8 @@ object PerDeviceEqManager {
     private const val KEY_PROFILES_JSON = "device_profiles_json"
     private const val PHONE_SPEAKER_KEY = "builtin::phone_speaker"
 
+    private val sanitizeDeviceKeyRegex = Regex("[^a-z0-9]+")
+
     private val speakerKeywords = listOf(
         "speaker", "soundbar", "boom", "jbl", "bose", "marshall",
         "stone", "srs-", "flip", "charge", "xtreme", "partybox",
@@ -170,7 +178,9 @@ object PerDeviceEqManager {
 
     private var prefs: SharedPreferences? = null
     private var initialized = false
+    private var persistJob: Job? = null
     @Volatile private var isApplyingProfile = false
+    @Volatile private var hasAppliedInitialDevice = false
 
     var isMasterEnabled by mutableStateOf(false)
         private set
@@ -185,6 +195,7 @@ object PerDeviceEqManager {
 
     val profiles = mutableStateListOf<DeviceEqProfile>()
 
+    @Synchronized
     fun init(context: Context) {
         if (initialized) return
         initialized = true
@@ -217,9 +228,12 @@ object PerDeviceEqManager {
         init(context)
         isMasterEnabled = enabled
         isAutoLearnEnabled = enabled
+        if (!enabled) {
+            hasAppliedInitialDevice = false
+        }
         persistAsync()
         if (enabled) {
-            onAudioOutputChanged(context, manager, showToast = true)
+            onAudioOutputChanged(context, manager, showToast = true, forceApply = true)
         }
     }
 
@@ -261,7 +275,7 @@ object PerDeviceEqManager {
                 speakerKeywords.any { low.contains(it) } ||
                 manager.effectiveAudioOutput == "Speaker"
             val cat = if (isSpeaker) AutoEqDeviceCategory.SPEAKER else AutoEqDeviceCategory.BUDS
-            val key = "bt::${low.replace(Regex("[^a-z0-9]+"), "_")}"
+            val key = "bt::${sanitizeDeviceKeyRegex.replace(low, "_")}"
             return Triple(key, friendly, cat)
         }
 
@@ -282,7 +296,7 @@ object PerDeviceEqManager {
             } else {
                 "Wired Headphones"
             }
-            val key = "wired::${friendly.lowercase(Locale.ENGLISH).replace(Regex("[^a-z0-9]+"), "_")}"
+            val key = "wired::${sanitizeDeviceKeyRegex.replace(friendly.lowercase(Locale.ENGLISH), "_")}"
             return Triple(key, friendly, AutoEqDeviceCategory.WIRED)
         }
 
@@ -291,14 +305,21 @@ object PerDeviceEqManager {
 
     /**
      * Call whenever audio routing or Bluetooth connection state changes in MusicManager.
+     * Guards against redundant EQ re-applies on same-device track changes.
      */
-    fun onAudioOutputChanged(context: Context, manager: MusicManager, showToast: Boolean = true) {
+    fun onAudioOutputChanged(
+        context: Context,
+        manager: MusicManager,
+        showToast: Boolean = true,
+        forceApply: Boolean = false
+    ) {
         init(context)
         val previousKey = activeDeviceKey
         val (newKey, newName, newCategory) = detectCurrentActiveDevice(context, manager)
+        val deviceChanged = previousKey != newKey
 
         // Merged Auto-Learn: save outgoing device's live EQ before switching away when Master is ON
-        if (isMasterEnabled && previousKey != newKey && !isApplyingProfile) {
+        if (isMasterEnabled && deviceChanged && !isApplyingProfile) {
             learnCurrentSettingsIntoDevice(previousKey, manager)
         }
 
@@ -322,8 +343,15 @@ object PerDeviceEqManager {
             profiles[existingIdx]
         }
 
-        if (isMasterEnabled && (previousKey != newKey || showToast)) {
-            applyProfileToManager(context, manager, profile, showToast = showToast && previousKey != newKey)
+        val needsInitialApply = isMasterEnabled && !hasAppliedInitialDevice
+        if (isMasterEnabled && (deviceChanged || forceApply || needsInitialApply)) {
+            hasAppliedInitialDevice = true
+            applyProfileToManager(
+                context = context,
+                manager = manager,
+                profile = profile,
+                showToast = showToast && (deviceChanged || forceApply)
+            )
         }
     }
 
@@ -352,7 +380,7 @@ object PerDeviceEqManager {
         )
         if (updated != existing) {
             profiles[idx] = updated
-            persistAsync()
+            persistAsync(debounced = true)
         }
     }
 
@@ -378,19 +406,50 @@ object PerDeviceEqManager {
         )
     }
 
-    fun updateProfile(context: Context, manager: MusicManager, updated: DeviceEqProfile, applyIfActive: Boolean = true) {
+    fun updateProfile(
+        context: Context,
+        manager: MusicManager,
+        updated: DeviceEqProfile,
+        applyIfActive: Boolean = true,
+        debouncedPersist: Boolean = false
+    ) {
         init(context)
         val normalized = updated.copy(eqEnabled = updated.isProfileEnabled)
         val idx = profiles.indexOfFirst { it.deviceKey == normalized.deviceKey }
+        val previous = if (idx != -1) profiles[idx] else null
         if (idx != -1) {
             profiles[idx] = normalized
         } else {
             profiles.add(normalized)
         }
-        persistAsync()
+        persistAsync(debounced = debouncedPersist)
 
         if (applyIfActive && isMasterEnabled && normalized.deviceKey == activeDeviceKey) {
-            applyProfileToManager(context, manager, normalized, showToast = false)
+            val onlySingleSliderChanged = previous != null &&
+                previous.isProfileEnabled == normalized.isProfileEnabled &&
+                previous.useProEq == normalized.useProEq &&
+                previous.basicPreset == normalized.basicPreset &&
+                previous.proPreset == normalized.proPreset &&
+                normalized.isProfileEnabled
+
+            if (onlySingleSliderChanged && previous != null) {
+                isApplyingProfile = true
+                try {
+                    if (previous.bassBoostPercent != normalized.bassBoostPercent) {
+                        manager.setBassBoost(normalized.bassBoostPercent)
+                    }
+                    if (previous.virtualizerPercent != normalized.virtualizerPercent) {
+                        manager.setVirtualizer(normalized.virtualizerPercent)
+                    }
+                    if (previous.proPreampDb != normalized.proPreampDb && normalized.useProEq) {
+                        AudioEffectsManager.setProPreampDb(normalized.proPreampDb)
+                    }
+                } finally {
+                    isApplyingProfile = false
+                }
+            } else {
+                applyProfileToManager(context, manager, normalized, showToast = false)
+            }
         }
     }
 
@@ -401,7 +460,7 @@ object PerDeviceEqManager {
     ): DeviceEqProfile {
         init(context)
         val clean = displayName.trim().ifBlank { "Custom Audio Device" }
-        val key = "custom::${clean.lowercase(Locale.ENGLISH).replace(Regex("[^a-z0-9]+"), "_")}_${System.currentTimeMillis() % 1000}"
+        val key = "custom::${sanitizeDeviceKeyRegex.replace(clean.lowercase(Locale.ENGLISH), "_")}_${System.currentTimeMillis() % 1000}"
         val profile = snapshotCurrentEqAsProfile(key, clean, category, isProfileEnabled = true)
         profiles.add(profile)
         persistAsync()
@@ -455,12 +514,14 @@ object PerDeviceEqManager {
         }
     }
 
-    private fun persistAsync() {
+    private fun persistAsync(debounced: Boolean = false) {
         val p = prefs ?: return
         val masterSnap = isMasterEnabled
         val learnSnap = isMasterEnabled
         val listSnap = profiles.toList()
-        ioScope.launch {
+        persistJob?.cancel()
+        persistJob = ioScope.launch {
+            if (debounced) delay(180L)
             val arr = serializeProfiles(listSnap)
             p.edit()
                 .putBoolean(KEY_MASTER_ENABLED, masterSnap)
@@ -546,7 +607,7 @@ object PerDeviceEqManager {
 }
 
 // =========================================================================
-// 📌 PER-DEVICE AUTO-EQ FROSTED BOTTOM DIALOG (LIVE 1:1 NESTED BLUR TRACKING)
+// 📌 PER-DEVICE AUTO-EQ FROSTED BOTTOM DIALOG (ZERO-JITTER SINGLE-STEP COLLAPSE)
 // =========================================================================
 
 @UnstableApi
@@ -571,6 +632,8 @@ fun PerDeviceAutoEqSheet(
     val innerBlurTracker = remember { ModalBlurTracker() }
     val basicPresets = remember { manager.standardPresetCurves.keys.toList() }
     val proPresets = remember { AudioEffectsManager.pro10BandPresets.keys.toList() }
+    val eqModeLabels = remember { listOf("Basic 5-Band", "Pro Studio 10-Band") }
+    val addCategoryLabels = remember { listOf("Buds", "Speaker", "Wired") }
 
     LaunchedEffect(Unit) {
         PerDeviceEqManager.init(context)
@@ -593,9 +656,9 @@ fun PerDeviceAutoEqSheet(
                         .fillMaxWidth()
                         .fillMaxHeight(0.86f)
                         .navigationBarsPadding()
-                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .clip(ProSheetShapeTop28)
                         .background(manager.getCurrentDialogColor())
-                        .border(1.3.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .border(1.3.dp, glassBorderBrush, ProSheetShapeTop28)
                         .padding(20.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -605,7 +668,7 @@ fun PerDeviceAutoEqSheet(
                                 .padding(bottom = 10.dp)
                                 .width(42.dp)
                                 .height(4.5.dp)
-                                .clip(RoundedCornerShape(3.dp))
+                                .clip(ProHandleShape3)
                                 .background(Color(0xFF64748B).copy(alpha = 0.45f))
                         )
 
@@ -634,7 +697,7 @@ fun PerDeviceAutoEqSheet(
                                     showAddDeviceDialog = true
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ProPillShape10,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier.height(36.dp).pressScale()
                             ) {
@@ -651,12 +714,12 @@ fun PerDeviceAutoEqSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(20.dp))
+                                        .clip(ProCardShape20)
                                         .background(cardBg)
                                         .border(
                                             width = 1.3.dp,
                                             brush = if (PerDeviceEqManager.isMasterEnabled) accentBorderBrush else glassBorderBrush,
-                                            shape = RoundedCornerShape(20.dp)
+                                            shape = ProCardShape20
                                         )
                                         .padding(16.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -709,22 +772,23 @@ fun PerDeviceAutoEqSheet(
                                 val isExpanded = expandedDeviceKey == profile.deviceKey
                                 val effectiveActive = PerDeviceEqManager.isMasterEnabled && profile.isProfileEnabled
 
+                                // No spacedBy() on outer Column: spacing lives inside AnimatedVisibility so collapse
+                                // is one continuous motion down to 0dp with zero 90%-then-snap jump.
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(18.dp))
+                                        .clip(ProCardShape18)
                                         .background(if (isActiveNow) accent.copy(alpha = 0.12f) else cardBg)
                                         .border(
                                             width = if (isActiveNow) 1.5.dp else 1.2.dp,
                                             brush = if (isActiveNow) accentBorderBrush else glassBorderBrush,
-                                            shape = RoundedCornerShape(18.dp)
+                                            shape = ProCardShape18
                                         )
                                         .clickable {
                                             manager.triggerHapticFeedback(false)
                                             expandedDeviceKey = if (isExpanded) null else profile.deviceKey
                                         }
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        .padding(14.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -735,9 +799,9 @@ fun PerDeviceAutoEqSheet(
                                             Box(
                                                 modifier = Modifier
                                                     .size(40.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clip(ProChipShape12)
                                                     .background(if (isActiveNow) accent.copy(alpha = 0.22f) else cardBg)
-                                                    .border(1.dp, if (isActiveNow) accentBorderBrush else glassBorderBrush, RoundedCornerShape(12.dp)),
+                                                    .border(1.dp, if (isActiveNow) accentBorderBrush else glassBorderBrush, ProChipShape12),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(profile.category.icon, fontSize = 19.sp)
@@ -757,7 +821,7 @@ fun PerDeviceAutoEqSheet(
                                                     if (isActiveNow) {
                                                         Box(
                                                             modifier = Modifier
-                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .clip(ProBadgeShape6)
                                                                 .background(accent)
                                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                                         ) {
@@ -803,16 +867,22 @@ fun PerDeviceAutoEqSheet(
 
                                     AnimatedVisibility(
                                         visible = isExpanded,
-                                        enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
-                                        exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                                        enter = expandVertically(
+                                            animationSpec = spring(dampingRatio = 1.0f, stiffness = 480f),
+                                            expandFrom = Alignment.Top
+                                        ) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                                        exit = shrinkVertically(
+                                            animationSpec = tween(210, easing = FastOutSlowInEasing),
+                                            shrinkTowards = Alignment.Top
+                                        ) + fadeOut(tween(140, easing = FastOutSlowInEasing))
                                     ) {
                                         Column(
-                                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                                             verticalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
                                             if (profile.isProfileEnabled) {
                                                 LiquidGlassSegmentedBar(
-                                                    items = listOf("Basic 5-Band", "Pro Studio 10-Band"),
+                                                    items = eqModeLabels,
                                                     selectedIndex = if (profile.useProEq) 1 else 0,
                                                     onItemSelected = { idx ->
                                                         PerDeviceEqManager.updateProfile(context, manager, profile.copy(useProEq = idx == 1))
@@ -831,12 +901,12 @@ fun PerDeviceAutoEqSheet(
                                                         val isSel = selectedPreset == preset
                                                         Box(
                                                             modifier = Modifier
-                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .clip(ProPillShape10)
                                                                 .background(if (isSel) accent else cardBg)
                                                                 .border(
                                                                     1.1.dp,
                                                                     if (isSel) accentBorderBrush else glassBorderBrush,
-                                                                    RoundedCornerShape(10.dp)
+                                                                    ProPillShape10
                                                                 )
                                                                 .clickable {
                                                                     manager.triggerHapticFeedback(false)
@@ -865,7 +935,12 @@ fun PerDeviceAutoEqSheet(
                                                         onValueChange = { v ->
                                                             val pct = v.roundToInt().coerceIn(0, 100)
                                                             if (pct != profile.bassBoostPercent) {
-                                                                PerDeviceEqManager.updateProfile(context, manager, profile.copy(bassBoostPercent = pct))
+                                                                PerDeviceEqManager.updateProfile(
+                                                                    context = context,
+                                                                    manager = manager,
+                                                                    updated = profile.copy(bassBoostPercent = pct),
+                                                                    debouncedPersist = true
+                                                                )
                                                             }
                                                         },
                                                         accent = accent,
@@ -885,7 +960,12 @@ fun PerDeviceAutoEqSheet(
                                                         onValueChange = { v ->
                                                             val pct = v.roundToInt().coerceIn(0, 100)
                                                             if (pct != profile.virtualizerPercent) {
-                                                                PerDeviceEqManager.updateProfile(context, manager, profile.copy(virtualizerPercent = pct))
+                                                                PerDeviceEqManager.updateProfile(
+                                                                    context = context,
+                                                                    manager = manager,
+                                                                    updated = profile.copy(virtualizerPercent = pct),
+                                                                    debouncedPersist = true
+                                                                )
                                                             }
                                                         },
                                                         accent = accent,
@@ -911,7 +991,12 @@ fun PerDeviceAutoEqSheet(
                                                             onValueChange = { v ->
                                                                 val db = (v * 2f).roundToInt() / 2f
                                                                 if (db != profile.proPreampDb) {
-                                                                    PerDeviceEqManager.updateProfile(context, manager, profile.copy(proPreampDb = db))
+                                                                    PerDeviceEqManager.updateProfile(
+                                                                        context = context,
+                                                                        manager = manager,
+                                                                        updated = profile.copy(proPreampDb = db),
+                                                                        debouncedPersist = true
+                                                                    )
                                                                 }
                                                             },
                                                             accent = accent,
@@ -940,7 +1025,7 @@ fun PerDeviceAutoEqSheet(
                                                     },
                                                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                                     border = BorderStroke(1.1.dp, glassBorderBrush),
-                                                    shape = RoundedCornerShape(10.dp),
+                                                    shape = ProPillShape10,
                                                     modifier = Modifier.weight(1f).height(40.dp).pressScale()
                                                 ) {
                                                     Text("Save Live EQ", color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
@@ -952,7 +1037,7 @@ fun PerDeviceAutoEqSheet(
                                                         PerDeviceEqManager.applyProfileToManager(context, manager, profile, showToast = true)
                                                     },
                                                     colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                                    shape = RoundedCornerShape(10.dp),
+                                                    shape = ProPillShape10,
                                                     modifier = Modifier.weight(1f).height(40.dp).pressScale()
                                                 ) {
                                                     Text("Apply Now", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
@@ -962,9 +1047,9 @@ fun PerDeviceAutoEqSheet(
                                                     Box(
                                                         modifier = Modifier
                                                             .size(40.dp)
-                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .clip(ProPillShape10)
                                                             .background(Color(0x1AEF4444))
-                                                            .border(1.dp, Color(0x55EF4444), RoundedCornerShape(10.dp))
+                                                            .border(1.dp, Color(0x55EF4444), ProPillShape10)
                                                             .bounceClick {
                                                                 manager.triggerHapticFeedback(true)
                                                                 PerDeviceEqManager.deleteProfile(context, profile.deviceKey)
@@ -987,7 +1072,7 @@ fun PerDeviceAutoEqSheet(
                             modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                             border = BorderStroke(1.2.dp, glassBorderBrush),
-                            shape = RoundedCornerShape(14.dp)
+                            shape = ProCardShape14
                         ) {
                             Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                         }
@@ -1002,9 +1087,9 @@ fun PerDeviceAutoEqSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth(0.90f)
-                            .clip(RoundedCornerShape(24.dp))
+                            .clip(ProDialogShape24)
                             .background(manager.getCurrentDialogColor())
-                            .border(1.3.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                            .border(1.3.dp, glassBorderBrush, ProDialogShape24)
                             .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
@@ -1014,7 +1099,7 @@ fun PerDeviceAutoEqSheet(
                             onValueChange = { newDeviceName = it },
                             placeholder = { Text("e.g., boAt Buds, Car Audio...", color = Color(0xFF64748B)) },
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = ProChipShape12,
                             modifier = Modifier.fillMaxWidth(),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = textColor,
@@ -1027,7 +1112,7 @@ fun PerDeviceAutoEqSheet(
                             )
                         )
                         LiquidGlassSegmentedBar(
-                            items = listOf("Buds", "Speaker", "Wired"),
+                            items = addCategoryLabels,
                             selectedIndex = when (newDeviceCategory) {
                                 AutoEqDeviceCategory.SPEAKER -> 1
                                 AutoEqDeviceCategory.WIRED -> 2
@@ -1051,7 +1136,7 @@ fun PerDeviceAutoEqSheet(
                                 modifier = Modifier.weight(1f).height(44.dp).pressScale(),
                                 colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                                 border = BorderStroke(1.2.dp, glassBorderBrush),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = ProChipShape12
                             ) {
                                 Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
                             }
@@ -1066,7 +1151,7 @@ fun PerDeviceAutoEqSheet(
                                 },
                                 modifier = Modifier.weight(1f).height(44.dp).pressScale(),
                                 colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = ProChipShape12
                             ) {
                                 Text("Add", color = Color.White, fontWeight = FontWeight.Bold)
                             }
@@ -1077,7 +1162,7 @@ fun PerDeviceAutoEqSheet(
         }
     }
 }
-// --- END OF PART 1 (Append Part 2 directly below this line) ---
+
 // =========================================================================
 // 📌 2. EXPANDED LISTENING STATS (WEEKLY / MONTHLY / YEARLY / ALL-TIME + SHARE CARD)
 // =========================================================================
@@ -1130,10 +1215,33 @@ object MelovishExtendedStatsEngine {
 
     private var prefs: SharedPreferences? = null
     private var initialized = false
+    private var persistJob: Job? = null
     private val dailySeconds = LinkedHashMap<String, Long>()
     private val monthlySeconds = LinkedHashMap<String, Long>()
     private val dailySongPlays = LinkedHashMap<String, MutableMap<Long, Int>>()
     private var dirtyTicks = 0
+
+    // Cached current day/month keys to avoid allocating Date + formatting every 1-second tick
+    private var cachedDayEndMs: Long = 0L
+    private var cachedDayKey: String = ""
+    private var cachedMonthKey: String = ""
+
+    private fun ensureCurrentDateKeys(): Pair<String, String> {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs >= cachedDayEndMs || cachedDayKey.isEmpty() || cachedMonthKey.isEmpty()) {
+            val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+            val nowDate = cal.time
+            cachedDayKey = dayFmt.get()?.format(nowDate) ?: ""
+            cachedMonthKey = monthFmt.get()?.format(nowDate) ?: ""
+            cal.set(Calendar.HOUR_OF_DAY, 0)
+            cal.set(Calendar.MINUTE, 0)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+            cachedDayEndMs = cal.timeInMillis
+        }
+        return cachedDayKey to cachedMonthKey
+    }
 
     @Synchronized
     fun init(context: Context) {
@@ -1181,9 +1289,8 @@ object MelovishExtendedStatsEngine {
     @Synchronized
     fun recordSecondTick(context: Context) {
         init(context)
-        val now = Date()
-        val dKey = dayFmt.get()?.format(now) ?: return
-        val mKey = monthFmt.get()?.format(now) ?: return
+        val (dKey, mKey) = ensureCurrentDateKeys()
+        if (dKey.isEmpty() || mKey.isEmpty()) return
 
         dailySeconds[dKey] = (dailySeconds[dKey] ?: 0L) + 1L
         monthlySeconds[mKey] = (monthlySeconds[mKey] ?: 0L) + 1L
@@ -1202,7 +1309,8 @@ object MelovishExtendedStatsEngine {
     @Synchronized
     fun recordTrackPlay(context: Context, songId: Long) {
         init(context)
-        val dKey = dayFmt.get()?.format(Date()) ?: return
+        val (dKey, _) = ensureCurrentDateKeys()
+        if (dKey.isEmpty()) return
         val map = dailySongPlays.getOrPut(dKey) { HashMap() }
         map[songId] = (map[songId] ?: 0) + 1
 
@@ -1221,14 +1329,16 @@ object MelovishExtendedStatsEngine {
         }
     }
 
+    // Must be called while holding the MelovishExtendedStatsEngine monitor
     private fun persistAsync() {
         val p = prefs ?: return
         val dSnap = HashMap(dailySeconds)
         val mSnap = HashMap(monthlySeconds)
-        val playsSnap = HashMap<String, Map<Long, Int>>()
+        val playsSnap = HashMap<String, Map<Long, Int>>(dailySongPlays.size)
         dailySongPlays.forEach { (k, v) -> playsSnap[k] = HashMap(v) }
 
-        ioScope.launch {
+        persistJob?.cancel()
+        persistJob = ioScope.launch {
             val dObj = JSONObject().apply { dSnap.forEach { (k, v) -> put(k, v) } }
             val mObj = JSONObject().apply { mSnap.forEach { (k, v) -> put(k, v) } }
             val playsObj = JSONObject().apply {
@@ -1266,7 +1376,9 @@ object MelovishExtendedStatsEngine {
             )
         }
 
-        val songById = allSongs.associateBy { it.id }
+        val songById = HashMap<Long, Song>(allSongs.size)
+        for (s in allSongs) songById[s.id] = s
+
         val chart = ArrayList<StatsChartPoint>()
         var totalSec = 0L
         val periodSongPlays = HashMap<Long, Int>()
@@ -1593,6 +1705,7 @@ object MelovishExtendedStatsEngine {
         }
     }
 
+    @Synchronized
     fun exportToJson(): JSONObject {
         val dObj = JSONObject().apply { dailySeconds.forEach { (k, v) -> put(k, v) } }
         val mObj = JSONObject().apply { monthlySeconds.forEach { (k, v) -> put(k, v) } }
@@ -1602,6 +1715,7 @@ object MelovishExtendedStatsEngine {
         }
     }
 
+    @Synchronized
     fun importFromJson(context: Context, obj: JSONObject) {
         init(context)
         obj.optJSONObject(KEY_DAILY_SEC)?.let { d ->
@@ -1644,12 +1758,17 @@ fun ListeningStatsSummaryDialog(
     var selectedPeriod by remember { mutableStateOf(initialPeriod) }
     var isSharing by remember { mutableStateOf(false) }
     val periods = remember { StatsTimePeriod.values().toList() }
+    val periodLabels = remember { periods.map { it.label } }
 
+    // Capture baseline todayListeningSec once per (period, libraryVersion) so 1-second playback ticks
+    // never re-trigger an expensive O(Songs + Artists + 365 days) summary recompute.
+    val baselineTodaySec = remember(selectedPeriod, manager.libraryVersion) {
+        ListeningStatsManager.todayListeningSec
+    }
     val summary by produceState<ListeningStatsSummary?>(
         initialValue = null,
         selectedPeriod,
-        manager.libraryVersion,
-        ListeningStatsManager.todayListeningSec
+        manager.libraryVersion
     ) {
         val songsSnap = manager.allSongs.toList()
         val artistsSnap = manager.parsedArtistsList.toList()
@@ -1666,7 +1785,10 @@ fun ListeningStatsSummaryDialog(
         mutableStateOf(topSong?.let { manager.getCachedAlbumArt(it.id) })
     }
     LaunchedEffect(topSong?.id) {
-        if (topSong != null && (topSongArt == null || topSongArt?.isRecycled == true)) {
+        if (topSong != null &&
+            !manager.hasConfirmedNoAlbumArt(topSong.id) &&
+            (topSongArt == null || topSongArt?.isRecycled == true)
+        ) {
             topSongArt = manager.loadAlbumArtAsync(topSong)
         }
     }
@@ -1678,9 +1800,9 @@ fun ListeningStatsSummaryDialog(
                 .fillMaxWidth()
                 .fillMaxHeight(0.86f)
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(ProSheetShapeTop28)
                 .background(manager.getCurrentDialogColor())
-                .border(1.3.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.3.dp, glassBorderBrush, ProSheetShapeTop28)
                 .padding(20.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -1690,7 +1812,7 @@ fun ListeningStatsSummaryDialog(
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(ProHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
 
@@ -1705,9 +1827,9 @@ fun ListeningStatsSummaryDialog(
                     }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(ProChipShape12)
                             .background(Color(0x22F59E0B))
-                            .border(1.dp, Color(0x66F59E0B), RoundedCornerShape(12.dp))
+                            .border(1.dp, Color(0x66F59E0B), ProChipShape12)
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
@@ -1722,7 +1844,7 @@ fun ListeningStatsSummaryDialog(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 LiquidGlassSegmentedBar(
-                    items = periods.map { it.label },
+                    items = periodLabels,
                     selectedIndex = periods.indexOf(selectedPeriod).coerceAtLeast(0),
                     onItemSelected = { idx -> selectedPeriod = periods[idx] },
                     manager = manager,
@@ -1749,10 +1871,10 @@ fun ListeningStatsSummaryDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            StatsHeroGlassTile(
-                                title = "Total Hours",
-                                value = ListeningStatsManager.formatDuration(activeSummary.totalListeningSec),
-                                sub = "${activeSummary.totalPlays} plays",
+                            LiveTotalHoursTile(
+                                baseSeconds = activeSummary.totalListeningSec,
+                                baselineTodaySec = baselineTodaySec,
+                                totalPlays = activeSummary.totalPlays,
                                 accent = accent,
                                 textColor = textColor,
                                 cardBg = cardBg,
@@ -1775,32 +1897,42 @@ fun ListeningStatsSummaryDialog(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(ProCardShape18)
                                     .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                    .border(1.2.dp, glassBorderBrush, ProCardShape18)
                                     .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text("Listening Activity", color = textColor, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-                                val maxSec = (activeSummary.chartPoints.maxOfOrNull { it.seconds } ?: 1L).coerceAtLeast(1L)
-                                Canvas(modifier = Modifier.fillMaxWidth().height(92.dp)) {
-                                    val pts = activeSummary.chartPoints
-                                    val slotW = size.width / pts.size.toFloat()
-                                    val barW = (slotW * 0.46f).coerceIn(8.dp.toPx(), 24.dp.toPx())
-                                    pts.forEachIndexed { idx, pt ->
-                                        val frac = (pt.seconds.toFloat() / maxSec.toFloat()).coerceIn(0.08f, 1f)
-                                        val barH = frac * (size.height - 6.dp.toPx())
-                                        val x = idx * slotW + (slotW - barW) / 2f
-                                        drawRoundRect(
-                                            brush = Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.45f))),
-                                            topLeft = Offset(x, size.height - barH),
-                                            size = Size(barW, barH),
-                                            cornerRadius = CornerRadius(barW / 2f, barW / 2f)
-                                        )
-                                    }
-                                }
+                                val pts = activeSummary.chartPoints
+                                val maxSec = remember(pts) { (pts.maxOfOrNull { it.seconds } ?: 1L).coerceAtLeast(1L) }
+                                Spacer(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(92.dp)
+                                        .drawWithCache {
+                                            val barBrush = Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.45f)))
+                                            val slotW = size.width / pts.size.toFloat()
+                                            val barW = (slotW * 0.46f).coerceIn(8.dp.toPx(), 24.dp.toPx())
+                                            val barCorner = CornerRadius(barW / 2f, barW / 2f)
+                                            val maxH = size.height - 6.dp.toPx()
+                                            onDrawBehind {
+                                                for (idx in pts.indices) {
+                                                    val frac = (pts[idx].seconds.toFloat() / maxSec.toFloat()).coerceIn(0.08f, 1f)
+                                                    val barH = frac * maxH
+                                                    val x = idx * slotW + (slotW - barW) / 2f
+                                                    drawRoundRect(
+                                                        brush = barBrush,
+                                                        topLeft = Offset(x, size.height - barH),
+                                                        size = Size(barW, barH),
+                                                        cornerRadius = barCorner
+                                                    )
+                                                }
+                                            }
+                                        }
+                                )
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-                                    activeSummary.chartPoints.forEach { pt ->
+                                    pts.forEach { pt ->
                                         Text(pt.label, color = Color(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
@@ -1811,9 +1943,9 @@ fun ListeningStatsSummaryDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(ProCardShape18)
                                     .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                    .border(1.2.dp, glassBorderBrush, ProCardShape18)
                                     .pressScale()
                                     .clickable {
                                         manager.triggerHapticFeedback(false)
@@ -1825,7 +1957,7 @@ fun ListeningStatsSummaryDialog(
                                 Box(
                                     modifier = Modifier
                                         .size(56.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(ProCardShape14)
                                         .background(Color(0xFF1E293B)),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -1870,9 +2002,9 @@ fun ListeningStatsSummaryDialog(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(ProCardShape18)
                                     .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                    .border(1.2.dp, glassBorderBrush, ProCardShape18)
                                     .padding(14.dp)
                             ) {
                                 Text("TOP ARTIST", color = accent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
@@ -1895,9 +2027,9 @@ fun ListeningStatsSummaryDialog(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(ProCardShape18)
                                     .background(cardBg)
-                                    .border(1.2.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                    .border(1.2.dp, glassBorderBrush, ProCardShape18)
                                     .padding(14.dp)
                             ) {
                                 Text("TOP FOLDER", color = accent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
@@ -1932,10 +2064,12 @@ fun ListeningStatsSummaryDialog(
                             if (isSharing) return@Button
                             isSharing = true
                             manager.triggerHapticFeedback(true)
+                            val liveDelta = (ListeningStatsManager.todayListeningSec - baselineTodaySec).coerceAtLeast(0L)
+                            val shareSummary = activeSum.copy(totalListeningSec = activeSum.totalListeningSec + liveDelta)
                             scope.launch {
                                 val uri = MelovishExtendedStatsEngine.renderAndShareStatsCard(
                                     context = context,
-                                    summary = activeSum,
+                                    summary = shareSummary,
                                     profileName = manager.profileName,
                                     accentArgb = accent.toArgb(),
                                     isDark = isDark,
@@ -1946,7 +2080,7 @@ fun ListeningStatsSummaryDialog(
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "image/png"
                                         putExtra(Intent.EXTRA_STREAM, uri)
-                                        putExtra(Intent.EXTRA_TEXT, "My Melovish ${activeSum.period.label} Listening Stats 🎵")
+                                        putExtra(Intent.EXTRA_TEXT, "My Melovish ${shareSummary.period.label} Listening Stats 🎵")
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Share Melovish Stats Card"))
@@ -1957,7 +2091,7 @@ fun ListeningStatsSummaryDialog(
                         },
                         enabled = !isSharing && summary != null,
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = ProCardShape14,
                         modifier = Modifier.weight(1.3f).height(48.dp).pressScale()
                     ) {
                         Text(
@@ -1972,7 +2106,7 @@ fun ListeningStatsSummaryDialog(
                         onClick = dismissSheet,
                         colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                         border = BorderStroke(1.2.dp, glassBorderBrush),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = ProCardShape14,
                         modifier = Modifier.weight(0.7f).height(48.dp).pressScale()
                     ) {
                         Text("Close", color = textColor, fontWeight = FontWeight.Bold)
@@ -1981,6 +2115,32 @@ fun ListeningStatsSummaryDialog(
             }
         }
     }
+}
+
+// Isolated leaf tile so 1-second listening ticks update ONLY this tile without recomputing stats
+@UnstableApi
+@Composable
+private fun LiveTotalHoursTile(
+    baseSeconds: Long,
+    baselineTodaySec: Long,
+    totalPlays: Int,
+    accent: Color,
+    textColor: Color,
+    cardBg: Color,
+    borderBrush: Brush,
+    modifier: Modifier = Modifier
+) {
+    val liveDelta = (ListeningStatsManager.todayListeningSec - baselineTodaySec).coerceAtLeast(0L)
+    StatsHeroGlassTile(
+        title = "Total Hours",
+        value = ListeningStatsManager.formatDuration(baseSeconds + liveDelta),
+        sub = "$totalPlays plays",
+        accent = accent,
+        textColor = textColor,
+        cardBg = cardBg,
+        borderBrush = borderBrush,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -1996,9 +2156,9 @@ private fun StatsHeroGlassTile(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(ProCardShape18)
             .background(cardBg)
-            .border(1.2.dp, borderBrush, RoundedCornerShape(18.dp))
+            .border(1.2.dp, borderBrush, ProCardShape18)
             .padding(14.dp)
     ) {
         Text(title, color = Color(0xFF64748B), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
@@ -2061,6 +2221,7 @@ object MelovishMultiQueueManager {
     private var initialized = false
     private var undoHideJob: Job? = null
     private var activeSwitchJob: Job? = null
+    private var persistJob: Job? = null
     @Volatile private var isInternalSwitch = false
 
     val queues = mutableStateListOf<NamedQueueSlot>()
@@ -2071,6 +2232,7 @@ object MelovishMultiQueueManager {
     var undoBannerState by mutableStateOf<QueueUndoBannerState?>(null)
         private set
 
+    @Synchronized
     fun init(context: Context) {
         if (initialized) return
         initialized = true
@@ -2184,7 +2346,7 @@ object MelovishMultiQueueManager {
                 sectionName = sectionName,
                 updatedAtMs = System.currentTimeMillis()
             )
-            persistAsync()
+            persistAsync(debounced = true)
         }
     }
 
@@ -2195,7 +2357,7 @@ object MelovishMultiQueueManager {
         while (recentQueues.size > 6) {
             recentQueues.removeAt(recentQueues.lastIndex)
         }
-        persistAsync()
+        persistAsync(debounced = true)
     }
 
     private fun showUndoBanner(banner: QueueUndoBannerState) {
@@ -2364,26 +2526,15 @@ object MelovishMultiQueueManager {
         if (slotId != activeQueueId) {
             syncActiveQueueFromManager(appContext, manager)
         }
-        val allSongsSnap = manager.allSongs.toList()
-        val liveActiveQueueSnap = if (slotId == activeQueueId && manager.playbackQueue.isNotEmpty()) {
+        val resolvedSongs = if (slotId == activeQueueId && manager.playbackQueue.isNotEmpty()) {
             manager.playbackQueue.toList()
         } else {
-            emptyList()
+            target.songIds.mapNotNull { manager.getSongById(it) }
         }
-        val startMs = System.currentTimeMillis()
 
         activeSwitchJob?.cancel()
         activeSwitchJob = switchScope.launch {
-            val resolvedSongs = if (liveActiveQueueSnap.isNotEmpty()) {
-                liveActiveQueueSnap
-            } else {
-                val byId = HashMap<Long, Song>(allSongsSnap.size)
-                for (s in allSongsSnap) byId[s.id] = s
-                target.songIds.mapNotNull { byId[it] }
-            }
-
-            val remaining = (delayMs - (System.currentTimeMillis() - startMs)).coerceAtLeast(0L)
-            if (remaining > 0L) delay(remaining)
+            if (delayMs > 0L) delay(delayMs)
 
             withContext(Dispatchers.Main.immediate) {
                 activeQueueId = target.id
@@ -2428,20 +2579,11 @@ object MelovishMultiQueueManager {
         val appContext = context.applicationContext
 
         syncActiveQueueFromManager(appContext, manager)
-        val allSongsSnap = manager.allSongs.toList()
-        val startMs = System.currentTimeMillis()
+        val resolvedSongs = target.songIds.mapNotNull { manager.getSongById(it) }
 
         activeSwitchJob?.cancel()
         activeSwitchJob = switchScope.launch {
-            val byId = HashMap<Long, Song>(allSongsSnap.size)
-            for (s in allSongsSnap) byId[s.id] = s
-            val resolvedSongs = ArrayList<Song>(target.songIds.size)
-            for (id in target.songIds) {
-                byId[id]?.let { resolvedSongs.add(it) }
-            }
-
-            val remaining = (delayMs - (System.currentTimeMillis() - startMs)).coerceAtLeast(0L)
-            if (remaining > 0L) delay(remaining)
+            if (delayMs > 0L) delay(delayMs)
 
             withContext(Dispatchers.Main.immediate) {
                 activeQueueId = target.id
@@ -2489,21 +2631,15 @@ object MelovishMultiQueueManager {
         init(context)
         val activeSlot = getActiveSlot()
         val hasCurrentSong = manager.currentSong != null
-        val allSongsSnap = if (hasCurrentSong) emptyList() else manager.allSongs.toList()
-        val startMs = System.currentTimeMillis()
+        val resolvedSongs = if (!hasCurrentSong && activeSlot != null && activeSlot.songIds.isNotEmpty()) {
+            activeSlot.songIds.mapNotNull { manager.getSongById(it) }
+        } else {
+            emptyList()
+        }
 
         activeSwitchJob?.cancel()
         activeSwitchJob = switchScope.launch {
-            val resolvedSongs = if (!hasCurrentSong && activeSlot != null && activeSlot.songIds.isNotEmpty()) {
-                val byId = HashMap<Long, Song>(allSongsSnap.size)
-                for (s in allSongsSnap) byId[s.id] = s
-                activeSlot.songIds.mapNotNull { byId[it] }
-            } else {
-                emptyList()
-            }
-
-            val remaining = (delayMs - (System.currentTimeMillis() - startMs)).coerceAtLeast(0L)
-            if (remaining > 0L) delay(remaining)
+            if (delayMs > 0L) delay(delayMs)
 
             withContext(Dispatchers.Main.immediate) {
                 onReadyOnMain()
@@ -2546,24 +2682,15 @@ object MelovishMultiQueueManager {
         val appContext = context.applicationContext
         dismissUndoBanner()
 
-        val allSongsSnap = manager.allSongs.toList()
+        val resolvedSongs = snap.songIds.mapNotNull { manager.getSongById(it) }
         val currentLiveSnap = manager.playbackQueue.toList()
         val currentLiveSection = manager.currentSectionName.ifBlank { "Previous Queue" }
         val currentLiveSongId = manager.currentSong?.id
         val currentLivePos = manager.currentPosition.coerceAtLeast(0L)
-        val startMs = System.currentTimeMillis()
 
         activeSwitchJob?.cancel()
         activeSwitchJob = switchScope.launch {
-            val byId = HashMap<Long, Song>(allSongsSnap.size)
-            for (s in allSongsSnap) byId[s.id] = s
-            val resolvedSongs = ArrayList<Song>(snap.songIds.size)
-            for (id in snap.songIds) {
-                byId[id]?.let { resolvedSongs.add(it) }
-            }
-
-            val remaining = (delayMs - (System.currentTimeMillis() - startMs)).coerceAtLeast(0L)
-            if (remaining > 0L) delay(remaining)
+            if (delayMs > 0L) delay(delayMs)
 
             withContext(Dispatchers.Main.immediate) {
                 if (resolvedSongs.isEmpty()) {
@@ -2619,12 +2746,14 @@ object MelovishMultiQueueManager {
         return true
     }
 
-    private fun persistAsync() {
+    private fun persistAsync(debounced: Boolean = false) {
         val p = prefs ?: return
         val qSnap = queues.toList()
         val rSnap = recentQueues.toList()
         val activeSnap = activeQueueId
-        ioScope.launch {
+        persistJob?.cancel()
+        persistJob = ioScope.launch {
+            if (debounced) delay(160L)
             p.edit()
                 .putString(KEY_ACTIVE_ID, activeSnap)
                 .putString(KEY_QUEUES_JSON, serializeQueues(qSnap).toString())
@@ -2792,9 +2921,9 @@ fun MultiQueueSwitcherBar(
             val count = if (isActive) manager.playbackQueue.size else slot.songIds.size
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(ProCardShape14)
                     .background(if (isActive) accent else cardBg)
-                    .border(1.1.dp, if (isActive) accentBorderBrush else glassBorderBrush, RoundedCornerShape(14.dp))
+                    .border(1.1.dp, if (isActive) accentBorderBrush else glassBorderBrush, ProCardShape14)
                     .pressScale()
                     .clickable {
                         manager.triggerHapticFeedback(false)
@@ -2836,9 +2965,9 @@ fun MultiQueueSwitcherBar(
         item(key = "mq_manage_recent_pill") {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(ProCardShape14)
                     .background(accent.copy(alpha = 0.16f))
-                    .border(1.1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .border(1.1.dp, accent.copy(alpha = 0.55f), ProCardShape14)
                     .pressScale()
                     .clickable {
                         manager.triggerHapticFeedback(false)
@@ -2861,7 +2990,7 @@ fun MultiQueueSwitcherBar(
 }
 
 // =========================================================================
-// 📌 GLOBAL QUICK QUEUES SHEET (RENAME + ADD SONGS/PLAYLISTS/FOLDERS + TRACK PICKER)
+// 📌 GLOBAL QUICK QUEUES SHEET (ZERO-JITTER COLLAPSE + RENAME + ADD CONTENT)
 // =========================================================================
 
 @UnstableApi
@@ -2890,7 +3019,6 @@ fun QuickQueuesGlobalSheet(
     var addContentSlotId by remember { mutableStateOf<String?>(null) }
 
     val innerBlurTracker = remember { ModalBlurTracker() }
-    val songsById = remember(manager.libraryVersion) { manager.allSongs.associateBy { it.id } }
 
     LaunchedEffect(Unit) {
         MelovishMultiQueueManager.init(context)
@@ -2914,9 +3042,9 @@ fun QuickQueuesGlobalSheet(
                         .fillMaxHeight(0.84f)
                         .imePadding()
                         .navigationBarsPadding()
-                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .clip(ProSheetShapeTop28)
                         .background(manager.getCurrentDialogColor())
-                        .border(1.3.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .border(1.3.dp, glassBorderBrush, ProSheetShapeTop28)
                         .padding(20.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -2926,7 +3054,7 @@ fun QuickQueuesGlobalSheet(
                                 .padding(bottom = 10.dp)
                                 .width(42.dp)
                                 .height(4.5.dp)
-                                .clip(RoundedCornerShape(3.dp))
+                                .clip(ProHandleShape3)
                                 .background(Color(0xFF64748B).copy(alpha = 0.45f))
                         )
 
@@ -2945,7 +3073,7 @@ fun QuickQueuesGlobalSheet(
                                     isCreating = !isCreating
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ProPillShape10,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier.height(36.dp).pressScale()
                             ) {
@@ -2955,16 +3083,22 @@ fun QuickQueuesGlobalSheet(
 
                         AnimatedVisibility(
                             visible = isCreating,
-                            enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(),
-                            exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut()
+                            enter = expandVertically(
+                                animationSpec = spring(dampingRatio = 1.0f, stiffness = 480f),
+                                expandFrom = Alignment.Top
+                            ) + fadeIn(tween(170, easing = FastOutSlowInEasing)),
+                            exit = shrinkVertically(
+                                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                shrinkTowards = Alignment.Top
+                            ) + fadeOut(tween(130, easing = FastOutSlowInEasing))
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 12.dp)
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(ProCardShape18)
                                     .background(cardBg)
-                                    .border(1.1.dp, glassBorderBrush, RoundedCornerShape(18.dp))
+                                    .border(1.1.dp, glassBorderBrush, ProCardShape18)
                                     .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
@@ -2973,7 +3107,7 @@ fun QuickQueuesGlobalSheet(
                                     onValueChange = { newQueueName = it },
                                     placeholder = { Text("e.g., Workout, Night Chill, Drive...", color = Color(0xFF64748B)) },
                                     singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = ProChipShape12,
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedTextColor = textColor,
@@ -3019,7 +3153,7 @@ fun QuickQueuesGlobalSheet(
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = ProChipShape12,
                                     modifier = Modifier.fillMaxWidth().height(42.dp).pressScale()
                                 ) {
                                     Text(
@@ -3050,19 +3184,19 @@ fun QuickQueuesGlobalSheet(
                                     if (isActive && manager.playbackQueue.isNotEmpty()) {
                                         manager.playbackQueue.toList()
                                     } else {
-                                        slot.songIds.mapNotNull { songsById[it] }
+                                        slot.songIds.mapNotNull { manager.getSongById(it) }
                                     }
                                 }
                                 val trackCount = slotSongs.size
 
+                                // No spacedBy() on outer Column so track-picker collapse has zero final-gap snap
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(18.dp))
+                                        .clip(ProCardShape18)
                                         .background(if (isActive) accent.copy(alpha = 0.14f) else cardBg)
-                                        .border(1.2.dp, if (isActive) accentBorderBrush else glassBorderBrush, RoundedCornerShape(18.dp))
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        .border(1.2.dp, if (isActive) accentBorderBrush else glassBorderBrush, ProCardShape18)
+                                        .padding(horizontal = 14.dp, vertical = 12.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -3115,10 +3249,10 @@ fun QuickQueuesGlobalSheet(
                                                 if (isActive) {
                                                     Box(
                                                         modifier = Modifier
-                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .clip(ProBadgeShape6)
                                                             .background(if (isActivelyPlaying) accent else accent.copy(alpha = 0.18f))
                                                             .then(
-                                                                if (!isActivelyPlaying) Modifier.border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                                                if (!isActivelyPlaying) Modifier.border(1.dp, accent.copy(alpha = 0.55f), ProBadgeShape6)
                                                                 else Modifier
                                                             )
                                                             .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -3151,9 +3285,9 @@ fun QuickQueuesGlobalSheet(
                                             Box(
                                                 modifier = Modifier
                                                     .height(32.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(ProPillShape10)
                                                     .background(accent.copy(alpha = 0.20f))
-                                                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                                    .border(1.dp, accent.copy(alpha = 0.55f), ProPillShape10)
                                                     .bounceClick {
                                                         manager.triggerHapticFeedback(false)
                                                         addContentSlotId = slot.id
@@ -3216,12 +3350,13 @@ fun QuickQueuesGlobalSheet(
 
                                     // Expandable Song Picker Pill inside every non-empty queue card
                                     if (trackCount > 0) {
+                                        Spacer(modifier = Modifier.height(10.dp))
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .clip(ProPillShape10)
                                                 .background(if (isExpanded) accent.copy(alpha = 0.14f) else cardBg.copy(alpha = 0.72f))
-                                                .border(1.dp, if (isExpanded) accentBorderBrush else glassBorderBrush, RoundedCornerShape(10.dp))
+                                                .border(1.dp, if (isExpanded) accentBorderBrush else glassBorderBrush, ProPillShape10)
                                                 .clickable {
                                                     manager.triggerHapticFeedback(false)
                                                     expandedQueueSlotId = if (isExpanded) null else slot.id
@@ -3247,11 +3382,17 @@ fun QuickQueuesGlobalSheet(
 
                                     AnimatedVisibility(
                                         visible = isExpanded && slotSongs.isNotEmpty(),
-                                        enter = expandVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeIn(tween(130)),
-                                        exit = shrinkVertically(animationSpec = MelovishMotion.intSizeSpring()) + fadeOut(tween(100))
+                                        enter = expandVertically(
+                                            animationSpec = spring(dampingRatio = 1.0f, stiffness = 480f),
+                                            expandFrom = Alignment.Top
+                                        ) + fadeIn(tween(160, easing = FastOutSlowInEasing)),
+                                        exit = shrinkVertically(
+                                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                            shrinkTowards = Alignment.Top
+                                        ) + fadeOut(tween(130, easing = FastOutSlowInEasing))
                                     ) {
                                         Column(
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             slotSongs.take(15).forEachIndexed { idx, song ->
@@ -3259,12 +3400,12 @@ fun QuickQueuesGlobalSheet(
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clip(ProChipShape12)
                                                         .background(if (isThisSongNow) accent.copy(alpha = 0.22f) else cardBg)
                                                         .border(
                                                             1.dp,
                                                             if (isThisSongNow) accentBorderBrush else glassBorderBrush,
-                                                            RoundedCornerShape(12.dp)
+                                                            ProChipShape12
                                                         )
                                                         .pressScale()
                                                         .clickable {
@@ -3353,9 +3494,9 @@ fun QuickQueuesGlobalSheet(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
+                                            .clip(ProCardShape16)
                                             .background(cardBg)
-                                            .border(1.1.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                            .border(1.1.dp, glassBorderBrush, ProCardShape16)
                                             .padding(18.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -3372,9 +3513,9 @@ fun QuickQueuesGlobalSheet(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
+                                            .clip(ProCardShape16)
                                             .background(cardBg)
-                                            .border(1.2.dp, glassBorderBrush, RoundedCornerShape(16.dp))
+                                            .border(1.2.dp, glassBorderBrush, ProCardShape16)
                                             .pressScale()
                                             .clickable {
                                                 if (isActionPending) return@clickable
@@ -3413,7 +3554,7 @@ fun QuickQueuesGlobalSheet(
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .clip(ProPillShape10)
                                                 .background(accent)
                                                 .padding(horizontal = 11.dp, vertical = 6.dp)
                                         ) {
@@ -3430,7 +3571,7 @@ fun QuickQueuesGlobalSheet(
                             modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(),
                             colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                             border = BorderStroke(1.2.dp, glassBorderBrush),
-                            shape = RoundedCornerShape(14.dp)
+                            shape = ProCardShape14
                         ) {
                             Text("Close", color = textColor, fontWeight = FontWeight.Bold)
                         }
@@ -3493,9 +3634,9 @@ private fun QueueRenameDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.90f)
-                .clip(RoundedCornerShape(24.dp))
+                .clip(ProDialogShape24)
                 .background(manager.getCurrentDialogColor())
-                .border(1.4.dp, glassBorderBrush, RoundedCornerShape(24.dp))
+                .border(1.4.dp, glassBorderBrush, ProDialogShape24)
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -3505,7 +3646,7 @@ private fun QueueRenameDialog(
                 onValueChange = { draftName = it },
                 placeholder = { Text("Enter queue name...", color = Color(0xFF64748B)) },
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
+                shape = ProChipShape12,
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = textColor,
@@ -3526,7 +3667,7 @@ private fun QueueRenameDialog(
                     modifier = Modifier.weight(1f).height(46.dp).pressScale(),
                     colors = ButtonDefaults.buttonColors(containerColor = cardBg),
                     border = BorderStroke(1.2.dp, glassBorderBrush),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = ProChipShape12
                 ) {
                     Text("Cancel", color = textColor, fontWeight = FontWeight.Bold)
                 }
@@ -3541,7 +3682,7 @@ private fun QueueRenameDialog(
                     enabled = draftName.isNotBlank(),
                     modifier = Modifier.weight(1f).height(46.dp).pressScale(enabled = draftName.isNotBlank()),
                     colors = ButtonDefaults.buttonColors(containerColor = accent),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = ProChipShape12
                 ) {
                     Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
                 }
@@ -3567,6 +3708,7 @@ private fun QueueAddContentSheet(
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
     val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val tabLabels = remember { listOf("Songs", "Playlists", "Folders") }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -3620,9 +3762,9 @@ private fun QueueAddContentSheet(
                 .fillMaxHeight(0.86f)
                 .imePadding()
                 .navigationBarsPadding()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clip(ProSheetShapeTop28)
                 .background(manager.getCurrentDialogColor())
-                .border(1.4.dp, glassBorderBrush, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(1.4.dp, glassBorderBrush, ProSheetShapeTop28)
                 .padding(20.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -3632,7 +3774,7 @@ private fun QueueAddContentSheet(
                         .padding(bottom = 10.dp)
                         .width(42.dp)
                         .height(4.5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(ProHandleShape3)
                         .background(Color(0xFF64748B).copy(alpha = 0.45f))
                 )
 
@@ -3659,7 +3801,7 @@ private fun QueueAddContentSheet(
                     }
                     Button(
                         onClick = dismissSheet,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ProPillShape10,
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
                         modifier = Modifier.height(36.dp).pressScale()
                     ) {
@@ -3670,7 +3812,7 @@ private fun QueueAddContentSheet(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 LiquidGlassSegmentedBar(
-                    items = listOf("Songs", "Playlists", "Folders"),
+                    items = tabLabels,
                     selectedIndex = selectedTab,
                     onItemSelected = { selectedTab = it },
                     manager = manager,
@@ -3695,7 +3837,7 @@ private fun QueueAddContentSheet(
                                     onValueChange = { searchQuery = it },
                                     placeholder = { Text("Search songs or artists...", color = Color(0xFF64748B), fontSize = 13.sp) },
                                     singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = ProCardShape14,
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedTextColor = textColor,
@@ -3735,12 +3877,12 @@ private fun QueueAddContentSheet(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(14.dp))
+                                                .clip(ProCardShape14)
                                                 .background(if (isInQueue) accent.copy(alpha = 0.14f) else cardBg)
                                                 .border(
                                                     1.1.dp,
                                                     if (isInQueue) accentBorderBrush else glassBorderBrush,
-                                                    RoundedCornerShape(14.dp)
+                                                    ProCardShape14
                                                 )
                                                 .clickable {
                                                     manager.triggerHapticFeedback(false)
@@ -3804,9 +3946,9 @@ private fun QueueAddContentSheet(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(14.dp))
+                                                .clip(ProCardShape14)
                                                 .background(cardBg)
-                                                .border(1.1.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                                .border(1.1.dp, glassBorderBrush, ProCardShape14)
                                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
@@ -3822,8 +3964,7 @@ private fun QueueAddContentSheet(
                                             Button(
                                                 onClick = {
                                                     manager.triggerHapticFeedback(true)
-                                                    val idSet = pl.songIds.toHashSet()
-                                                    val plSongs = manager.allSongs.filter { it.id in idSet }
+                                                    val plSongs = pl.songIds.mapNotNull { manager.getSongById(it) }
                                                     val added = MelovishMultiQueueManager.addSongsToQueueSlot(context, manager, slot.id, plSongs)
                                                     Toast.makeText(
                                                         context,
@@ -3831,7 +3972,7 @@ private fun QueueAddContentSheet(
                                                         Toast.LENGTH_SHORT
                                                     ).show()
                                                 },
-                                                shape = RoundedCornerShape(10.dp),
+                                                shape = ProPillShape10,
                                                 colors = ButtonDefaults.buttonColors(containerColor = accent),
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                                 modifier = Modifier.height(34.dp).pressScale()
@@ -3856,9 +3997,9 @@ private fun QueueAddContentSheet(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .clip(ProCardShape14)
                                             .background(cardBg)
-                                            .border(1.1.dp, glassBorderBrush, RoundedCornerShape(14.dp))
+                                            .border(1.1.dp, glassBorderBrush, ProCardShape14)
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
@@ -3882,7 +4023,7 @@ private fun QueueAddContentSheet(
                                                     Toast.LENGTH_SHORT
                                                 ).show()
                                             },
-                                            shape = RoundedCornerShape(10.dp),
+                                            shape = ProPillShape10,
                                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                             modifier = Modifier.height(34.dp).pressScale()
@@ -3926,10 +4067,10 @@ fun QueueUndoFloatingPill(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .shadow(16.dp, RoundedCornerShape(20.dp), spotColor = accent.copy(alpha = 0.35f))
-                    .clip(RoundedCornerShape(20.dp))
+                    .shadow(16.dp, ProCardShape20, spotColor = accent.copy(alpha = 0.35f))
+                    .clip(ProCardShape20)
                     .background(if (isDark) Color(0xEE0F172A) else Color(0xEE1E293B))
-                    .border(1.2.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
+                    .border(1.2.dp, accent.copy(alpha = 0.65f), ProCardShape20)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -3954,7 +4095,7 @@ fun QueueUndoFloatingPill(
                 Spacer(modifier = Modifier.width(10.dp))
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(ProPillShape10)
                         .background(accent)
                         .bounceClick {
                             manager.triggerHapticFeedback(true)

@@ -30,7 +30,11 @@ data class Song(
     val replayGainAlbumDb: Float = 0.0f
 ) {
     val isHiRes: Boolean
-        get() = sampleRateHz >= 96000 || bitDepth >= 24 || audioFormat.equals("DSD", ignoreCase = true)
+        get() = sampleRateHz >= 88200 ||
+            bitDepth >= 24 ||
+            audioFormat.equals("DSD", ignoreCase = true) ||
+            audioFormat.equals("DSF", ignoreCase = true) ||
+            audioFormat.equals("DFF", ignoreCase = true)
 }
 
 @Immutable
@@ -152,7 +156,8 @@ val EQUALIZER_32_BANDS: ImmutableList<String> = persistentListOf(
  * Avoids java.util.Formatter allocations in 120Hz lists and playback progress ticks.
  */
 fun formatTime(ms: Long): String {
-    val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
+    if (ms < 1000L) return "00:00"
+    val totalSeconds = ms / 1000L
     val hours = totalSeconds / 3600L
     val minutes = (totalSeconds % 3600L) / 60L
     val seconds = totalSeconds % 60L
@@ -171,7 +176,7 @@ fun formatTime(ms: Long): String {
 }
 
 /**
- * Allocation-light adaptive file size formatter.
+ * Allocation-light adaptive file size formatter with clean unit-boundary promotion.
  * Automatically displays GB (>= 1024 MB), MB (>= 1 MB), KB (>= 1 KB), or B without Formatter regex parsing.
  */
 fun formatFileSize(bytes: Long): String {
@@ -195,6 +200,7 @@ fun formatFileSize(bytes: Long): String {
         }
         bytes >= 1_048_576L -> {
             val scaled = ((bytes * 10.0) / mega).roundToLong()
+            if (scaled >= 10240L) return "1.00 GB"
             buildString(10) {
                 append(scaled / 10L)
                 append('.')
@@ -204,6 +210,7 @@ fun formatFileSize(bytes: Long): String {
         }
         bytes >= 1024L -> {
             val scaled = ((bytes * 10.0) / kilo).roundToLong()
+            if (scaled >= 10240L) return "1.0 MB"
             buildString(10) {
                 append(scaled / 10L)
                 append('.')

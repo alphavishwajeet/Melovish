@@ -12,13 +12,13 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -33,6 +33,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +58,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteOrder
@@ -75,6 +79,7 @@ object WaveformCacheEngine {
 
     private val memoryCache = LruCache<Long, FloatArray>(MAX_RAM_ENTRIES)
     private val inFlightExtractions = ConcurrentHashMap<Long, Deferred<FloatArray>>()
+    private val decodeSemaphore = Semaphore(2)
     private val ioExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         if (throwable !is CancellationException && BuildConfig.DEBUG) {
             throwable.printStackTrace()
@@ -197,10 +202,13 @@ object WaveformCacheEngine {
         val deferred = inFlightExtractions.computeIfAbsent(song.id) {
             engineScope.async {
                 try {
-                    val realBars = extractFastSeek(appContext, song) { isActive }
-                        ?.takeIf { hasValidDynamicRange(it) }
-                        ?: extractLinearSequential(appContext, song) { isActive }
-                            ?.takeIf { hasValidDynamicRange(it) }
+                    val realBars = decodeSemaphore.withPermit {
+                        getCachedInstant(appContext, song.id)
+                            ?: extractFastSeek(appContext, song) { isActive }
+                                ?.takeIf { hasValidDynamicRange(it) }
+                            ?: extractLinearSequential(appContext, song) { isActive }
+                                ?.takeIf { hasValidDynamicRange(it) }
+                    }
 
                     if (realBars != null) {
                         memoryCache.put(song.id, realBars)
@@ -269,6 +277,7 @@ object WaveformCacheEngine {
 
     /**
      * Pass 1: Fast 96-point burst seek sampling (~150-250 ms on well-indexed files).
+     * Uses direct indexed ByteBuffer reads (zero per-buffer wrapper allocations).
      */
     private fun extractFastSeek(
         context: Context,
@@ -338,15 +347,16 @@ object WaveformCacheEngine {
                             attempts++
                             val outBuf = codec.getOutputBuffer(outIdx)
                             if (outBuf != null && bufferInfo.size >= 4) {
-                                outBuf.position(bufferInfo.offset)
-                                outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                val slice = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
+                                val baseOffset = bufferInfo.offset.coerceAtLeast(0)
+                                val availBytes = (outBuf.capacity() - baseOffset)
+                                    .coerceAtMost(bufferInfo.size)
+                                    .coerceAtLeast(0)
+                                outBuf.order(ByteOrder.LITTLE_ENDIAN)
                                 if (isFloatPcm) {
-                                    val floatBuf = slice.asFloatBuffer()
-                                    val limit = floatBuf.remaining().coerceAtMost(1024)
+                                    val limit = (availBytes ushr 2).coerceAtMost(1024)
                                     var idx = 0
                                     while (idx < limit) {
-                                        val s = floatBuf.get(idx).toDouble()
+                                        val s = outBuf.getFloat(baseOffset + (idx shl 2)).toDouble()
                                         if (s.isFinite()) {
                                             sumSq += s * s
                                             sampleCount++
@@ -354,11 +364,10 @@ object WaveformCacheEngine {
                                         idx += 4
                                     }
                                 } else {
-                                    val shortBuf = slice.asShortBuffer()
-                                    val limit = shortBuf.remaining().coerceAtMost(1024)
+                                    val limit = (availBytes ushr 1).coerceAtMost(1024)
                                     var idx = 0
                                     while (idx < limit) {
-                                        val s = shortBuf.get(idx) / 32768.0
+                                        val s = outBuf.getShort(baseOffset + (idx shl 1)) / 32768.0
                                         sumSq += s * s
                                         sampleCount++
                                         idx += 4
@@ -457,19 +466,20 @@ object WaveformCacheEngine {
                         if (outBuf != null && bufferInfo.size >= 4) {
                             val pts = bufferInfo.presentationTimeUs.coerceAtLeast(0L)
                             val bucket = ((pts * BAR_COUNT) / durationUs).toInt().coerceIn(0, BAR_COUNT - 1)
+                            val baseOffset = bufferInfo.offset.coerceAtLeast(0)
+                            val availBytes = (outBuf.capacity() - baseOffset)
+                                .coerceAtMost(bufferInfo.size)
+                                .coerceAtLeast(0)
+                            outBuf.order(ByteOrder.LITTLE_ENDIAN)
 
-                            outBuf.position(bufferInfo.offset)
-                            outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                            val slice = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
                             var localSum = 0.0
                             var localCount = 0
 
                             if (isFloatPcm) {
-                                val floatBuf = slice.asFloatBuffer()
-                                val limit = floatBuf.remaining()
+                                val limit = availBytes ushr 2
                                 var idx = 0
                                 while (idx < limit) {
-                                    val s = floatBuf.get(idx).toDouble()
+                                    val s = outBuf.getFloat(baseOffset + (idx shl 2)).toDouble()
                                     if (s.isFinite()) {
                                         localSum += s * s
                                         localCount++
@@ -477,11 +487,10 @@ object WaveformCacheEngine {
                                     idx += 12
                                 }
                             } else {
-                                val shortBuf = slice.asShortBuffer()
-                                val limit = shortBuf.remaining()
+                                val limit = availBytes ushr 1
                                 var idx = 0
                                 while (idx < limit) {
-                                    val s = shortBuf.get(idx) / 32768.0
+                                    val s = outBuf.getShort(baseOffset + (idx shl 1)) / 32768.0
                                     localSum += s * s
                                     localCount++
                                     idx += 12
@@ -571,21 +580,26 @@ fun MelovishPlayerScrubber(
 ) {
     val context = LocalContext.current
     var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
+    val dragFractionState = remember { mutableFloatStateOf(0f) }
     val currentOnSeek by rememberUpdatedState(onSeek)
+    val latestPosMsState = rememberUpdatedState(currentPositionMs)
+    val latestDurationState = rememberUpdatedState(durationMs.coerceAtLeast(1L))
+    val latestLoopStartState = rememberUpdatedState(loopStartMs)
+    val latestLoopEndState = rememberUpdatedState(loopEndMs)
+    val latestAbActiveState = rememberUpdatedState(isAbLoopActive)
 
     // Pure RAM-only check on frame 1 (zero disk I/O on Main thread); disk + decode runs on Dispatchers.IO
     val initialRamCached = remember(song.id) { WaveformCacheEngine.getCachedFromRam(song.id) }
-    var waveformBars by remember(song.id) { mutableStateOf(initialRamCached) }
+    val waveformBarsState = remember(song.id) { mutableStateOf(initialRamCached) }
 
     LaunchedEffect(song.id, isWaveformEnabled) {
-        if (isWaveformEnabled && waveformBars == null) {
-            waveformBars = WaveformCacheEngine.getOrExtractWaveform(context, song)
+        if (isWaveformEnabled && waveformBarsState.value == null) {
+            waveformBarsState.value = WaveformCacheEngine.getOrExtractWaveform(context, song)
         }
     }
 
-    val barRevealProgress by animateFloatAsState(
-        targetValue = if (waveformBars != null) 1f else 0f,
+    val barRevealProgressState = animateFloatAsState(
+        targetValue = if (waveformBarsState.value != null) 1f else 0f,
         animationSpec = tween(
             durationMillis = if (initialRamCached != null) 0 else 220,
             easing = FastOutSlowInEasing
@@ -594,9 +608,6 @@ fun MelovishPlayerScrubber(
     )
 
     val maxDuration = durationMs.coerceAtLeast(1L)
-    val playbackFraction = (currentPositionMs.toFloat() / maxDuration.toFloat()).coerceIn(0f, 1f)
-    val currentFraction = if (isDragging) dragFraction else playbackFraction
-    val displayPos = if (isDragging) (dragFraction * maxDuration).toLong() else currentPositionMs
     val inactiveTrackColor = if (isDark) Color(0x5594A3B8) else Color(0x6664748B)
 
     // 3D Liquid Glass Playhead:
@@ -613,12 +624,12 @@ fun MelovishPlayerScrubber(
         if (isDragging) 15.dp else 11.dp
     }
 
-    val playheadWidth by animateDpAsState(
+    val playheadWidthState = animateDpAsState(
         targetValue = targetPlayheadW,
         animationSpec = spring(stiffness = 600f, dampingRatio = 0.78f),
         label = "glassPlayheadW"
     )
-    val playheadHeight by animateDpAsState(
+    val playheadHeightState = animateDpAsState(
         targetValue = targetPlayheadH,
         animationSpec = spring(stiffness = 600f, dampingRatio = 0.78f),
         label = "glassPlayheadH"
@@ -655,7 +666,7 @@ fun MelovishPlayerScrubber(
                                 if (!change.pressed) {
                                     if (isDraggingHorizontal) {
                                         isDragging = false
-                                        currentOnSeek((dragFraction * maxDuration).toLong())
+                                        currentOnSeek((dragFractionState.floatValue * maxDuration).toLong())
                                     } else if (!cancelledByVerticalScroll && !change.isConsumed) {
                                         val tapFrac = ((change.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
                                         currentOnSeek((tapFrac * maxDuration).toLong())
@@ -676,11 +687,11 @@ fun MelovishPlayerScrubber(
                                         isDraggingHorizontal = true
                                         isDragging = true
                                         change.consume()
-                                        dragFraction = ((change.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
+                                        dragFractionState.floatValue = ((change.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
                                     }
                                 } else {
                                     change.consume()
-                                    dragFraction = ((change.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
+                                    dragFractionState.floatValue = ((change.position.x - trackStart) / trackWidth).coerceIn(0f, 1f)
                                 }
                             }
                         } finally {
@@ -690,196 +701,265 @@ fun MelovishPlayerScrubber(
                 },
             contentAlignment = Alignment.Center
         ) {
-            Canvas(
+            Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(scrubberHeight)
-            ) {
-                val centerY = size.height / 2f
-                val padPx = trackPadDp.toPx()
-                val trackStart = padPx
-                val trackEnd = size.width - padPx
-                val trackWidth = (trackEnd - trackStart).coerceAtLeast(1f)
-                val thumbX = trackStart + currentFraction * trackWidth
+                    .drawWithCache {
+                        val centerY = size.height / 2f
+                        val padPx = trackPadDp.toPx()
+                        val trackStart = padPx
+                        val trackEnd = size.width - padPx
+                        val trackWidth = (trackEnd - trackStart).coerceAtLeast(1f)
 
-                // 1. A-B Loop Tinted Slice Overlay
-                val aFrac = loopStartMs?.let { (it.toFloat() / maxDuration.toFloat()).coerceIn(0f, 1f) }
-                val bFrac = loopEndMs?.let { (it.toFloat() / maxDuration.toFloat()).coerceIn(0f, 1f) }
+                        val loopCorner = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                        val loopInsetTop = 4.dp.toPx()
+                        val loopHeight = size.height - 8.dp.toPx()
+                        val pinInsetY = 2.dp.toPx()
+                        val pinStrokeW = 2.dp.toPx()
+                        val pinDotRadius = 3.2.dp.toPx()
+                        val pinDotY = 3.5.dp.toPx()
 
-                if (aFrac != null && bFrac != null && bFrac > aFrac) {
-                    val ax = trackStart + aFrac * trackWidth
-                    val bx = trackStart + bFrac * trackWidth
-                    drawRoundRect(
-                        color = accentColor.copy(alpha = if (isAbLoopActive) 0.24f else 0.12f),
-                        topLeft = Offset(ax, 4.dp.toPx()),
-                        size = Size((bx - ax).coerceAtLeast(2f), size.height - 8.dp.toPx()),
-                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
-                    )
-                }
+                        val lineStrokeW = 4.dp.toPx()
+                        val minBarH = 4.dp.toPx()
+                        val maxBarH = size.height - 10.dp.toPx()
+                        val minBarW = 1.8.dp.toPx()
+                        val maxBarW = 3.2.dp.toPx()
 
-                // 2. Waveform Bars OR Classic Line Bar
-                if (isWaveformEnabled) {
-                    val bars = waveformBars
-                    val count = bars?.size ?: WaveformCacheEngine.BAR_COUNT
-                    val slotWidth = trackWidth / count.toFloat()
-                    val barWidth = (slotWidth * 0.56f).coerceIn(1.8.dp.toPx(), 3.2.dp.toPx())
-                    val minBarH = 4.dp.toPx()
-                    val maxBarH = size.height - 10.dp.toPx()
+                        // Playhead geometry & brushes cached across all 120ms ticks & steady-state drags
+                        val pw = playheadWidthState.value.toPx()
+                        val ph = playheadHeightState.value.toPx()
+                        val pillRadius = minOf(pw, ph) / 2f
+                        val pillCorner = CornerRadius(pillRadius, pillRadius)
+                        val pillSize = Size(pw, ph)
+                        val shadowOffsetY = 1.8.dp.toPx()
+                        val shadowColor = Color.Black.copy(alpha = if (isDragging) 0.32f else 0.20f)
+                        val waveSpecTop = 3.5.dp.toPx()
+                        val specStrokeW = 1.4.dp.toPx()
+                        val waveSpecColor = Color.White.copy(alpha = 0.72f)
+                        val lineSpecColor = Color.White.copy(alpha = 0.78f)
+                        val borderStroke = Stroke(width = 1.3.dp.toPx())
 
-                    for (i in 0 until count) {
-                        val targetBarH = if (bars != null) {
-                            (bars[i] * maxBarH).coerceAtLeast(minBarH)
-                        } else {
-                            minBarH
+                        val glassFill = Brush.verticalGradient(
+                            colors = if (isDark) {
+                                listOf(
+                                    Color.White.copy(alpha = if (isDragging) 0.42f else 0.34f),
+                                    accentColor.copy(alpha = if (isDragging) 0.28f else 0.20f),
+                                    Color.White.copy(alpha = if (isDragging) 0.24f else 0.18f)
+                                )
+                            } else {
+                                listOf(
+                                    Color.White.copy(alpha = if (isDragging) 0.78f else 0.68f),
+                                    accentColor.copy(alpha = if (isDragging) 0.24f else 0.18f),
+                                    Color.White.copy(alpha = if (isDragging) 0.52f else 0.42f)
+                                )
+                            },
+                            startY = 0f,
+                            endY = ph
+                        )
+                        val glassBorder = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.92f),
+                                accentColor.copy(alpha = 0.55f),
+                                Color.White.copy(alpha = 0.38f)
+                            ),
+                            startY = 0f,
+                            endY = ph
+                        )
+
+                        val activeLoopColor = accentColor.copy(alpha = 0.24f)
+                        val inactiveLoopColor = accentColor.copy(alpha = 0.12f)
+
+                        onDrawBehind {
+                            val dur = latestDurationState.value
+                            val currentFraction = if (isDragging) {
+                                dragFractionState.floatValue
+                            } else {
+                                (latestPosMsState.value.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                            }
+                            val thumbX = trackStart + currentFraction * trackWidth
+
+                            // 1. A-B Loop Tinted Slice Overlay
+                            val aMs = latestLoopStartState.value
+                            val bMs = latestLoopEndState.value
+                            val aFrac = aMs?.let { (it.toFloat() / dur.toFloat()).coerceIn(0f, 1f) }
+                            val bFrac = bMs?.let { (it.toFloat() / dur.toFloat()).coerceIn(0f, 1f) }
+
+                            if (aFrac != null && bFrac != null && bFrac > aFrac) {
+                                val ax = trackStart + aFrac * trackWidth
+                                val bx = trackStart + bFrac * trackWidth
+                                drawRoundRect(
+                                    color = if (latestAbActiveState.value) activeLoopColor else inactiveLoopColor,
+                                    topLeft = Offset(ax, loopInsetTop),
+                                    size = Size((bx - ax).coerceAtLeast(2f), loopHeight),
+                                    cornerRadius = loopCorner
+                                )
+                            }
+
+                            // 2. Waveform Bars OR Classic Line Bar
+                            if (isWaveformEnabled) {
+                                val bars = waveformBarsState.value
+                                val count = bars?.size ?: WaveformCacheEngine.BAR_COUNT
+                                val reveal = barRevealProgressState.value
+                                val slotWidth = trackWidth / count.toFloat()
+                                val barWidth = (slotWidth * 0.56f).coerceIn(minBarW, maxBarW)
+                                val barCorner = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                val barOffset = (slotWidth - barWidth) / 2f
+
+                                for (i in 0 until count) {
+                                    val targetBarH = if (bars != null) {
+                                        (bars[i] * maxBarH).coerceAtLeast(minBarH)
+                                    } else {
+                                        minBarH
+                                    }
+                                    val barH = minBarH + (targetBarH - minBarH) * reveal
+                                    val bx = trackStart + (i * slotWidth) + barOffset
+                                    val isPlayed = (bx + barWidth / 2f) <= thumbX
+
+                                    drawRoundRect(
+                                        color = if (isPlayed) accentColor else inactiveTrackColor,
+                                        topLeft = Offset(bx, centerY - (barH / 2f)),
+                                        size = Size(barWidth, barH),
+                                        cornerRadius = barCorner
+                                    )
+                                }
+                            } else {
+                                drawLine(
+                                    color = inactiveTrackColor,
+                                    start = Offset(trackStart, centerY),
+                                    end = Offset(trackEnd, centerY),
+                                    strokeWidth = lineStrokeW,
+                                    cap = StrokeCap.Round
+                                )
+                                if (thumbX > trackStart) {
+                                    drawLine(
+                                        color = accentColor,
+                                        start = Offset(trackStart, centerY),
+                                        end = Offset(thumbX, centerY),
+                                        strokeWidth = lineStrokeW,
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+                            }
+
+                            // 3. A & B Loop Pin Markers
+                            if (aFrac != null) {
+                                val ax = trackStart + aFrac * trackWidth
+                                drawLine(
+                                    color = accentColor,
+                                    start = Offset(ax, pinInsetY),
+                                    end = Offset(ax, size.height - pinInsetY),
+                                    strokeWidth = pinStrokeW,
+                                    cap = StrokeCap.Round
+                                )
+                                drawCircle(color = accentColor, radius = pinDotRadius, center = Offset(ax, pinDotY))
+                            }
+                            if (bFrac != null) {
+                                val bx = trackStart + bFrac * trackWidth
+                                drawLine(
+                                    color = accentColor,
+                                    start = Offset(bx, pinInsetY),
+                                    end = Offset(bx, size.height - pinInsetY),
+                                    strokeWidth = pinStrokeW,
+                                    cap = StrokeCap.Round
+                                )
+                                drawCircle(color = accentColor, radius = pinDotRadius, center = Offset(bx, pinDotY))
+                            }
+
+                            // 4. 3D Liquid Glass Playhead (Zero-Allocation Translated Draw)
+                            val pxLeft = thumbX - (pw / 2f)
+                            val pyTop = centerY - (ph / 2f)
+
+                            translate(left = pxLeft, top = pyTop) {
+                                drawRoundRect(
+                                    color = shadowColor,
+                                    topLeft = Offset(0f, shadowOffsetY),
+                                    size = pillSize,
+                                    cornerRadius = pillCorner
+                                )
+
+                                drawRoundRect(
+                                    brush = glassFill,
+                                    topLeft = Offset.Zero,
+                                    size = pillSize,
+                                    cornerRadius = pillCorner
+                                )
+
+                                if (isWaveformEnabled) {
+                                    drawLine(
+                                        color = waveSpecColor,
+                                        start = Offset(pw * 0.32f, waveSpecTop),
+                                        end = Offset(pw * 0.32f, ph * 0.48f),
+                                        strokeWidth = specStrokeW,
+                                        cap = StrokeCap.Round
+                                    )
+                                } else {
+                                    drawLine(
+                                        color = lineSpecColor,
+                                        start = Offset(pw * 0.22f, ph * 0.28f),
+                                        end = Offset(pw * 0.78f, ph * 0.28f),
+                                        strokeWidth = specStrokeW,
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+
+                                drawRoundRect(
+                                    brush = glassBorder,
+                                    topLeft = Offset.Zero,
+                                    size = pillSize,
+                                    cornerRadius = pillCorner,
+                                    style = borderStroke
+                                )
+                            }
                         }
-                        val barH = minBarH + (targetBarH - minBarH) * barRevealProgress
-                        val bx = trackStart + (i * slotWidth) + ((slotWidth - barWidth) / 2f)
-                        val isPlayed = (bx + barWidth / 2f) <= thumbX
-
-                        drawRoundRect(
-                            color = if (isPlayed) accentColor else inactiveTrackColor,
-                            topLeft = Offset(bx, centerY - (barH / 2f)),
-                            size = Size(barWidth, barH),
-                            cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
-                        )
                     }
-                } else {
-                    val strokeWidthPx = 4.dp.toPx()
-                    drawLine(
-                        color = inactiveTrackColor,
-                        start = Offset(trackStart, centerY),
-                        end = Offset(trackEnd, centerY),
-                        strokeWidth = strokeWidthPx,
-                        cap = StrokeCap.Round
-                    )
-                    if (thumbX > trackStart) {
-                        drawLine(
-                            color = accentColor,
-                            start = Offset(trackStart, centerY),
-                            end = Offset(thumbX, centerY),
-                            strokeWidth = strokeWidthPx,
-                            cap = StrokeCap.Round
-                        )
-                    }
-                }
-
-                // 3. A & B Loop Pin Markers
-                if (aFrac != null) {
-                    val ax = trackStart + aFrac * trackWidth
-                    drawLine(
-                        color = accentColor,
-                        start = Offset(ax, 2.dp.toPx()),
-                        end = Offset(ax, size.height - 2.dp.toPx()),
-                        strokeWidth = 2.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                    drawCircle(color = accentColor, radius = 3.2.dp.toPx(), center = Offset(ax, 3.5.dp.toPx()))
-                }
-                if (bFrac != null) {
-                    val bx = trackStart + bFrac * trackWidth
-                    drawLine(
-                        color = accentColor,
-                        start = Offset(bx, 2.dp.toPx()),
-                        end = Offset(bx, size.height - 2.dp.toPx()),
-                        strokeWidth = 2.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                    drawCircle(color = accentColor, radius = 3.2.dp.toPx(), center = Offset(bx, 3.5.dp.toPx()))
-                }
-
-                // 4. 3D Liquid Glass Playhead (Horizontal in Line mode, Vertical in Waveform mode)
-                val pw = playheadWidth.toPx()
-                val ph = playheadHeight.toPx()
-                val pxLeft = thumbX - (pw / 2f)
-                val pyTop = centerY - (ph / 2f)
-                val pillRadius = minOf(pw, ph) / 2f
-                val corner = CornerRadius(pillRadius, pillRadius)
-
-                drawRoundRect(
-                    color = Color.Black.copy(alpha = if (isDragging) 0.32f else 0.20f),
-                    topLeft = Offset(pxLeft, pyTop + 1.8.dp.toPx()),
-                    size = Size(pw, ph),
-                    cornerRadius = corner
-                )
-
-                val glassFill = Brush.verticalGradient(
-                    colors = if (isDark) {
-                        listOf(
-                            Color.White.copy(alpha = if (isDragging) 0.42f else 0.34f),
-                            accentColor.copy(alpha = if (isDragging) 0.28f else 0.20f),
-                            Color.White.copy(alpha = if (isDragging) 0.24f else 0.18f)
-                        )
-                    } else {
-                        listOf(
-                            Color.White.copy(alpha = if (isDragging) 0.78f else 0.68f),
-                            accentColor.copy(alpha = if (isDragging) 0.24f else 0.18f),
-                            Color.White.copy(alpha = if (isDragging) 0.52f else 0.42f)
-                        )
-                    },
-                    startY = pyTop,
-                    endY = pyTop + ph
-                )
-                drawRoundRect(
-                    brush = glassFill,
-                    topLeft = Offset(pxLeft, pyTop),
-                    size = Size(pw, ph),
-                    cornerRadius = corner
-                )
-
-                if (isWaveformEnabled) {
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.72f),
-                        start = Offset(pxLeft + pw * 0.32f, pyTop + 3.5.dp.toPx()),
-                        end = Offset(pxLeft + pw * 0.32f, pyTop + ph * 0.48f),
-                        strokeWidth = 1.4.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                } else {
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.78f),
-                        start = Offset(pxLeft + pw * 0.22f, pyTop + ph * 0.28f),
-                        end = Offset(pxLeft + pw * 0.78f, pyTop + ph * 0.28f),
-                        strokeWidth = 1.4.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
-
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.92f),
-                            accentColor.copy(alpha = 0.55f),
-                            Color.White.copy(alpha = 0.38f)
-                        ),
-                        startY = pyTop,
-                        endY = pyTop + ph
-                    ),
-                    topLeft = Offset(pxLeft, pyTop),
-                    size = Size(pw, ph),
-                    cornerRadius = corner,
-                    style = Stroke(width = 1.3.dp.toPx())
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = formatTime(displayPos),
-                color = textColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = formatTime(durationMs),
-                color = textColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
             )
         }
+
+        ScrubberTimestampRow(
+            currentPositionMs = currentPositionMs,
+            durationMs = durationMs,
+            isDragging = isDragging,
+            dragFractionProvider = { dragFractionState.floatValue },
+            textColor = textColor
+        )
+    }
+}
+
+@Composable
+private fun ScrubberTimestampRow(
+    currentPositionMs: Long,
+    durationMs: Long,
+    isDragging: Boolean,
+    dragFractionProvider: () -> Float,
+    textColor: Color
+) {
+    val maxDuration = durationMs.coerceAtLeast(1L)
+    val displaySec = if (isDragging) {
+        ((dragFractionProvider() * maxDuration).toLong() / 1000L).coerceAtLeast(0L)
+    } else {
+        (currentPositionMs / 1000L).coerceAtLeast(0L)
+    }
+    val currentText = remember(displaySec) { formatTime(displaySec * 1000L) }
+    val totalText = remember(durationMs) { formatTime(durationMs) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = currentText,
+            color = textColor,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = totalText,
+            color = textColor,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }

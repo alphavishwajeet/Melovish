@@ -3,6 +3,8 @@ package com.melovish.player
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,7 +34,7 @@ import java.util.Date
 import java.util.Locale
 
 // =========================================================================
-// 📌 LISTENING TIME & DAILY STREAK TRACKER
+// 📌 LISTENING TIME & DAILY STREAK TRACKER (PLAYBACK-DRIVEN, ZERO IDLE DRAIN)
 // =========================================================================
 
 @UnstableApi
@@ -54,6 +56,7 @@ object ListeningStatsManager {
         }
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var appContext: Context? = null
     private var prefs: SharedPreferences? = null
@@ -61,6 +64,17 @@ object ListeningStatsManager {
     private val dailyBuckets = LinkedHashMap<String, Long>()
     private var lastActiveDayKey: String = ""
     private var pendingDirtySeconds: Int = 0
+
+    // Synchronized backing values (never read Compose snapshots from IO threads)
+    private var backingAllTimeSec: Long = 0L
+    private var backingCurrentStreak: Int = 0
+    private var backingBestStreak: Int = 0
+
+    // Cached calendar day boundaries (refreshed only on midnight rollover)
+    private var nextMidnightMillis: Long = 0L
+    private var cachedTodayKey: String = ""
+    private var cachedYesterdayKey: String = ""
+    private var cachedLast7Keys: Set<String> = emptySet()
 
     var todayListeningSec by mutableLongStateOf(0L)
         private set
@@ -85,47 +99,124 @@ object ListeningStatsManager {
             prefs = p
             loadFromPrefs(p)
         }
-        if (tickerJob?.isActive != true) {
-            tickerJob = scope.launch {
-                while (isActive) {
-                    delay(1000L)
-                    val active = MusicManager.activeInstance
-                    if (active != null && active.isPlaying) {
-                        recordListeningSecond()
-                        appContext?.let { MelovishExtendedStatsEngine.recordSecondTick(it) }
-                    } else if (pendingDirtySeconds > 0) {
-                        persistNow()
-                        MelovishExtendedStatsEngine.flushNow()
-                    }
+        if (MusicManager.activeInstance?.isPlaying == true) {
+            startTickerIfNeeded()
+        }
+    }
+
+    fun onPlaybackStateChanged(isPlaying: Boolean) {
+        if (isPlaying) {
+            startTickerIfNeeded()
+        } else {
+            stopTickerAndFlush()
+        }
+    }
+
+    @Synchronized
+    private fun startTickerIfNeeded() {
+        if (tickerJob?.isActive == true) return
+        tickerJob = scope.launch {
+            while (isActive) {
+                delay(1000L)
+                val active = MusicManager.activeInstance
+                if (active != null && active.isPlaying) {
+                    recordListeningSecond()
+                    appContext?.let { MelovishExtendedStatsEngine.recordSecondTick(it) }
+                } else {
+                    flushPendingIfDirty()
+                    break
+                }
+            }
+            synchronized(this@ListeningStatsManager) {
+                if (tickerJob?.isActive != true) {
+                    tickerJob = null
                 }
             }
         }
     }
 
-    private fun todayKey(): String = dayFormatter.get()?.format(Date()) ?: "2026-01-01"
-
-    private fun yesterdayKey(): String {
-        val cal = Calendar.getInstance()
-        cal.add(Calendar.DAY_OF_YEAR, -1)
-        return dayFormatter.get()?.format(cal.time) ?: ""
+    @Synchronized
+    private fun stopTickerAndFlush() {
+        tickerJob?.cancel()
+        tickerJob = null
+        if (pendingDirtySeconds > 0) {
+            scope.launch {
+                flushPendingIfDirty()
+            }
+        } else {
+            MelovishExtendedStatsEngine.flushNow()
+        }
     }
 
-    private fun last7DayKeys(): Set<String> {
-        val fmt = dayFormatter.get() ?: return emptySet()
-        val cal = Calendar.getInstance()
-        val keys = HashSet<String>(7)
-        for (i in 0 until 7) {
-            keys.add(fmt.format(cal.time))
-            cal.add(Calendar.DAY_OF_YEAR, -1)
+    @Synchronized
+    private fun flushPendingIfDirty() {
+        if (pendingDirtySeconds > 0) {
+            persistNow()
         }
-        return keys
+        MelovishExtendedStatsEngine.flushNow()
+    }
+
+    @Synchronized
+    private fun ensureDayCacheFresh() {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs < nextMidnightMillis && cachedTodayKey.isNotEmpty()) return
+
+        val fmt = dayFormatter.get() ?: SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        cachedTodayKey = fmt.format(cal.time)
+
+        val keys = HashSet<String>(7)
+        keys.add(cachedTodayKey)
+        cal.add(Calendar.DAY_OF_YEAR, -1)
+        cachedYesterdayKey = fmt.format(cal.time)
+        keys.add(cachedYesterdayKey)
+        for (i in 2 until 7) {
+            cal.add(Calendar.DAY_OF_YEAR, -1)
+            keys.add(fmt.format(cal.time))
+        }
+        cachedLast7Keys = keys
+
+        val nextMid = Calendar.getInstance().apply {
+            timeInMillis = nowMs
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.DAY_OF_YEAR, 1)
+        }
+        nextMidnightMillis = nextMid.timeInMillis
+    }
+
+    private fun publishUiStats(
+        todaySec: Long,
+        weekSec: Long,
+        allTimeSec: Long,
+        curStreak: Int,
+        bestStreak: Int
+    ) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            todayListeningSec = todaySec
+            weekListeningSec = weekSec
+            allTimeListeningSec = allTimeSec
+            currentStreakDays = curStreak
+            bestStreakDays = bestStreak
+        } else {
+            mainHandler.post {
+                todayListeningSec = todaySec
+                weekListeningSec = weekSec
+                allTimeListeningSec = allTimeSec
+                currentStreakDays = curStreak
+                bestStreakDays = bestStreak
+            }
+        }
     }
 
     @Synchronized
     private fun loadFromPrefs(p: SharedPreferences) {
-        allTimeListeningSec = p.getLong(KEY_ALL_TIME_SEC, 0L).coerceAtLeast(0L)
-        currentStreakDays = p.getInt(KEY_STREAK_DAYS, 0).coerceAtLeast(0)
-        bestStreakDays = p.getInt(KEY_BEST_STREAK_DAYS, 0).coerceAtLeast(0)
+        ensureDayCacheFresh()
+        backingAllTimeSec = p.getLong(KEY_ALL_TIME_SEC, 0L).coerceAtLeast(0L)
+        backingCurrentStreak = p.getInt(KEY_STREAK_DAYS, 0).coerceAtLeast(0)
+        backingBestStreak = p.getInt(KEY_BEST_STREAK_DAYS, 0).coerceAtLeast(0)
         lastActiveDayKey = p.getString(KEY_LAST_ACTIVE_DAY, "") ?: ""
 
         dailyBuckets.clear()
@@ -142,10 +233,11 @@ object ListeningStatsManager {
         }
 
         // Reset current streak to 0 if user missed yesterday and hasn't listened today
-        val today = todayKey()
-        val yesterday = yesterdayKey()
-        if (lastActiveDayKey.isNotBlank() && lastActiveDayKey != today && lastActiveDayKey != yesterday) {
-            currentStreakDays = 0
+        if (lastActiveDayKey.isNotBlank() &&
+            lastActiveDayKey != cachedTodayKey &&
+            lastActiveDayKey != cachedYesterdayKey
+        ) {
+            backingCurrentStreak = 0
         }
 
         recomputeDerivedStats()
@@ -153,24 +245,24 @@ object ListeningStatsManager {
 
     @Synchronized
     private fun recordListeningSecond() {
-        val today = todayKey()
-        val yesterday = yesterdayKey()
+        ensureDayCacheFresh()
+        val today = cachedTodayKey
+        val yesterday = cachedYesterdayKey
 
         if (lastActiveDayKey != today) {
-            currentStreakDays = when (lastActiveDayKey) {
-                yesterday -> currentStreakDays + 1
+            backingCurrentStreak = when (lastActiveDayKey) {
+                yesterday -> backingCurrentStreak + 1
                 "" -> 1
                 else -> 1
             }
-            if (currentStreakDays > bestStreakDays) {
-                bestStreakDays = currentStreakDays
+            if (backingCurrentStreak > backingBestStreak) {
+                backingBestStreak = backingCurrentStreak
             }
             lastActiveDayKey = today
         }
 
-        val updatedToday = (dailyBuckets[today] ?: 0L) + 1L
-        dailyBuckets[today] = updatedToday
-        allTimeListeningSec += 1L
+        dailyBuckets[today] = (dailyBuckets[today] ?: 0L) + 1L
+        backingAllTimeSec += 1L
         pendingDirtySeconds++
 
         // Prune buckets older than 14 days
@@ -189,15 +281,19 @@ object ListeningStatsManager {
 
     @Synchronized
     private fun recomputeDerivedStats() {
-        val today = todayKey()
-        val weekKeys = last7DayKeys()
-        val tSec = dailyBuckets[today] ?: 0L
+        ensureDayCacheFresh()
+        val tSec = dailyBuckets[cachedTodayKey] ?: 0L
         var wSec = 0L
-        for (k in weekKeys) {
+        for (k in cachedLast7Keys) {
             wSec += dailyBuckets[k] ?: 0L
         }
-        todayListeningSec = tSec
-        weekListeningSec = wSec
+        publishUiStats(
+            todaySec = tSec,
+            weekSec = wSec,
+            allTimeSec = backingAllTimeSec,
+            curStreak = backingCurrentStreak,
+            bestStreak = backingBestStreak
+        )
     }
 
     @Synchronized
@@ -207,9 +303,9 @@ object ListeningStatsManager {
         val bucketsObj = JSONObject()
         dailyBuckets.forEach { (k, v) -> bucketsObj.put(k, v) }
         p.edit()
-            .putLong(KEY_ALL_TIME_SEC, allTimeListeningSec)
-            .putInt(KEY_STREAK_DAYS, currentStreakDays)
-            .putInt(KEY_BEST_STREAK_DAYS, bestStreakDays)
+            .putLong(KEY_ALL_TIME_SEC, backingAllTimeSec)
+            .putInt(KEY_STREAK_DAYS, backingCurrentStreak)
+            .putInt(KEY_BEST_STREAK_DAYS, backingBestStreak)
             .putString(KEY_LAST_ACTIVE_DAY, lastActiveDayKey)
             .putString(KEY_DAILY_BUCKETS, bucketsObj.toString())
             .apply()
@@ -220,9 +316,9 @@ object ListeningStatsManager {
         val bucketsObj = JSONObject()
         dailyBuckets.forEach { (k, v) -> bucketsObj.put(k, v) }
         return JSONObject().apply {
-            put(KEY_ALL_TIME_SEC, allTimeListeningSec)
-            put(KEY_STREAK_DAYS, currentStreakDays)
-            put(KEY_BEST_STREAK_DAYS, bestStreakDays)
+            put(KEY_ALL_TIME_SEC, backingAllTimeSec)
+            put(KEY_STREAK_DAYS, backingCurrentStreak)
+            put(KEY_BEST_STREAK_DAYS, backingBestStreak)
             put(KEY_LAST_ACTIVE_DAY, lastActiveDayKey)
             put(KEY_DAILY_BUCKETS, bucketsObj)
         }
@@ -230,9 +326,9 @@ object ListeningStatsManager {
 
     @Synchronized
     fun importFromJson(obj: JSONObject) {
-        allTimeListeningSec = obj.optLong(KEY_ALL_TIME_SEC, allTimeListeningSec).coerceAtLeast(0L)
-        currentStreakDays = obj.optInt(KEY_STREAK_DAYS, currentStreakDays).coerceAtLeast(0)
-        bestStreakDays = obj.optInt(KEY_BEST_STREAK_DAYS, bestStreakDays).coerceAtLeast(currentStreakDays)
+        backingAllTimeSec = obj.optLong(KEY_ALL_TIME_SEC, backingAllTimeSec).coerceAtLeast(0L)
+        backingCurrentStreak = obj.optInt(KEY_STREAK_DAYS, backingCurrentStreak).coerceAtLeast(0)
+        backingBestStreak = obj.optInt(KEY_BEST_STREAK_DAYS, backingBestStreak).coerceAtLeast(backingCurrentStreak)
         lastActiveDayKey = obj.optString(KEY_LAST_ACTIVE_DAY, lastActiveDayKey)
 
         val bucketsObj = obj.optJSONObject(KEY_DAILY_BUCKETS)
@@ -279,6 +375,7 @@ object MelovishBackupManager {
 
     private const val BACKUP_APP_ID = "Melovish"
     private const val SCHEMA_VERSION = 2
+    private const val ARTISTS_PREFS_NAME = "melovish_artists_prefs_v12"
 
     fun defaultBackupFileName(): String {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
@@ -401,6 +498,116 @@ object MelovishBackupManager {
         return restoredFiles
     }
 
+    /**
+     * Reloads ArtistDataManager's in-memory Compose state directly from its SharedPreferences
+     * after a backup restore, preventing stale memory state from overwriting restored rules.
+     */
+    private fun reloadArtistDataManagerOnMain(context: Context) {
+        ArtistDataManager.init(context)
+        val p = context.applicationContext.getSharedPreferences(ARTISTS_PREFS_NAME, Context.MODE_PRIVATE)
+
+        ArtistDataManager.hiddenArtists.clear()
+        ArtistDataManager.hiddenArtists.addAll(p.getStringSet("hidden_artists", emptySet()) ?: emptySet())
+
+        ArtistDataManager.pinnedArtists.clear()
+        ArtistDataManager.pinnedArtists.addAll(p.getStringSet("pinned_artists", emptySet()) ?: emptySet())
+
+        ArtistDataManager.artistAliases.clear()
+        p.getString("artist_aliases", null)?.let { json ->
+            try {
+                val obj = JSONObject(json)
+                obj.keys().forEach { ArtistDataManager.artistAliases[it] = obj.getString(it) }
+            } catch (_: Exception) {}
+        }
+
+        ArtistDataManager.manuallyCreatedArtists.clear()
+        p.getString("custom_artists", null)?.let { json ->
+            try {
+                val arr = JSONArray(json)
+                for (i in 0 until arr.length()) ArtistDataManager.manuallyCreatedArtists.add(arr.getString(i))
+            } catch (_: Exception) {}
+        }
+
+        ArtistDataManager.removedSongMap.clear()
+        p.getString("removed_songs_map", null)?.let { json ->
+            try {
+                val obj = JSONObject(json)
+                obj.keys().forEach { key ->
+                    val arr = obj.getJSONArray(key)
+                    val list = mutableListOf<Long>()
+                    for (i in 0 until arr.length()) list.add(arr.getLong(i))
+                    ArtistDataManager.removedSongMap[key] = list
+                }
+            } catch (_: Exception) {}
+        }
+
+        ArtistDataManager.movedSongMap.clear()
+        p.getString("moved_songs_map", null)?.let { json ->
+            try {
+                val obj = JSONObject(json)
+                obj.keys().forEach { key ->
+                    val arr = obj.getJSONArray(key)
+                    val list = mutableListOf<Long>()
+                    for (i in 0 until arr.length()) list.add(arr.getLong(i))
+                    ArtistDataManager.movedSongMap[key] = list
+                }
+            } catch (_: Exception) {}
+        }
+
+        ArtistDataManager.customArtistImages.clear()
+        p.getString("custom_artist_images", null)?.let { json ->
+            try {
+                val obj = JSONObject(json)
+                obj.keys().forEach { ArtistDataManager.customArtistImages[it] = obj.getString(it) }
+            } catch (_: Exception) {}
+        }
+
+        ArtistDataManager.minSongsForArtist = p.getInt("rule_min_songs_for_artist", 1).coerceIn(1, 20)
+        ArtistDataManager.groupSmallArtistsIntoOthers = p.getBoolean("rule_group_into_others", true)
+
+        ArtistDataManager.splitDelimiters.clear()
+        p.getString("rule_split_delimiters", null)?.let { json ->
+            try {
+                val arr = JSONArray(json)
+                for (i in 0 until arr.length()) {
+                    val d = arr.getString(i)
+                    if (d.isNotBlank()) ArtistDataManager.splitDelimiters.add(d)
+                }
+            } catch (_: Exception) {}
+        }
+        if (ArtistDataManager.splitDelimiters.isEmpty()) {
+            ArtistDataManager.splitDelimiters.addAll(ArtistDataManager.DEFAULT_DELIMITERS)
+        }
+
+        ArtistDataManager.protectedArtists.clear()
+        val protJson = p.getString("rule_protected_artists", null)
+        if (protJson != null) {
+            try {
+                val arr = JSONArray(protJson)
+                for (i in 0 until arr.length()) {
+                    val name = arr.getString(i)
+                    if (name.isNotBlank()) ArtistDataManager.protectedArtists.add(name)
+                }
+            } catch (_: Exception) {}
+        } else {
+            ArtistDataManager.protectedArtists.addAll(ArtistDataManager.DEFAULT_PROTECTED_ARTISTS)
+        }
+
+        ArtistDataManager.refreshTrigger++
+    }
+
+    private data class ExportMainSnapshot(
+        val songs: List<Song>,
+        val playlists: List<Playlist>,
+        val history: List<Song>,
+        val profileName: String,
+        val profileEmail: String,
+        val profileImagePath: String?,
+        val audioEffectsJson: JSONObject,
+        val perDeviceEqJson: JSONObject,
+        val multiQueueJson: JSONObject
+    )
+
     suspend fun exportFullBackup(
         context: Context,
         manager: MusicManager,
@@ -408,21 +615,30 @@ object MelovishBackupManager {
     ): Result<BackupSummary> = withContext(Dispatchers.IO) {
         try {
             val appCtx = context.applicationContext
-            val songsSnapshot = manager.allSongs.toList()
-            val songById = songsSnapshot.associateBy { it.id }
-            val playlistsSnapshot = manager.customPlaylists.toList()
-            val historySnapshot = manager.historySongs.toList()
 
-            val (perDeviceEqObj, multiQueueObj) = withContext(Dispatchers.Main.immediate) {
+            // Snapshot all Compose-backed state on Main before switching to IO serialization
+            val snap = withContext(Dispatchers.Main.immediate) {
                 PerDeviceEqManager.init(appCtx)
                 MelovishMultiQueueManager.init(appCtx)
-                PerDeviceEqManager.exportToJson() to MelovishMultiQueueManager.exportToJson()
+                ExportMainSnapshot(
+                    songs = manager.allSongs.toList(),
+                    playlists = manager.customPlaylists.toList(),
+                    history = manager.historySongs.toList(),
+                    profileName = manager.profileName,
+                    profileEmail = manager.profileEmail,
+                    profileImagePath = manager.profileImagePath,
+                    audioEffectsJson = AudioEffectsManager.exportToJson(),
+                    perDeviceEqJson = PerDeviceEqManager.exportToJson(),
+                    multiQueueJson = MelovishMultiQueueManager.exportToJson()
+                )
             }
+
             MelovishExtendedStatsEngine.init(appCtx)
             val extendedStatsObj = MelovishExtendedStatsEngine.exportToJson()
+            val songById = snap.songs.associateBy { it.id }
 
             val playlistsArr = JSONArray()
-            for (pl in playlistsSnapshot) {
+            for (pl in snap.playlists) {
                 val tracksArr = JSONArray()
                 for (sid in pl.songIds) {
                     val s = songById[sid]
@@ -436,6 +652,8 @@ object MelovishBackupManager {
                     JSONObject().apply {
                         put("id", pl.id)
                         put("name", pl.name)
+                        put("isFolderPinned", pl.isFolderPinned)
+                        put("folderName", pl.folderName ?: "")
                         put("icon", pl.icon)
                         put("iconColorHex", pl.iconColorHex)
                         put("tracks", tracksArr)
@@ -444,7 +662,8 @@ object MelovishBackupManager {
             }
 
             val playCountsArr = JSONArray()
-            for (song in songsSnapshot) {
+            val favoritesArr = JSONArray()
+            for (song in snap.songs) {
                 if (song.playCount > 0) {
                     playCountsArr.put(
                         songSignatureToJson(song).apply {
@@ -452,11 +671,18 @@ object MelovishBackupManager {
                         }
                     )
                 }
+                if (song.isFavorite) {
+                    favoritesArr.put(songSignatureToJson(song))
+                }
             }
 
             val historyArr = JSONArray()
-            historySnapshot.take(200).forEach { s ->
-                historyArr.put(songSignatureToJson(s))
+            snap.history.take(200).forEach { s ->
+                historyArr.put(
+                    songSignatureToJson(s).apply {
+                        put("lastPlayed", s.lastPlayed)
+                    }
+                )
             }
 
             val allPrefsObj = exportAllSharedPreferences(appCtx)
@@ -466,31 +692,38 @@ object MelovishBackupManager {
                 put("schemaVersion", SCHEMA_VERSION)
                 put("exportedAtMillis", System.currentTimeMillis())
                 put("profile", JSONObject().apply {
-                    put("name", manager.profileName)
-                    put("email", manager.profileEmail)
-                    put("imagePath", manager.profileImagePath ?: "")
+                    put("name", snap.profileName)
+                    put("email", snap.profileEmail)
+                    put("imagePath", snap.profileImagePath ?: "")
                 })
                 put("listeningStats", ListeningStatsManager.exportToJson())
                 put("extendedListeningStats", extendedStatsObj)
-                put("audioEffects", AudioEffectsManager.exportToJson())
-                put("perDeviceAutoEq", perDeviceEqObj)
-                put("multiQueues", multiQueueObj)
+                put("audioEffects", snap.audioEffectsJson)
+                put("perDeviceAutoEq", snap.perDeviceEqJson)
+                put("multiQueues", snap.multiQueueJson)
                 put("portablePlaylists", playlistsArr)
                 put("portablePlayCounts", playCountsArr)
+                put("portableFavorites", favoritesArr)
                 put("portableHistory", historyArr)
                 put("allSharedPreferences", allPrefsObj)
             }
 
-            appCtx.contentResolver.openOutputStream(targetUri)?.use { os ->
+            val outputStream = try {
+                appCtx.contentResolver.openOutputStream(targetUri, "wt")
+            } catch (_: Exception) {
+                appCtx.contentResolver.openOutputStream(targetUri)
+            } ?: return@withContext Result.failure(IllegalStateException("Could not open output file."))
+
+            outputStream.use { os ->
                 OutputStreamWriter(os, Charsets.UTF_8).use { writer ->
                     writer.write(root.toString(2))
                     writer.flush()
                 }
-            } ?: return@withContext Result.failure(IllegalStateException("Could not open output file."))
+            }
 
             Result.success(
                 BackupSummary(
-                    playlistsCount = playlistsSnapshot.size,
+                    playlistsCount = snap.playlists.size,
                     prefsFilesCount = allPrefsObj.length(),
                     playCountEntries = playCountsArr.length(),
                     includesAudioEffects = true,
@@ -519,7 +752,12 @@ object MelovishBackupManager {
                 return@withContext Result.failure(IllegalArgumentException("Not a valid Melovish backup file."))
             }
 
-            // 1. Restore all SharedPreferences files (themes, glass, artist rules, folder colors, sort/view modes, etc.)
+            // 1. Snapshot current library safely on Main before matching portable songs on IO
+            val songsSnapshot = withContext(Dispatchers.Main.immediate) {
+                manager.allSongs.toList()
+            }
+
+            // 2. Restore all SharedPreferences files (themes, glass, artist rules, folder colors, sort/view modes, etc.)
             val allPrefsObj = root.optJSONObject("allSharedPreferences")
             val restoredPrefsCount = if (allPrefsObj != null) {
                 importAllSharedPreferences(appCtx, allPrefsObj)
@@ -527,7 +765,7 @@ object MelovishBackupManager {
                 0
             }
 
-            // 2. Restore Listening Stats, Extended Stats & Streak
+            // 3. Restore Listening Stats, Extended Stats & Streak
             val statsObj = root.optJSONObject("listeningStats")
             if (statsObj != null) {
                 ListeningStatsManager.importFromJson(statsObj)
@@ -537,17 +775,7 @@ object MelovishBackupManager {
                 MelovishExtendedStatsEngine.importFromJson(appCtx, extendedStatsObj)
             }
 
-            // 3. Restore Custom Audio Effects & Pro EQ
-            val fxObj = root.optJSONObject("audioEffects")
-            if (fxObj != null) {
-                AudioEffectsManager.importFromJson(
-                    obj = fxObj,
-                    masterEqEnabled = AudioEffectsManager.proEqProcessor.enabled || AudioEffectsManager.isProEqModeActive
-                )
-            }
-
-            // 4. Build portable song lookup for cross-device playlist matching
-            val songsSnapshot = manager.allSongs.toList()
+            // 4. Build portable song lookup for cross-device matching
             val byId = songsSnapshot.associateBy { it.id }
             val byFileAndDur = songsSnapshot.associateBy {
                 "${extractFileName(it.path).lowercase(Locale.ENGLISH)}::${it.duration / 1000L}"
@@ -574,6 +802,7 @@ object MelovishBackupManager {
                 return if (id > 0L) id else null
             }
 
+            // 5. Restore portable Playlists (preserving pinned folders)
             val restoredPlaylists = mutableListOf<Playlist>()
             val playlistsArr = root.optJSONArray("portablePlaylists")
             if (playlistsArr != null) {
@@ -591,11 +820,14 @@ object MelovishBackupManager {
                             }
                         }
                     }
+                    val folderName = plObj.optString("folderName", "").takeIf { it.isNotBlank() }
                     restoredPlaylists.add(
                         Playlist(
                             id = plObj.optString("id", "restored_${System.currentTimeMillis()}_$i"),
                             name = plObj.optString("name", "Playlist ${i + 1}"),
                             songIds = resolvedIds.toImmutableList(),
+                            isFolderPinned = plObj.optBoolean("isFolderPinned", false),
+                            folderName = folderName,
                             icon = plObj.optString("icon", "🎵"),
                             iconColorHex = plObj.optLong("iconColorHex", 0xFF38BDF8L)
                         )
@@ -603,29 +835,82 @@ object MelovishBackupManager {
                 }
             }
 
-            val playCountsCount = root.optJSONArray("portablePlayCounts")?.length() ?: 0
+            // 6. Restore portable Play Counts, Favorites & History into MusicManager prefs
+            val prefsEditor = manager.prefs.edit()
+            val restoredFavoriteIds = HashSet<Long>()
+            var restoredPlayCountEntries = 0
+
+            val playCountsArr = root.optJSONArray("portablePlayCounts")
+            if (playCountsArr != null) {
+                for (i in 0 until playCountsArr.length()) {
+                    val item = playCountsArr.optJSONObject(i) ?: continue
+                    val resolvedId = resolveSongId(item) ?: continue
+                    val count = item.optInt("playCount", 0)
+                    if (count > 0) {
+                        val existing = manager.prefs.getInt("play_count_$resolvedId", 0)
+                        prefsEditor.putInt("play_count_$resolvedId", maxOf(existing, count))
+                        restoredPlayCountEntries++
+                    }
+                }
+            }
+
+            val favoritesArr = root.optJSONArray("portableFavorites")
+            if (favoritesArr != null) {
+                for (i in 0 until favoritesArr.length()) {
+                    val item = favoritesArr.optJSONObject(i) ?: continue
+                    val resolvedId = resolveSongId(item) ?: continue
+                    prefsEditor.putBoolean("fav_$resolvedId", true)
+                    restoredFavoriteIds.add(resolvedId)
+                }
+            }
+
+            val historyArr = root.optJSONArray("portableHistory")
+            if (historyArr != null) {
+                val baseTs = System.currentTimeMillis()
+                for (i in 0 until historyArr.length()) {
+                    val item = historyArr.optJSONObject(i) ?: continue
+                    val resolvedId = resolveSongId(item) ?: continue
+                    val savedTs = item.optLong("lastPlayed", 0L)
+                    val effectiveTs = if (savedTs > 0L) savedTs else (baseTs - (i * 1000L))
+                    prefsEditor.putLong("last_played_$resolvedId", effectiveTs)
+                }
+            }
+            prefsEditor.commit()
+
+            val fxObj = root.optJSONObject("audioEffects")
             val profileObj = root.optJSONObject("profile")
             val restoredProfileName = profileObj?.optString("name", "") ?: ""
             val restoredProfileEmail = profileObj?.optString("email", "") ?: ""
             val perDeviceEqObj = root.optJSONObject("perDeviceAutoEq")
             val multiQueueObj = root.optJSONObject("multiQueues")
+            val restoredMasterEqEnabled = manager.prefs.getBoolean("eq_enabled", true)
 
             withContext(Dispatchers.Main) {
+                if (fxObj != null) {
+                    AudioEffectsManager.importFromJson(
+                        obj = fxObj,
+                        masterEqEnabled = restoredMasterEqEnabled
+                    )
+                }
                 if (perDeviceEqObj != null) {
                     PerDeviceEqManager.importFromJson(appCtx, perDeviceEqObj)
                 }
                 if (multiQueueObj != null) {
                     MelovishMultiQueueManager.importFromJson(appCtx, multiQueueObj)
                 }
+                restoredFavoriteIds.forEach { manager.favoriteSongIdsMap[it] = true }
                 if (restoredPlaylists.isNotEmpty()) {
                     manager.customPlaylists.clear()
                     manager.customPlaylists.addAll(restoredPlaylists)
+                    restoredPlaylists.find { it.name == "Favorites" }?.songIds?.forEach {
+                        manager.favoriteSongIdsMap[it] = true
+                    }
                     manager.savePlaylists()
                 }
                 if (restoredProfileName.isNotBlank()) {
                     manager.savePermanentProfile(restoredProfileName, restoredProfileEmail, null)
                 }
-                ArtistDataManager.init(appCtx)
+                reloadArtistDataManagerOnMain(appCtx)
                 manager.refreshArtistsInBackground()
                 manager.scanStorage()
                 MelovishWidgetStore.syncFromManager(appCtx, manager)
@@ -635,7 +920,7 @@ object MelovishBackupManager {
                 BackupSummary(
                     playlistsCount = restoredPlaylists.size,
                     prefsFilesCount = restoredPrefsCount,
-                    playCountEntries = playCountsCount,
+                    playCountEntries = restoredPlayCountEntries,
                     includesAudioEffects = fxObj != null,
                     includesListeningStats = statsObj != null
                 )
