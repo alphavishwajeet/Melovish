@@ -5128,7 +5128,7 @@ fun CreatePlaylistDialog(manager: MusicManager, onDismiss: () -> Unit) {
                                     .border(1.5.dp, if (isSel) accent else Color(0xFF64748B), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                AnimatedVisibility(
+                                androidx.compose.animation.AnimatedVisibility(
                                     visible = isSel,
                                     enter = scaleIn(initialScale = 0.4f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(100)),
                                     exit = scaleOut(targetScale = 0.4f) + fadeOut(tween(80))
@@ -7655,7 +7655,7 @@ fun UniversalSongRow(
                     .border(1.6.dp, if (isSelected) accent else Color(0xFF64748B), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = isSelected,
                     enter = scaleIn(initialScale = 0.4f, animationSpec = MelovishMotion.snappySpring()) + fadeIn(tween(100)),
                     exit = scaleOut(targetScale = 0.4f) + fadeOut(tween(80))

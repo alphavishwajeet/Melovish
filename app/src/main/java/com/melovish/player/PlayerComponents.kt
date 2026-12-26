@@ -1715,6 +1715,7 @@ private fun ReactiveAlbumGlowHalo(
             }
             .drawWithCache {
                 val r = (size.minDimension * 0.54f).coerceAtLeast(1f)
+                val c = Offset(size.width / 2f, size.height / 2f)
                 val colors = if (includeAccentStop) {
                     listOf(
                         glowTint.copy(alpha = 0.38f.coerceAtMost(maxGlowAlpha)),
@@ -1729,11 +1730,11 @@ private fun ReactiveAlbumGlowHalo(
                 }
                 val glowBrush = Brush.radialGradient(
                     colors = colors,
-                    center = center,
+                    center = c,
                     radius = r
                 )
                 onDrawBehind {
-                    drawCircle(brush = glowBrush, radius = r, center = center)
+                    drawCircle(brush = glowBrush, radius = r, center = c)
                 }
             }
     )
@@ -1901,7 +1902,7 @@ fun HeartIconVector(
             modifier = Modifier
                 .requiredSize(56.dp)
                 .drawWithCache {
-                    val c = center
+                    val c = Offset(size.width / 2f, size.height / 2f)
                     val maxR = size.minDimension / 2f
                     val glowR = maxR * 0.94f
                     val glowBrush = Brush.radialGradient(
@@ -2711,7 +2712,7 @@ private fun RetroCassetteReel(
             .graphicsLayer { rotationZ = angleProvider() }
             .drawWithCache {
                 val r = size.minDimension / 2f
-                val c = center
+                val c = Offset(size.width / 2f, size.height / 2f)
                 val rimStroke = Stroke(width = 1.6.dp.toPx())
                 val spokeW = 2.dp.toPx()
                 val starts = Array(6) { i ->
@@ -2750,7 +2751,7 @@ fun FullPlayerSheet(
 ) {
     val context = LocalContext.current
     val playerScope = rememberCoroutineScope()
-    val density = LocalDensity.current
+    val localDensity = LocalDensity.current
     val isDark = manager.isDarkMode
     val userAccent = manager.accentColor
     val monoColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
@@ -2773,7 +2774,7 @@ fun FullPlayerSheet(
         pageCount = { currentQueue.size }
     )
 
-    var sheetHeightPx by remember { mutableFloatStateOf(with(density) { 800.dp.toPx() }) }
+    var sheetHeightPx by remember { mutableFloatStateOf(with(localDensity) { 800.dp.toPx() }) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
     var userInitiatedScroll by remember { mutableStateOf(false) }
     var isQueueReorderingActive by remember { mutableStateOf(false) }
@@ -4394,7 +4395,7 @@ fun FullPlayerSheet(
                                     .defaultMinSize(minHeight = 38.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                AnimatedVisibility(
+                                androidx.compose.animation.AnimatedVisibility(
                                     visible = isCurrentActiveTrack && (showAbLoopControls || manager.abLoopStartMs != null || manager.isAbLoopActive),
                                     enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
                                         scaleIn(
