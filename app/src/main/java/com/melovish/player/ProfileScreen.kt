@@ -6,7 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -24,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +41,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -97,7 +98,8 @@ private val ProfileClearBtnShape8 = RoundedCornerShape(8.dp)
 private data class TopArtistSummary(
     val name: String,
     val totalPlays: Int,
-    val songs: ImmutableList<Song>
+    val songs: ImmutableList<Song>,
+    val customImageFile: File? = null
 )
 
 @Immutable
@@ -110,28 +112,39 @@ private data class TopFolderSummary(
 @Immutable
 private data class ProfileAnalyticsSnapshot(
     val mostPlayed: ImmutableList<Song> = persistentListOf(),
+    val mostPlayedTop5: ImmutableList<Song> = persistentListOf(),
     val lessPlayed: ImmutableList<Song> = persistentListOf(),
+    val lessPlayedTop5: ImmutableList<Song> = persistentListOf(),
     val recentlyAdded: ImmutableList<Song> = persistentListOf(),
+    val recentlyAddedStrip: ImmutableList<Song> = persistentListOf(),
     val topArtists: ImmutableList<TopArtistSummary> = persistentListOf(),
     val topFolders: ImmutableList<TopFolderSummary> = persistentListOf()
 )
 
+private data class ProfileAnalyticsKey(
+    val libraryVersion: Int,
+    val historyVersion: Int,
+    val artistsCount: Int,
+    val artistRefreshTrigger: Int
+)
+
 private object ProfileAnalyticsCache {
-    private var lastKey: Triple<Int, Int, Int>? = null
+    private var lastKey: ProfileAnalyticsKey? = null
     private var lastSnapshot: ProfileAnalyticsSnapshot = ProfileAnalyticsSnapshot()
 
     @Synchronized
     fun peekLast(): ProfileAnalyticsSnapshot = lastSnapshot
 
     @Synchronized
-    fun getIfValid(key: Triple<Int, Int, Int>): ProfileAnalyticsSnapshot? {
+    fun getIfValid(key: ProfileAnalyticsKey): ProfileAnalyticsSnapshot? {
         return if (lastKey == key) lastSnapshot else null
     }
 
     fun computeSnapshot(
-        key: Triple<Int, Int, Int>,
+        key: ProfileAnalyticsKey,
         allSongs: List<Song>,
-        parsedArtists: List<ArtistItem>
+        parsedArtists: List<ArtistItem>,
+        customArtistImages: Map<String, String>
     ): ProfileAnalyticsSnapshot {
         getIfValid(key)?.let { return it }
 
@@ -150,6 +163,16 @@ private object ProfileAnalyticsCache {
             .take(150)
             .toImmutableList()
 
+        fun resolveArtistImageFile(artistName: String): File? {
+            val path = customArtistImages[artistName]
+            if (path.isNullOrBlank()) return null
+            return try {
+                File(path).takeIf { it.exists() }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         val topArtists = if (parsedArtists.isNotEmpty()) {
             parsedArtists
                 .filter { !it.name.equals("Unknown Artist", ignoreCase = true) && !it.name.equals("Others", ignoreCase = true) }
@@ -159,7 +182,8 @@ private object ProfileAnalyticsCache {
                     TopArtistSummary(
                         name = a.name,
                         totalPlays = liveSongs.sumOf { it.playCount },
-                        songs = liveSongs.toImmutableList()
+                        songs = liveSongs.toImmutableList(),
+                        customImageFile = resolveArtistImageFile(a.name)
                     )
                 }
                 .filter { it.totalPlays > 0 }
@@ -175,7 +199,8 @@ private object ProfileAnalyticsCache {
                     TopArtistSummary(
                         name = name,
                         totalPlays = sorted.sumOf { it.playCount },
-                        songs = sorted.toImmutableList()
+                        songs = sorted.toImmutableList(),
+                        customImageFile = resolveArtistImageFile(name)
                     )
                 }
                 .filter { it.totalPlays > 0 }
@@ -201,8 +226,11 @@ private object ProfileAnalyticsCache {
 
         val computed = ProfileAnalyticsSnapshot(
             mostPlayed = mostPlayed,
+            mostPlayedTop5 = mostPlayed.take(5).toImmutableList(),
             lessPlayed = lessPlayed,
+            lessPlayedTop5 = lessPlayed.take(5).toImmutableList(),
             recentlyAdded = recentlyAdded,
+            recentlyAddedStrip = recentlyAdded.take(12).toImmutableList(),
             topArtists = topArtists,
             topFolders = topFolders
         )
@@ -233,6 +261,7 @@ fun ProfileScreen(
     val cardBg = manager.getCurrentSurfaceColor()
     val glassBorderBrush = manager.getGlassBorderBrush()
     val accent = manager.accentColor
+    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val isSelectionMode = selectedSongIds.isNotEmpty()
 
     LaunchedEffect(Unit) {
@@ -309,7 +338,7 @@ fun ProfileScreen(
                 val res = MelovishBackupManager.importFullBackup(context, manager, uri)
                 isBackupBusy = false
                 res.onSuccess { summary ->
-                    val msg = "Restored ${summary.playlistsCount} playlists, DSP effects, stats & ${summary.prefsFilesCount} settings modules. Restart app to apply all theme prefs."
+                    val msg = "Restored ${summary.playlistsCount} playlists, ${summary.playCountEntries} play stats, DSP effects & ${summary.prefsFilesCount} settings modules live!"
                     backupStatusMessage = "✓ $msg"
                     Toast.makeText(context, "Backup restored!", Toast.LENGTH_LONG).show()
                 }.onFailure { err ->
@@ -332,7 +361,12 @@ fun ProfileScreen(
     }
     val avatarModel: Any? = pickedImageUri ?: existingAvatarFile
 
-    val analyticsKey = Triple(manager.libraryVersion, manager.historyVersion, manager.parsedArtistsList.size)
+    val analyticsKey = ProfileAnalyticsKey(
+        libraryVersion = manager.libraryVersion,
+        historyVersion = manager.historyVersion,
+        artistsCount = manager.parsedArtistsList.size,
+        artistRefreshTrigger = ArtistDataManager.refreshTrigger
+    )
     val analytics by produceState(
         initialValue = ProfileAnalyticsCache.getIfValid(analyticsKey) ?: ProfileAnalyticsCache.peekLast(),
         key1 = analyticsKey
@@ -343,23 +377,31 @@ fun ProfileScreen(
         }
         val songsSnap = manager.allSongs.toList()
         val artistsSnap = manager.parsedArtistsList.toList()
-        value = withContext(Dispatchers.Default) {
+        val customImgSnap = ArtistDataManager.customArtistImages.toMap()
+        value = withContext(Dispatchers.IO) {
             ProfileAnalyticsCache.computeSnapshot(
                 key = analyticsKey,
                 allSongs = songsSnap,
-                parsedArtists = artistsSnap
+                parsedArtists = artistsSnap,
+                customArtistImages = customImgSnap
             )
         }
     }
 
     val mostPlayed = analytics.mostPlayed
+    val mostPlayedTop5 = analytics.mostPlayedTop5
     val lessPlayed = analytics.lessPlayed
+    val lessPlayedTop5 = analytics.lessPlayedTop5
     val recentlyAdded = analytics.recentlyAdded
+    val recentlyAddedStrip = analytics.recentlyAddedStrip
     val topArtists = analytics.topArtists
     val topFolders = analytics.topFolders
 
     val historyList: ImmutableList<Song> = remember(manager.historyVersion, manager.historySongs.size) {
         manager.historySongs.toImmutableList()
+    }
+    val historyStrip: ImmutableList<Song> = remember(historyList) {
+        historyList.take(12).toImmutableList()
     }
 
     val animatedProfileBlur by animateDpAsState(
@@ -498,7 +540,8 @@ fun ProfileScreen(
                                         }
                                     },
                                     onLongClick = { onSongLongClick(song) },
-                                    onMenuClick = { onSongMenuClick(song) }
+                                    onMenuClick = { onSongMenuClick(song) },
+                                    accentBorderBrush = accentBorderBrush
                                 )
                             }
                         }
@@ -704,7 +747,6 @@ fun ProfileScreen(
                                 onOpenStatsSummary = onOpenStatsSummary
                             )
 
-                            // Quick Timeframe Pills (Weekly • Monthly • Yearly • All-Time)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -716,7 +758,6 @@ fun ProfileScreen(
                                             .clip(ProfilePillShape11)
                                             .background(accent.copy(alpha = 0.13f))
                                             .border(1.dp, accent.copy(alpha = 0.35f), ProfilePillShape11)
-                                            .pressScale(scaleDown = 0.94f)
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
                                                 onOpenStatsSummary(period)
@@ -739,9 +780,9 @@ fun ProfileScreen(
                         }
                     }
 
-                    // 3. Top Artists & Top Folders (Strictly by Most Played)
-                    if (topArtists.isNotEmpty() || topFolders.isNotEmpty()) {
-                        item(key = "profile_top_artists_folders", contentType = "top_groups_card") {
+                    // 3a. Top Artists (Separate LazyColumn item + plain horizontalScroll Row — zero nested SubcomposeLayout)
+                    if (topArtists.isNotEmpty()) {
+                        item(key = "profile_top_artists", contentType = "top_artists_card") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -749,71 +790,87 @@ fun ProfileScreen(
                                     .background(cardBg)
                                     .border(1.2.dp, glassBorderBrush, ProfileCardShape24)
                                     .padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                if (topArtists.isNotEmpty()) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Text("Top Artists", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                            items(topArtists, key = { it.name }) { artist ->
-                                                ProfileTopArtistPill(
-                                                    artist = artist,
-                                                    manager = manager,
-                                                    accent = accent,
-                                                    textColor = textColor,
-                                                    cardBg = cardBg,
-                                                    borderBrush = glassBorderBrush,
-                                                    onClick = {
-                                                        manager.triggerHapticFeedback(false)
-                                                        viewingCustomTitle = artist.name
-                                                        viewingCustomSongs = artist.songs
-                                                        viewingAllType = "custom_group"
-                                                    }
-                                                )
+                                Text("Top Artists", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    topArtists.forEach { artist ->
+                                        ProfileTopArtistPill(
+                                            artist = artist,
+                                            manager = manager,
+                                            accent = accent,
+                                            textColor = textColor,
+                                            cardBg = cardBg,
+                                            borderBrush = glassBorderBrush,
+                                            onClick = {
+                                                manager.triggerHapticFeedback(false)
+                                                viewingCustomTitle = artist.name
+                                                viewingCustomSongs = artist.songs
+                                                viewingAllType = "custom_group"
                                             }
-                                        }
+                                        )
                                     }
                                 }
+                            }
+                        }
+                    }
 
-                                if (topFolders.isNotEmpty()) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Text("Top Folders", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            items(topFolders, key = { it.name }) { folder ->
-                                                val folderColor = manager.getFolderColor(folder.name)
-                                                Row(
-                                                    modifier = Modifier
-                                                        .clip(ProfileTileShape16)
-                                                        .background(cardBg)
-                                                        .border(1.1.dp, glassBorderBrush, ProfileTileShape16)
-                                                        .pressScale()
-                                                        .clickable {
-                                                            manager.triggerHapticFeedback(false)
-                                                            viewingCustomTitle = folder.name
-                                                            viewingCustomSongs = folder.songs
-                                                            viewingAllType = "custom_group"
-                                                        }
-                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    GlassmorphicFolderIcon(folderColor = folderColor, modifier = Modifier.size(30.dp))
-                                                    Spacer(modifier = Modifier.width(10.dp))
-                                                    Column {
-                                                        Text(
-                                                            text = folder.name,
-                                                            color = textColor,
-                                                            fontSize = 13.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = "${folder.totalPlays} ${if (folder.totalPlays == 1) "play" else "plays"}",
-                                                            color = Color(0xFF64748B),
-                                                            fontSize = 10.5.sp
-                                                        )
-                                                    }
+                    // 3b. Top Folders (Separate LazyColumn item + plain horizontalScroll Row — eliminates top-edge jitter)
+                    if (topFolders.isNotEmpty()) {
+                        item(key = "profile_top_folders", contentType = "top_folders_card") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(ProfileCardShape24)
+                                    .background(cardBg)
+                                    .border(1.2.dp, glassBorderBrush, ProfileCardShape24)
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("Top Folders", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    topFolders.forEach { folder ->
+                                        val folderColor = manager.getFolderColor(folder.name)
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(ProfileTileShape16)
+                                                .background(cardBg)
+                                                .border(1.1.dp, glassBorderBrush, ProfileTileShape16)
+                                                .clickable {
+                                                    manager.triggerHapticFeedback(false)
+                                                    viewingCustomTitle = folder.name
+                                                    viewingCustomSongs = folder.songs
+                                                    viewingAllType = "custom_group"
                                                 }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            GlassmorphicFolderIcon(folderColor = folderColor, modifier = Modifier.size(30.dp))
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column {
+                                                Text(
+                                                    text = folder.name,
+                                                    color = textColor,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${folder.totalPlays} ${if (folder.totalPlays == 1) "play" else "plays"}",
+                                                    color = Color(0xFF64748B),
+                                                    fontSize = 10.5.sp
+                                                )
                                             }
                                         }
                                     }
@@ -823,8 +880,8 @@ fun ProfileScreen(
                     }
 
                     // 4. Recently Added Strip
-                    if (recentlyAdded.isNotEmpty()) {
-                        item(key = "profile_recently_added", contentType = "analytics_card") {
+                    if (recentlyAddedStrip.isNotEmpty()) {
+                        item(key = "profile_recently_added", contentType = "strip_card") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -855,7 +912,6 @@ fun ProfileScreen(
                                                 .clip(ProfileChipShape12)
                                                 .background(cardBg)
                                                 .border(1.2.dp, glassBorderBrush, ProfileChipShape12)
-                                                .pressScale()
                                                 .clickable {
                                                     manager.triggerHapticFeedback(false)
                                                     viewingAllType = "recently_added"
@@ -868,11 +924,16 @@ fun ProfileScreen(
                                 }
 
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(recentlyAdded.take(12), key = { it.id }) { song ->
+                                    items(
+                                        items = recentlyAddedStrip,
+                                        key = { it.id },
+                                        contentType = { "compact_song_card" }
+                                    ) { song ->
                                         ProfileCompactSongCard(
                                             song = song,
                                             manager = manager,
                                             accent = accent,
+                                            activeBorder = accentBorderBrush,
                                             textColor = textColor,
                                             cardBg = cardBg,
                                             borderBrush = glassBorderBrush,
@@ -888,7 +949,7 @@ fun ProfileScreen(
                     }
 
                     // 5. Recently Played Strip
-                    item(key = "profile_history", contentType = "analytics_card") {
+                    item(key = "profile_history", contentType = "strip_card") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -919,7 +980,6 @@ fun ProfileScreen(
                                             .clip(ProfileChipShape12)
                                             .background(cardBg)
                                             .border(1.2.dp, glassBorderBrush, ProfileChipShape12)
-                                            .pressScale()
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
                                                 viewingAllType = "history"
@@ -931,17 +991,22 @@ fun ProfileScreen(
                                 }
                             }
 
-                            if (historyList.isEmpty()) {
+                            if (historyStrip.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxWidth().height(76.dp), contentAlignment = Alignment.Center) {
                                     Text("No playback history yet.", color = Color(0xFF64748B), fontSize = 13.sp)
                                 }
                             } else {
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(historyList.take(12), key = { it.id }) { song ->
+                                    items(
+                                        items = historyStrip,
+                                        key = { it.id },
+                                        contentType = { "compact_song_card" }
+                                    ) { song ->
                                         ProfileCompactSongCard(
                                             song = song,
                                             manager = manager,
                                             accent = accent,
+                                            activeBorder = accentBorderBrush,
                                             textColor = textColor,
                                             cardBg = cardBg,
                                             borderBrush = glassBorderBrush,
@@ -957,7 +1022,7 @@ fun ProfileScreen(
                     }
 
                     // 6. Most Played Card
-                    item(key = "profile_most_played", contentType = "analytics_card") {
+                    item(key = "profile_most_played", contentType = "ranked_list_card") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -987,7 +1052,6 @@ fun ProfileScreen(
                                             .clip(ProfileChipShape12)
                                             .background(cardBg)
                                             .border(1.2.dp, glassBorderBrush, ProfileChipShape12)
-                                            .pressScale()
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
                                                 viewingAllType = "most_played"
@@ -1001,13 +1065,13 @@ fun ProfileScreen(
 
                             Spacer(modifier = Modifier.height(14.dp))
 
-                            if (mostPlayed.isEmpty()) {
+                            if (mostPlayedTop5.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxWidth().height(90.dp), contentAlignment = Alignment.Center) {
                                     Text("No songs played yet.", color = Color(0xFF64748B), fontSize = 13.sp)
                                 }
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    mostPlayed.take(5).forEachIndexed { index, song ->
+                                    mostPlayedTop5.forEachIndexed { index, song ->
                                         ProfileSongRow(
                                             song = song,
                                             manager = manager,
@@ -1027,7 +1091,8 @@ fun ProfileScreen(
                                                 }
                                             },
                                             onLongClick = { onSongLongClick(song) },
-                                            onMenuClick = { onSongMenuClick(song) }
+                                            onMenuClick = { onSongMenuClick(song) },
+                                            accentBorderBrush = accentBorderBrush
                                         )
                                     }
                                 }
@@ -1036,7 +1101,7 @@ fun ProfileScreen(
                     }
 
                     // 7. Least Played Card
-                    item(key = "profile_less_played", contentType = "analytics_card") {
+                    item(key = "profile_less_played", contentType = "ranked_list_card") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1066,7 +1131,6 @@ fun ProfileScreen(
                                             .clip(ProfileChipShape12)
                                             .background(cardBg)
                                             .border(1.2.dp, glassBorderBrush, ProfileChipShape12)
-                                            .pressScale()
                                             .clickable {
                                                 manager.triggerHapticFeedback(false)
                                                 viewingAllType = "less_played"
@@ -1080,13 +1144,13 @@ fun ProfileScreen(
 
                             Spacer(modifier = Modifier.height(14.dp))
 
-                            if (lessPlayed.isEmpty()) {
+                            if (lessPlayedTop5.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxWidth().height(90.dp), contentAlignment = Alignment.Center) {
                                     Text("No songs found in storage.", color = Color(0xFF64748B), fontSize = 13.sp)
                                 }
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    lessPlayed.take(5).forEachIndexed { index, song ->
+                                    lessPlayedTop5.forEachIndexed { index, song ->
                                         ProfileSongRow(
                                             song = song,
                                             manager = manager,
@@ -1106,7 +1170,8 @@ fun ProfileScreen(
                                                 }
                                             },
                                             onLongClick = { onSongLongClick(song) },
-                                            onMenuClick = { onSongMenuClick(song) }
+                                            onMenuClick = { onSongMenuClick(song) },
+                                            accentBorderBrush = accentBorderBrush
                                         )
                                     }
                                 }
@@ -1336,7 +1401,7 @@ private fun SectionPlayPauseButton(
         modifier = Modifier
             .clip(ProfileChipShape12)
             .background(accent)
-            .bounceClick {
+            .clickable {
                 manager.triggerHapticFeedback(false)
                 if (isThisSectionActive) {
                     manager.togglePlayPause()
@@ -1371,7 +1436,6 @@ private fun ProfileStatTile(
             .clip(ProfileTileShape16)
             .background(cardBg)
             .border(1.dp, borderBrush, ProfileTileShape16)
-            .pressScale(scaleDown = 0.96f)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(vertical = 12.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1405,17 +1469,13 @@ private fun ProfileTopArtistPill(
     borderBrush: Brush,
     onClick: () -> Unit
 ) {
-    val customImgPath = ArtistDataManager.customArtistImages[artist.name]
-    val existingCustomFile by produceState<File?>(initialValue = null, key1 = customImgPath) {
-        value = if (customImgPath.isNullOrBlank()) null
-        else withContext(Dispatchers.IO) { File(customImgPath).takeIf { it.exists() } }
-    }
+    val existingCustomFile = artist.customImageFile
     val firstSong = artist.songs.firstOrNull()
-    var artBmp by remember(firstSong?.id, customImgPath) {
-        mutableStateOf(if (customImgPath == null && firstSong != null) manager.getCachedAlbumArt(firstSong.id) else null)
+    var artBmp by remember(firstSong?.id, existingCustomFile) {
+        mutableStateOf(if (existingCustomFile == null && firstSong != null) manager.getCachedAlbumArt(firstSong.id) else null)
     }
-    LaunchedEffect(firstSong?.id, customImgPath) {
-        if (customImgPath == null && firstSong != null &&
+    LaunchedEffect(firstSong?.id, existingCustomFile) {
+        if (existingCustomFile == null && firstSong != null &&
             !manager.hasConfirmedNoAlbumArt(firstSong.id) &&
             (artBmp == null || artBmp?.isRecycled == true)
         ) {
@@ -1430,7 +1490,6 @@ private fun ProfileTopArtistPill(
             .clip(ProfileTileShape16)
             .background(cardBg)
             .border(1.dp, borderBrush, ProfileTileShape16)
-            .pressScale()
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1486,6 +1545,7 @@ private fun ProfileCompactSongCard(
     song: Song,
     manager: MusicManager,
     accent: Color,
+    activeBorder: Brush,
     textColor: Color,
     cardBg: Color,
     borderBrush: Brush,
@@ -1499,7 +1559,6 @@ private fun ProfileCompactSongCard(
         }
     }
     val safeBmp = artBmp?.takeIf { !it.isRecycled }
-    val activeBorder = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
     val resolvedCardBg = if (isPlayingThis) accent.copy(alpha = 0.14f) else cardBg
 
     Column(
@@ -1508,7 +1567,6 @@ private fun ProfileCompactSongCard(
             .clip(ProfileTileShape16)
             .background(resolvedCardBg)
             .border(1.1.dp, if (isPlayingThis) activeBorder else borderBrush, ProfileTileShape16)
-            .pressScale()
             .clickable(onClick = onClick)
             .padding(9.dp)
     ) {
@@ -1566,7 +1624,8 @@ fun ProfileSongRow(
     isSelectionMode: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
-    onMenuClick: (() -> Unit)? = null
+    onMenuClick: (() -> Unit)? = null,
+    accentBorderBrush: Brush? = null
 ) {
     val isPlayingThis = manager.currentSong?.id == song.id
     val textColor = if (isSelected || isPlayingThis) accent else manager.getCurrentTextColor()
@@ -1575,8 +1634,8 @@ fun ProfileSongRow(
         isPlayingThis -> accent.copy(alpha = 0.12f)
         else -> manager.getCurrentSurfaceColor()
     }
-    val accentBorderBrush = remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
-    val glassBorderBrush = if (isSelected || isPlayingThis) accentBorderBrush else manager.getGlassBorderBrush()
+    val resolvedAccentBrush = accentBorderBrush ?: remember(accent) { Brush.linearGradient(listOf(accent, accent)) }
+    val glassBorderBrush = if (isSelected || isPlayingThis) resolvedAccentBrush else manager.getGlassBorderBrush()
     var albumArtBitmap by remember(song.id) { mutableStateOf(manager.getCachedAlbumArt(song.id)) }
 
     LaunchedEffect(song.id) {
@@ -1594,7 +1653,6 @@ fun ProfileSongRow(
             .clip(ProfileRowShape14)
             .background(cardBg)
             .border(1.2.dp, glassBorderBrush, ProfileRowShape14)
-            .pressScale()
             .combinedClickable(
                 onClick = {
                     manager.triggerHapticFeedback(false)
@@ -1705,7 +1763,7 @@ fun ProfileSongRow(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(CircleShape)
-                        .bounceClick {
+                        .clickable {
                             manager.triggerHapticFeedback(false)
                             onMenuClick()
                         },
